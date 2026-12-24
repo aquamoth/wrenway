@@ -27,6 +27,7 @@ mod logging;
 mod merge;
 mod moves;
 mod pauses;
+mod plugins;
 mod promote;
 mod radius;
 mod recovery;

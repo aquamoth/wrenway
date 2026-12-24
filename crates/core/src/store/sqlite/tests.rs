@@ -1155,3 +1155,42 @@ fn a_file_stores_image_opens_in_memory_as_a_configuration_files_does() {
     assert_eq!(restored.revisions().unwrap().len(), 1);
     assert_eq!(restored.state().unwrap(), activated());
 }
+
+#[test]
+fn what_is_kept_of_a_plugin_reads_back_and_a_removal_marks_it_with_its_revision() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let (example, other): (PluginId, PluginId) = ("example".parse().unwrap(), "other".parse().unwrap());
+    let kept = KeptPlugin { version: Some("1.1.0".parse().unwrap()), failed: "1.2.0".parse().ok(), erase: false };
+    store.keep_plugin(&example, &kept).unwrap();
+    assert_eq!(store.kept_plugins().unwrap(), [(example.clone(), kept.clone())].into());
+
+    let removed = [example.clone(), other.clone()];
+    let removing = made("2030-01-01T10:00:00Z", "Removed plugins");
+    store.save_revision_removing(&activated(), &removing, WindowAfter::Unchanged, &removed).unwrap();
+
+    let marked = [
+        (example.clone(), KeptPlugin { erase: true, ..kept }),
+        (other.clone(), KeptPlugin { erase: true, ..KeptPlugin::default() }),
+    ];
+    assert_eq!(store.kept_plugins().unwrap(), marked.clone().into());
+    // Any other change leaves the marks as they are.
+    let later = made("2030-01-01T11:00:00Z", "Named a device");
+    store.save_revision(&activated(), &later, WindowAfter::Unchanged).unwrap();
+    assert_eq!(store.kept_plugins().unwrap(), marked.into());
+    store.forget_plugin(&example).unwrap();
+    assert_eq!(store.kept_plugins().unwrap().keys().collect::<Vec<_>>(), [&other]);
+}
+
+#[test]
+fn the_plugins_numbers_only_grow() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+
+    assert_eq!(store.plugin_index_serial().unwrap(), 0);
+    store.save_plugin_index_serial(7).unwrap();
+    assert_eq!(store.plugin_index_serial().unwrap(), 7);
+
+    assert_eq!(store.next_plugin_area(0).unwrap(), 1);
+    assert_eq!(store.next_plugin_area(0).unwrap(), 2);
+    assert_eq!(store.next_plugin_area(40).unwrap(), 41, "the HAL knows a higher one than this store");
+    assert_eq!(store.next_plugin_area(2).unwrap(), 42);
+}

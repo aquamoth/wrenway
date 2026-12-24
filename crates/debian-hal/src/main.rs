@@ -4,7 +4,7 @@
 //! tells systemd it is ready, then serves the core, telling systemd every 10 seconds that it is
 //! alive, runs the clock and the internet off area's timer, follows what each port sees upstream
 //! (asking on the served ports itself, with the probe) and the leases its DHCP server hands out,
-//! and reads back what it converged, putting back what drifted (the drift loop). It changes
+//! keeps the plugins running, and reads back what it converged, putting back what drifted (the drift loop). It changes
 //! nothing on the box when it starts: it waits for the core, and logs what it leaves as it is.
 //!
 //! Exit codes: 0 when stopped (SIGTERM, Ctrl-C), 1 when it can't start (its socket, its ports, its
@@ -91,8 +91,8 @@ mod linux {
     }
 
     async fn run(cli: Cli) -> Result<(), String> {
-        let listener = match systemd::socket().map_err(|e| format!("the socket systemd passed: {e}"))? {
-            Some(socket) => Listener::handed_over(socket).map_err(|e| format!("the socket systemd passed: {e}"))?,
+        let listener = match Listener::from_systemd().map_err(|e| format!("the socket systemd passed: {e}"))? {
+            Some(listener) => listener,
             None => {
                 let listener = cli.socket.bind().await.map_err(|e| format!("{}: {e}", cli.socket))?;
                 for_the_group(listener.endpoint()).map_err(|e| format!("{}: {e}", cli.socket))?;
@@ -182,6 +182,7 @@ mod linux {
             () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
             () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
             () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
+            () = restarting("the plugins", || hal.keep_plugins()) => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
         }
     }

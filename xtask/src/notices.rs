@@ -2,10 +2,11 @@
 //! core, the HAL and its programs, and the drivers, by name and version, with its licence and the
 //! licence's text, and any `NOTICE` or `COPYRIGHT` file it carries. `cargo xtask image` and `lab
 //! deploy` add them to the web UI's own `third-party-notices.txt` (`web/notices.ts`), so the router
-//! serves both at `/third-party-notices.txt`.
+//! serves both at `/third-party-notices.txt`. A plugin carries its own ([`of_plugin`]), a file of the
+//! same name: its program's crates, musl, and the third-party programs it brings.
 //!
-//! The crates are those `cargo metadata` resolves for the image's target from the packages the image
-//! builds, through their normal dependencies (not their dev- or build-dependencies). Each crate's
+//! The crates are those `cargo metadata` resolves for the image's or the plugin's target from the
+//! packages it is built from, through their normal dependencies (not their dev- or build-dependencies). Each crate's
 //! licence must be on [`ALLOWED`], or the build fails: where it offers a choice, the first allowed
 //! one in that order is taken, and its text is the crate's own file for it, or, for a crate that
 //! ships none, the licence's standard text (`xtask/licences/`).
@@ -17,8 +18,8 @@ use std::{
 
 use serde_json::Value;
 
-/// The file the web UI's build writes its notices to, which these are added to.
-const FILE: &str = "third-party-notices.txt";
+/// The file the web UI's build writes its notices to, which these are added to; and a plugin's.
+pub(crate) const FILE: &str = "third-party-notices.txt";
 
 /// The licences a crate the image ships may be under, in the order one is taken where a crate offers
 /// a choice.
@@ -39,6 +40,9 @@ const ALLOWED: [&str; 11] = [
 /// The standard texts, for a crate under one of these that carries no file for it.
 const STANDARD: [(&str, &str); 2] =
     [("MIT", include_str!("../licences/MIT.txt")), ("Apache-2.0", include_str!("../licences/Apache-2.0.txt"))];
+
+/// The licence of musl, which is part of every plugin's program: its `COPYRIGHT`.
+const MUSL: &str = include_str!("../licences/musl.txt");
 
 /// Words a licence file's name has after `LICENSE`, and the licences they name. A file whose name
 /// names none is the crate's licence whatever it is (`LICENSE`, `COPYING`), or a notice.
@@ -70,12 +74,37 @@ pub(crate) fn add_to(root: &Path, web: &Path, arm64: bool) -> Result<(), String>
 
 /// The notices of every crate the image's programs are built from, for `target`.
 fn notices(root: &Path, target: &str) -> Result<String, String> {
-    let parts = shipped(root, target)?.iter().map(Crate::notice).collect::<Result<Vec<_>, _>>()?;
-    let heading = "Third-party software in the Wrenway router's programs, and its licences.".to_string();
-    Ok([heading].into_iter().chain(parts).collect::<Vec<_>>().join(&format!("\n\n{}\n\n", "-".repeat(72))) + "\n")
+    let crates = crates(root, target, &crate::image::PACKAGES)?;
+    Ok(document("Third-party software in the Wrenway router's programs, and its licences.", crates))
 }
 
-/// A third-party crate the image's programs are built from.
+/// The notices of the plugin `name`: every crate its program, the package `package`, is built from for
+/// `target`, musl, which is linked into it, and `brought`, the third-party programs the plugin brings, by
+/// name and licence text.
+pub(crate) fn of_plugin(
+    root: &Path,
+    name: &str,
+    package: &str,
+    target: &str,
+    brought: &[(String, String)],
+) -> Result<String, String> {
+    let mut parts = crates(root, target, &[package])?;
+    parts.push(format!("musl (MIT)\n\n{}", MUSL.trim_end()));
+    parts.extend(brought.iter().map(|(name, licence)| format!("{name}\n\n{}", licence.trim_end())));
+    Ok(document(&format!("Third-party software in the {name} plugin for Wrenway, and its licences."), parts))
+}
+
+/// The entry of every crate `packages` are built from, for `target`.
+fn crates(root: &Path, target: &str, packages: &[&str]) -> Result<Vec<String>, String> {
+    shipped(root, target, packages)?.iter().map(Crate::notice).collect()
+}
+
+fn document(heading: &str, parts: Vec<String>) -> String {
+    let parts: Vec<String> = [heading.to_string()].into_iter().chain(parts).collect();
+    parts.join(&format!("\n\n{}\n\n", "-".repeat(72))) + "\n"
+}
+
+/// A third-party crate the image's programs, or a plugin's, are built from.
 #[derive(Debug)]
 struct Crate {
     name: String,
@@ -184,19 +213,24 @@ impl Kind {
     }
 }
 
-/// The third-party crates the image's programs are built from, for `target`, by name and version.
-fn shipped(root: &Path, target: &str) -> Result<Vec<Crate>, String> {
+/// The third-party crates `packages` are built from, for `target`, by name and version.
+fn shipped(root: &Path, target: &str, packages: &[&str]) -> Result<Vec<Crate>, String> {
+    from_metadata(&metadata(root, &["--filter-platform", target])?, packages)
+}
+
+/// What `cargo metadata` says of the workspace, with `more` arguments.
+pub(crate) fn metadata(root: &Path, more: &[&str]) -> Result<Value, String> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_string());
     let out = Command::new(cargo)
         .current_dir(root)
-        .args(["metadata", "--format-version", "1", "--locked", "--filter-platform", target])
+        .args(["metadata", "--format-version", "1", "--locked"])
+        .args(more)
         .output()
         .map_err(|e| format!("cargo metadata: {e}"))?;
     if !out.status.success() {
         return Err(format!("cargo metadata failed: {}", String::from_utf8_lossy(&out.stderr)));
     }
-    let metadata: Value = serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: {e}"))?;
-    from_metadata(&metadata, &crate::image::PACKAGES)
+    serde_json::from_slice(&out.stdout).map_err(|e| format!("cargo metadata: {e}"))
 }
 
 /// The third-party crates `roots`, packages of the workspace, are built from, as `metadata` resolves
@@ -388,6 +422,21 @@ mod tests {
                 assert!(notices.contains(&format!("\n{name} ")), "{name} is missing for {}", target(arm64));
             }
             assert!(!notices.contains("wrenway-core"), "Wrenway's own crates aren't third-party");
+        }
+    }
+
+    /// A plugin's notices are of its own crates alone, with musl and what it brings.
+    #[test]
+    fn a_plugins_notices_are_its_crates_musl_and_what_it_brings() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        for target in ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"] {
+            let brought = [("Tool 1.0".to_string(), "The Tool Licence\n".to_string())];
+            let notices = of_plugin(root, "Example", "wrenway-plugin-example", target, &brought).unwrap();
+            assert!(notices.starts_with("Third-party software in the Example plugin"));
+            for entry in ["\ntokio ", "\nmusl (MIT)\n", "\nTool 1.0\n\nThe Tool Licence\n"] {
+                assert!(notices.contains(entry), "{entry:?} is missing for {target}");
+            }
+            assert!(!notices.contains("\nrusqlite "), "the core's crates aren't the plugin's");
         }
     }
 

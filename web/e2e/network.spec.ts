@@ -603,9 +603,20 @@ test('a switch moved to the Black hole stays on the map with its group under its
 /** Where `control` sits on the page, once it is in view and nothing slides any more. */
 const place = async (control: ReturnType<Page['locator']>) => {
   await expect(control).toBeInViewport()
-  await control.page().waitForFunction(() => document.getAnimations().length === 0)
-  const box = await control.boundingBox()
-  return box && { x: Math.round(box.x), y: Math.round(box.y) }
+  const now = async () => {
+    await control.page().waitForFunction(() => document.getAnimations().length === 0)
+    const box = await control.boundingBox()
+    return box && { x: Math.round(box.x), y: Math.round(box.y) }
+  }
+  // Nothing slides before the sheet starts to, either: it is there once it stays there.
+  let at = await now()
+  await expect(async () => {
+    const before = at
+    await control.page().waitForTimeout(100)
+    at = await now()
+    expect(at).toEqual(before)
+  }).toPass()
+  return at
 }
 
 /** The box's ports the simulator was last handed as trunks: a reported switch or access point behind each. */
@@ -635,7 +646,8 @@ test('a switch’s sheet has Untrust and no Forget: Untrust drops it back to the
   await expect(byHand).toHaveCount(0)
   await expect(actions).toHaveText(['Move to the Black hole'])
   await expect(sheet.getByRole('region', { name: 'Details' })).toContainText('SetupNot trusted')
-  expect(await place(trust)).toEqual(next)
+  // The sheet may still slide to a new height as its details change.
+  await expect.poll(() => place(trust)).toEqual(next)
   await expect(sheet.getByRole('img', { name: 'Switch, not trusted yet' })).toBeVisible()
   await expect.poll(() => trunks(testbed)).toEqual([])
   // A risky change, which this page confirms as it reaches the router: it stays.
@@ -854,7 +866,7 @@ test('a box with one port shows that port alone on its sheet, the Internet on it
   await expect(reachable(internet(page))).toBeVisible()
   await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
   const ports = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Ports' })
-  await expect(ports.getByRole('button')).toHaveCount(1)
+  await expect(ports.getByRole('button', { name: /^Port/ })).toHaveCount(1)
   await expect(ports.getByRole('button', { name: 'Port 1' })).toHaveAttribute('aria-pressed', 'true')
   await expect(ports.getByRole('button', { name: 'Port 1' }).getByRole('img', { name: 'Internet' })).toBeVisible()
   await expect(ports).toContainText('Internet')

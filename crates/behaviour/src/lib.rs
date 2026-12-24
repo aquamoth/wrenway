@@ -18,10 +18,12 @@
 //!   does behind its back, and what its OS leaves as evidence.
 //! - [`core_end`]: the core's end of the socket, recording every call and observation.
 //! - `dns`: just enough DNS for a client to look a name up, over plain DNS or mDNS.
+//! - [`plugin_files`]: the plugins the suite installs, packed and signed.
 //! - [`certificates`]: the fake internet's certificates, from a test CA each box trusts.
 
 pub mod certificates;
 pub mod core_end;
+pub mod plugin_files;
 pub mod preflight;
 pub mod testbed;
 

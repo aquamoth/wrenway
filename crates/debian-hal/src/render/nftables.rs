@@ -23,6 +23,13 @@
 //!     only for a group that has the internet, and back out of the LAN bridge, routed from one of
 //!     the LAN's subnets to another (the group subnets), for any group: the bridge table's `output`
 //!     decides whether it reaches its destination. Nothing is opened from outside.
+//!   - `output`: what the box itself sends passes, but the plugins may have only so many connections
+//!     open ([`MOST_FROM_PLUGINS`]), and what one sends to any of the box's own
+//!     addresses, the loopback's included, goes to `from_a_plugin`: it gets to the resolver's listener
+//!     for plugins ([`FOR_PLUGINS`]), and is refused by everything else. A plugin may make connections
+//!     for somebody outside, as a VPN's does, and nothing of the box's own is theirs to reach. Every
+//!     plugin runs in one group of the image's ([`crate::plugins::GROUP`]) and may not leave it, and
+//!     nothing else runs in it.
 //!   - `postrouting`: NAT out of the WAN port.
 //!   - `captive`, only while a group is captive (before Activate): a captive group's DNS, to any
 //!     address, is redirected to Unbound's captive listener ([`CAPTIVE_PORT`]), which answers every
@@ -58,6 +65,8 @@
 //! chains and maps, in `inet` and in the `netdev` table on the bridge's egress, from their module
 //! ([`super::rate_limits::firewall`]).
 //!
+//! The counters add a set and a chain of their own to each of the two tables ([`super::counters`]).
+//!
 //! Internet off adds a set and a chain of its own to the `inet` table ([`super::internet_off`]),
 //! keyed on the connection's mark too.
 
@@ -66,7 +75,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use wrenway_hal::Reachability;
 
-use super::{BRIDGE, networkd::vlan_interface, unbound::CAPTIVE_PORT};
+use super::{
+    BRIDGE, counters,
+    networkd::vlan_interface,
+    unbound::{CAPTIVE_PORT, FOR_PLUGINS},
+};
 use crate::drift::Area;
 
 /// The name of each of the HAL's tables.
@@ -78,6 +91,13 @@ pub const MANAGEMENT: [u16; 2] = [80, 443];
 /// The appliance's DNS, DHCP server and mDNS ports, which every device on the LAN that isn't
 /// paused reaches, and nothing on the WAN side does.
 pub const DNS: u16 = 53;
+
+/// How many connections the plugins may have open together, the image's closed ruleset as this one. The
+/// kernel tracks 262,144 for the whole box, the household's included, and one that fills that table alone
+/// would take the internet from everyone; a VPN for a whole household has some hundreds.
+const MOST_FROM_PLUGINS: u32 = 4096;
+/// The chain of what a plugin sends to the box itself.
+const FROM_A_PLUGIN: &str = "from_a_plugin";
 pub const DHCP_SERVER: u16 = 67;
 pub const MDNS: u16 = 5353;
 pub const DHCP_CLIENT: u16 = 68;
@@ -136,6 +156,9 @@ pub struct Ruleset {
 pub struct Table {
     pub family: Family,
     pub sets: Vec<Set>,
+    /// The sets the kernel fills from the packets ([`super::counters`]), by name: the HAL declares
+    /// them, and neither writes nor checks what is in them.
+    pub counted: Vec<&'static str>,
     pub chains: Vec<Chain>,
 }
 
@@ -264,6 +287,9 @@ impl Ruleset {
             for set in &table.sets {
                 commands.push(json!({"add": set.declaration(table.family)}));
             }
+            for set in &table.counted {
+                commands.push(json!({"add": super::counters::declaration(table.family, set)}));
+            }
             for chain in &table.chains {
                 commands.push(json!({"add": {"chain": chain.declaration(table.family)}}));
             }
@@ -285,7 +311,14 @@ impl Ruleset {
         self.sets().into_iter().map(|(key, set)| (key, &set.elements)).collect()
     }
 
-    /// Every set and map, by its key.
+    /// The sets the kernel fills, by their keys.
+    pub fn counted(&self) -> BTreeSet<SetKey> {
+        let keys =
+            |t: &Table| t.counted.iter().map(|s| (t.family, TABLE.to_string(), s.to_string())).collect::<Vec<_>>();
+        self.tables.iter().flat_map(keys).collect()
+    }
+
+    /// Every set and map the HAL fills, by its key.
     pub fn sets(&self) -> BTreeMap<SetKey, &Set> {
         self.tables
             .iter()
@@ -506,7 +539,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
                 from_the_lan(),
                 is(meta("oifname"), json!(wan)),
                 is(ct("mark"), set(&internet)),
-                accept(),
+                counters::count_and_accept(),
             ]);
         }
         postrouting.push(vec![is(meta("oifname"), json!(wan)), json!({"masquerade": null})]);
@@ -522,6 +555,8 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
+        base("output", hook("filter", "output", 0, "accept"), vec![many_from_plugins(), to_the_box_from_a_plugin()]),
+        Chain { name: FROM_A_PLUGIN.into(), hook: None, rules: from_a_plugin() },
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
     if !redirects.is_empty() {
@@ -544,6 +579,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
             .to_vec();
         inet_chains.push(base(OWN_LISTENER, hook("nat", "prerouting", REDIRECTING + 1, "accept"), own));
     }
+    inet_chains.push(counters::upload());
     inet_chains.extend(group_chains.iter().cloned());
     let inet = Table {
         family: Family::Inet,
@@ -554,6 +590,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
             map: Some("verdict"),
             elements: elements(&group_chain),
         }],
+        counted: vec![counters::UP],
         chains: inet_chains,
     };
 
@@ -591,6 +628,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     // ports, by the destination's VLAN or hardware address. The box's own connections carry no
     // group's mark.
     let mut out = paused_in("daddr", is(payload("udp", "sport"), json!(DHCP_SERVER)));
+    out.push(counters::download());
     if !any_group.is_empty() {
         let routed = || vec![original(), is(ct("mark"), set(&any_group))];
         out.extend(vlans.iter().map(|(vlan, id)| [routed(), to_the_vlan(*vlan, id)].concat()));
@@ -646,6 +684,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
                 elements: paused.into_iter().map(|address| Element { address, data: None }).collect(),
             },
         ],
+        counted: vec![counters::DOWN],
         chains: bridge_chains,
     };
 
@@ -717,12 +756,54 @@ fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
 }
 
+/// A connection a plugin opens beyond the [`MOST_FROM_PLUGINS`] all of them have open: it isn't.
+fn many_from_plugins() -> Vec<Value> {
+    vec![
+        is(meta("skgid"), json!(crate::plugins::GROUP)),
+        json!({"match": {"op": "in", "left": ct("state"), "right": "new"}}),
+        json!({"ct count": {"val": MOST_FROM_PLUGINS, "inv": true}}),
+        drop(),
+    ]
+}
+
+/// What a plugin sends to the box itself, on any of its addresses, and to a whole subnet at once. The core
+/// and `wrenway-trial`, which asks the web UI whether it answers, run in groups of their own.
+fn to_the_box_from_a_plugin() -> Vec<Value> {
+    vec![
+        is(meta("skgid"), json!(crate::plugins::GROUP)),
+        is(json!({"fib": {"result": "type", "flags": ["daddr"]}}), json!({"set": ["local", "broadcast"]})),
+        jump(FROM_A_PLUGIN),
+    ]
+}
+
+/// The resolver, and nothing else: refused at once, not dropped, so that a plugin with a wrong address
+/// doesn't wait for it.
+fn from_a_plugin() -> Vec<Vec<Value>> {
+    let refuse = |how: Value| json!({"reject": how});
+    let dns = |protocol: &str| {
+        let resolver = is(payload("ip", "daddr"), json!(FOR_PLUGINS));
+        vec![resolver, is(payload(protocol, "dport"), json!(DNS)), accept()]
+    };
+    vec![
+        dns("udp"),
+        dns("tcp"),
+        vec![is(meta("l4proto"), json!("tcp")), refuse(json!({"type": "tcp reset"}))],
+        vec![refuse(json!({"type": "icmpx", "expr": "admin-prohibited"}))],
+    ]
+}
+
 /// Counts the packets forwarded in from the WAN port in a connection's reply direction: traffic
 /// that went out through the box and came back. A version on trial (`wrenway-trial`) is kept only
 /// once this has counted one, after Activate (docs/design/upgrades.md, "The trial"). It passes
-/// everything on to the next rule.
+/// everything on to the next rule. Every packet in from the WAN port is marked on the way, for the
+/// device's byte count ([`counters`]).
 fn counted_from_the_wan(wan: &str) -> Vec<Value> {
-    vec![is(meta("iifname"), json!(wan)), is(ct("direction"), json!("reply")), json!({"counter": null})]
+    vec![
+        is(meta("iifname"), json!(wan)),
+        counters::mark_from_the_wan(),
+        is(ct("direction"), json!("reply")),
+        json!({"counter": null}),
+    ]
 }
 
 /// Established traffic also includes requests on an open connection. Only the return
@@ -914,6 +995,36 @@ pub(crate) mod tests {
         );
     }
 
+    #[test]
+    fn a_plugin_reaches_only_the_resolver_on_the_box_and_all_else_the_box_sends_passes() {
+        for reachability in [reachability(), Reachability::default()] {
+            let ruleset = ruleset(Some("wp1"), &vlans(), &reachability).unwrap();
+            let output = chain(table(&ruleset, Family::Inet), "output");
+
+            assert_eq!(output.hook.as_ref().unwrap().policy, "accept");
+            let own = json!({"fib": {"result": "type", "flags": ["daddr"]}});
+            let plugins = vec![
+                is(meta("skgid"), json!("wrenway-plugins")),
+                is(own, json!({"set": ["local", "broadcast"]})),
+                jump("from_a_plugin"),
+            ];
+            assert_eq!(output.rules[1..], [plugins]);
+            let many = &output.rules[0];
+            assert_eq!(many[0], is(meta("skgid"), json!("wrenway-plugins")));
+            assert_eq!(many[2..], [json!({"ct count": {"val": 4096, "inv": true}}), drop()], "before any is let pass");
+            let rules = &chain(table(&ruleset, Family::Inet), "from_a_plugin").rules;
+            let passed: Vec<_> = rules.iter().filter(|rule| rule.contains(&accept())).collect();
+            for (rule, protocol) in passed.iter().zip(["udp", "tcp"]) {
+                assert_eq!(rule[0], is(payload("ip", "daddr"), json!("127.0.0.2")));
+                assert_eq!(rule[1], is(payload(protocol, "dport"), json!(53)));
+            }
+            assert_eq!(passed.len(), 2);
+            let last = rules.last().unwrap();
+            assert_eq!(last.len(), 1, "whatever is left is refused: {last:?}");
+            assert!(last[0].get("reject").is_some());
+        }
+    }
+
     /// Every group's mark, as the rules list them: the connections a device opened.
     fn any_group() -> Value {
         let mut marks = [mark("home"), mark("iot")];
@@ -937,7 +1048,12 @@ pub(crate) mod tests {
         let first = &chain(table(&ruleset, Family::Inet), "forward").rules[0];
         assert_eq!(
             first,
-            &vec![is(meta("iifname"), json!("wp1")), is(ct("direction"), json!("reply")), json!({"counter": null})]
+            &vec![
+                is(meta("iifname"), json!("wp1")),
+                counters::mark_from_the_wan(),
+                is(ct("direction"), json!("reply")),
+                json!({"counter": null})
+            ]
         );
     }
 
@@ -951,6 +1067,7 @@ pub(crate) mod tests {
         assert_eq!(
             out[3..],
             [
+                counters::download(),
                 [routed(), vec![vmap(ether("daddr"), "destinations")]].concat(),
                 [routed(), vec![jump("to_iot")]].concat(),
                 [routed(), vec![drop()]].concat(),
@@ -963,7 +1080,7 @@ pub(crate) mod tests {
     fn before_the_core_names_any_group_nothing_is_routed_between_the_lans_subnets() {
         let ruleset = ruleset(Some("wp1"), &Default::default(), &Reachability::default()).unwrap();
 
-        assert_eq!(chain(table(&ruleset, Family::Bridge), "output").rules.len(), 3, "the pause only");
+        assert_eq!(chain(table(&ruleset, Family::Bridge), "output").rules.len(), 4, "the pause and the count");
     }
 
     /// Before Activate, as the core hands it: the device driving setup in Home, and the setup group,
@@ -1094,7 +1211,7 @@ pub(crate) mod tests {
         let first_rule = kinds.iter().position(|k| *k == "rule").unwrap();
         assert_eq!(&kinds[..2], ["table", "table"]);
         assert!(kinds[first_rule..].iter().all(|k| *k == "rule"));
-        assert!(!structure.iter().any(|c| c.to_string().contains("elem")));
+        assert!(!kinds.contains(&"element"));
         assert_eq!(
             structure[2],
             json!({"add": {"map": {"family": "inet", "table": "wrenway", "name": "groups", "type": "ether_addr", "map": "verdict"}}})

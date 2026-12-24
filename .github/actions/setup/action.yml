@@ -35,6 +35,8 @@ runs:
     - uses: dtolnay/rust-toolchain@stable
       with:
         components: rustfmt, clippy
+        # The behaviour suite's plugins are static.
+        targets: x86_64-unknown-linux-musl
     - uses: Swatinem/rust-cache@v2
     - uses: pnpm/action-setup@v4
       with:

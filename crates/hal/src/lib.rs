@@ -22,7 +22,8 @@
 //! a HAL that breaks one breaks the contract all the same.
 //!
 //! - **The box's own traffic, and the replies to it, always pass**, whatever the reachability area
-//!   says. The replies of switches and access points to the core's SNMP reads fall under this.
+//!   says. The replies of switches and access points to the core's SNMP reads fall under this. The one
+//!   exception is what a plugin sends to the box itself: only its DNS lookups pass.
 //! - **Management means the core's served ports, 80 and 443**, a fixed fact: the reachability area
 //!   says who on the LAN reaches them. The WAN side reaches none of them.
 //! - **NAT, forwarding and the one default route go out the WAN port** the networks area names.
@@ -58,12 +59,17 @@
 //!   and taken off the Wi-Fi.
 //! - **Each port says what it runs at** ([`PortSpeed`]): its speed, and the speeds it and the far
 //!   end advertise where the NIC tells.
-//! - **The clock tells how long ago the box booted** ([`ClockReading`]), by a clock no jump moves.
+//! - **The clock tells how long ago the box booted** ([`ClockReading`]), by a clock no jump moves, and
+//!   which boot it is.
 //! - **Each hardware model has a port table**, which numbers its ports as printed on its case; the
 //!   handshake names every port in it, plugged in or not. A USB NIC unplugged stays its port.
 //! - **No more is observed than the contract carries**: a port's link shows only as its speed, and
 //!   the clock says nothing of whether it is synced.
 //! - **The DHCP server may keep its own lease file on `/var`**, so leases outlive a reboot.
+//! - **A plugin's files and what it keeps stay on `/var`** until the core has them erased ([`Plugins`])
+//!   or a factory reset does.
+//! - **No plugin runs that the core hasn't named since the box booted**, nor before the HAL has checked
+//!   its files against their signed manifest.
 
 pub mod areas;
 mod error;
@@ -71,6 +77,7 @@ mod factory;
 mod firmware;
 mod install;
 mod observation;
+mod plugins;
 pub mod restart;
 mod time;
 pub mod varlink;
@@ -79,18 +86,19 @@ pub mod varlink;
 pub mod mock;
 
 pub use areas::{
-    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks, Radius,
-    RadiusDevice, RateLimits, Reachability,
+    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks,
+    PluginRun, Plugins, Radius, RadiusDevice, RateLimits, Reachability,
 };
 pub use error::HalError;
 pub use factory::{FactoryAnswer, Relay, probable_factory_address};
 pub use firmware::{FileRefusal, Firmware, OtherSlot, OtherState, UpgradeFile, UpgradeProgress};
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
-    DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, HeldAddress, HeldAddresses, Lease,
-    LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortCounters, PortSpeed, Presence, RadiusRequest,
-    Upstream, UpstreamLease, VlanServer, VlanServers, live_until_behind,
+    DeviceCounters, DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, HeldAddress, HeldAddresses,
+    Lease, LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortCounters, PortSpeed, Presence,
+    RadiusRequest, Upstream, UpstreamLease, VlanServer, VlanServers, live_until_behind,
 };
+pub use plugins::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates};
 pub use time::{ClockReading, Time};
 
 use async_trait::async_trait;
@@ -98,7 +106,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 49;
+pub const CONTRACT_VERSION: u32 = 51;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -245,6 +253,13 @@ pub trait Hal: Send + Sync {
     /// there, with a link or without; a port whose NIC is gone (a USB NIC unplugged) is left out.
     async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError>;
 
+    /// Area: counters. Each device's bytes to and from the internet since the box started (#384), by
+    /// hardware address and then by the access group its traffic passed as: a device that moved to
+    /// another group is there once for each, and a group that is gone is left out. Every device that used the internet since is there, one
+    /// the core never named too. What the box routes between two groups and its own traffic with a
+    /// device aren't counted. Refused until the reachability area has been handed.
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError>;
+
     /// Takes `hardware_address` off the box's own Wi-Fi, so that the device joins again and asks for
     /// an address again at once: the core asks it when a device there moved to another access group.
     /// It answers once the radio was told. Refused for a hardware address that isn't one, on a box
@@ -257,6 +272,14 @@ pub trait Hal: Send + Sync {
     /// Area: RADIUS. Converge to this whole desired state. The HAL reports each request it accepts on
     /// the observation stream.
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError>;
+
+    /// Area: plugins. Converge to this whole desired state, beside the call: it answers once the area is
+    /// taken, for unpacking and starting take their time, and what comes of it is told on the
+    /// observation stream ([`PluginStates`]). No plugin holds up the HAL: one that can't be unpacked,
+    /// checked or started is only told as refused or restarting, and one that was refused is tried again
+    /// when the area comes with another number ([`Plugins::serial`]). Refused whole for an id or a version
+    /// that isn't one, and for a plugin that is named twice.
+    async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError>;
 
     /// Sends a RADIUS Disconnect-Request (RFC 5176) to the switch or access point at `client`, one of
     /// the RADIUS area's clients, on UDP port 3799: `Calling-Station-Id` names `hardware_address`

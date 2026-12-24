@@ -3,12 +3,14 @@ use std::{collections::BTreeMap, path::Path};
 use rusqlite::{Connection, OptionalExtension, params};
 use wrenway_hal::Lease;
 
-use super::{HeardItem, Store, StoreError, Window, WindowAfter};
+use super::{HeardItem, KeptPlugin, Store, StoreError, Window, WindowAfter};
 use crate::{
     observations::{SeenDevice, SeenInfrastructure, Told},
     resources::{Author, Revision, RevisionId, RevisionStatus, Via},
     snmp::Found,
-    state::{AccountId, DeviceId, GroupId, InfrastructureId, InfrastructureKind, State, WizardPlace},
+    state::{
+        AccountId, DeviceId, GroupId, InfrastructureId, InfrastructureKind, PluginId, PluginVersion, State, WizardPlace,
+    },
 };
 
 /// The schema, one migration per file, applied in order. `PRAGMA user_version` says how many a
@@ -31,6 +33,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0015_uploaded_icons.sql"),
     include_str!("migrations/0016_what_a_device_told.sql"),
     include_str!("migrations/0017_held_links.sql"),
+    include_str!("migrations/0018_plugins.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -375,11 +378,12 @@ impl Store for SqliteStore {
         Ok(image)
     }
 
-    fn save_revision(
+    fn save_revision_removing(
         &mut self,
         state: &State,
         made: &RevisionStatus,
         window: WindowAfter,
+        removed: &[PluginId],
     ) -> Result<Revision, StoreError> {
         let document = serde_json::to_string(state)?;
         let tx = self.db.transaction()?;
@@ -404,6 +408,12 @@ impl Store for SqliteStore {
             ],
         )?;
         let id = tx.last_insert_rowid();
+        for plugin in removed {
+            tx.execute(
+                "INSERT INTO plugins (id, erase) VALUES (?1, 1) ON CONFLICT (id) DO UPDATE SET erase = 1",
+                [plugin.as_str()],
+            )?;
+        }
         match window {
             WindowAfter::Unchanged => {}
             WindowAfter::Activation { deadline } => {
@@ -839,6 +849,52 @@ impl Store for SqliteStore {
             tx.commit()?;
             Ok(())
         })
+    }
+
+    fn kept_plugins(&self) -> Result<BTreeMap<PluginId, KeptPlugin>, StoreError> {
+        let mut statement = self.db.prepare_cached("SELECT id, version, failed, erase FROM plugins")?;
+        let rows = statement.query_map([], |r| {
+            let version =
+                |column| Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.and_then(|v| v.parse().ok()));
+            let kept = KeptPlugin { version: version(1)?, failed: version(2)?, erase: r.get(3)? };
+            Ok((r.get::<_, String>(0)?, kept))
+        })?;
+        let rows: Vec<(String, KeptPlugin)> = rows.collect::<Result<_, _>>()?;
+        // Every id was one when it was kept.
+        Ok(rows.into_iter().filter_map(|(id, kept)| Some((id.parse().ok()?, kept))).collect())
+    }
+
+    fn keep_plugin(&mut self, id: &PluginId, kept: &KeptPlugin) -> Result<(), StoreError> {
+        let version = |version: &Option<PluginVersion>| version.as_ref().map(|v| v.as_str().to_owned());
+        self.db.execute(
+            "INSERT INTO plugins (id, version, failed, erase) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (id) DO UPDATE SET version = excluded.version, failed = excluded.failed, erase = excluded.erase",
+            params![id.as_str(), version(&kept.version), version(&kept.failed), kept.erase],
+        )?;
+        Ok(())
+    }
+
+    fn forget_plugin(&mut self, id: &PluginId) -> Result<(), StoreError> {
+        self.db.execute("DELETE FROM plugins WHERE id = ?1", [id.as_str()])?;
+        Ok(())
+    }
+
+    fn plugin_index_serial(&self) -> Result<u64, StoreError> {
+        let serial: i64 = self.db.query_row("SELECT plugin_index FROM plugin_serials", [], |r| r.get(0))?;
+        Ok(u64::try_from(serial).unwrap_or(0))
+    }
+
+    fn save_plugin_index_serial(&mut self, serial: u64) -> Result<(), StoreError> {
+        let serial = i64::try_from(serial).map_err(|_| StoreError(format!("no serial for an index: {serial}")))?;
+        self.db.execute("UPDATE plugin_serials SET plugin_index = ?1", [serial])?;
+        Ok(())
+    }
+
+    fn next_plugin_area(&mut self, told: u64) -> Result<u64, StoreError> {
+        let told = i64::try_from(told).unwrap_or(0);
+        let sql = "UPDATE plugin_serials SET area = max(area, ?1) + 1 RETURNING area";
+        let next: i64 = self.db.query_row(sql, [told], |r| r.get(0))?;
+        Ok(next.unsigned_abs())
     }
 
     fn keep_icon(&mut self, hash: &str, png: &[u8], at: Option<jiff::Timestamp>) -> Result<bool, StoreError> {

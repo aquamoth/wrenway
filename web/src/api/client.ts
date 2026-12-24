@@ -102,6 +102,8 @@ export type Infrastructure = Schemas['Infrastructure']
 export type Anomaly = Schemas['Anomaly']
 export type Job = Schemas['Job']
 export type Wifi = Schemas['Wifi']
+export type Plugin = Schemas['Plugin']
+export type PluginSetting = Schemas['PluginSetting']
 
 /** The longest name a device or an access group can have, in characters, as the appliance takes it (`MAX_NAME` in crates/core/src/state/mod.rs). */
 export const MAX_NAME = 64
@@ -111,3 +113,6 @@ export const MAX_WIFI_NAME = 32
 /** The fewest and most characters a Wi-Fi password can have (`MIN_WIFI_PASSWORD` and `MAX_WIFI_PASSWORD` in crates/core/src/state/wifi.rs). */
 export const MIN_WIFI_PASSWORD = 8
 export const MAX_WIFI_PASSWORD = 63
+
+/** The most characters a plugin's text setting can have (`MOST_TEXT` in crates/plugin-file/src/settings.rs). */
+export const MAX_PLUGIN_TEXT = 1000

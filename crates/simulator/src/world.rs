@@ -8,14 +8,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::{control::snmp::Answering, slots::Slots};
+use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer, FileRefusal,
-    Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour, LldpNeighbours,
-    Networks, Observation, PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay,
-    Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
+    Alarm, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer,
+    FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour,
+    LldpNeighbours, Networks, Observation, Plugins, PortCounters, PortSpeed, Presence, Radius, RadiusRequest,
+    RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -163,6 +163,8 @@ pub struct World {
     rearm: Notify,
     /// What the core asked of the box's power last: nothing yet, a restart, or off.
     power: watch::Sender<Power>,
+    /// The plugins it publishes and runs (`run --plugins`).
+    plugins: std::sync::OnceLock<SimPlugins>,
 }
 
 #[derive(Debug)]
@@ -227,6 +229,8 @@ struct Inner {
     dropped_from_wifi: Vec<String>,
     /// How long ago the box booted: this much when `booted` was, and it runs on from there.
     since_boot: (SignedDuration, Instant),
+    /// Which boot it is: another each time the box starts, and each time the simulator does.
+    boot: String,
     /// Every hardware address the HAL heard since the box booted, in the order it first did, with the
     /// port it was last heard on. A core that connects hears them first.
     heard: Vec<HeardAddress>,
@@ -240,6 +244,11 @@ struct Inner {
     /// What each port carries, as `port-traffic` set it (#344): its byte counters when it was set, and
     /// the bits per second each rises by since; a port it never set counts nothing.
     carried: BTreeMap<u32, Carried>,
+    /// The bits per second each device receives from and sends to the internet, by its hardware
+    /// address, as `device-traffic` set it (#386).
+    device_traffic: BTreeMap<String, [u64; 2]>,
+    /// What each device carried in each access group it was in, by its hardware address and the group.
+    device_carried: BTreeMap<(String, String), Carried>,
     /// Whether the box runs live, from the install stick.
     live: bool,
     /// How many Ethernet ports the box has, numbered from 1 (`run --ports`).
@@ -291,11 +300,14 @@ impl Default for Inner {
             disconnected: Vec::new(),
             dropped_from_wifi: Vec::new(),
             since_boot: (SignedDuration::ZERO, Instant::now()),
+            boot: another_boot(),
             heard: Vec::new(),
             lldp: Vec::new(),
             dropped: Vec::new(),
             speeds: BTreeMap::new(),
             carried: BTreeMap::new(),
+            device_traffic: BTreeMap::new(),
+            device_carried: BTreeMap::new(),
             live: false,
             ports: DEFAULT_PORTS,
             radio: Radio::None,
@@ -348,6 +360,8 @@ pub struct Areas {
     pub radius: Option<Radius>,
     // The Wi-Fi the core last handed the box's own radio: null until it handed one.
     pub wifi: Option<HandedWifi>,
+    // The plugins area the core last handed.
+    pub plugins: Option<Plugins>,
     // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
     pub alarm: Option<Alarm>,
 }
@@ -390,7 +404,32 @@ impl World {
             live: broadcast::channel(256).0,
             rearm: Notify::new(),
             power: watch::channel(Power::On).0,
+            plugins: std::sync::OnceLock::new(),
         }
+    }
+
+    /// The box runs plugins from now on, and the example's are published in `folder`, which is the
+    /// simulator's own.
+    pub fn takes_plugins(&self, folder: &std::path::Path) -> std::io::Result<()> {
+        let live = self.live.clone();
+        // Nobody may be observing.
+        let plugins = SimPlugins::in_folder(folder, move |states| drop(live.send(Observation::plugins(states))))?;
+        let _ = self.plugins.set(plugins);
+        Ok(())
+    }
+
+    /// Its plugins; `None` on a box that takes none.
+    pub fn plugins(&self) -> Option<&SimPlugins> {
+        self.plugins.get()
+    }
+
+    /// The core handed over the plugins area.
+    pub fn handed_plugins(&self, desired: Plugins) -> Result<(), String> {
+        if let Some(plugins) = self.plugins() {
+            plugins.host.apply(desired.clone())?;
+        }
+        self.lock().areas.plugins = Some(desired);
+        Ok(())
     }
 
     /// A device asked for an address and got a lease: an address on the computer's loopback, one per
@@ -1156,6 +1195,9 @@ impl World {
     /// What a core that starts observing now hears first, and the live feed after it.
     pub fn observe(&self) -> (Vec<Observation>, broadcast::Receiver<Observation>) {
         let inner = self.lock();
+        // The plugins' host has a thread of its own, so what it tells meanwhile is heard twice, not missed.
+        let live = self.live.subscribe();
+        let plugins = self.plugins().map(|plugins| Observation::plugins(plugins.host.states()));
         let leases = inner.leases.iter().cloned().map(Observation::lease);
         // A GS108T at its fallback address never appeared in the LAN neighbour table.
         let relayed = inner.factory.get(GS108T_FALLBACK_ADDRESS);
@@ -1180,7 +1222,7 @@ impl World {
         let on_vlans = Observation::vlan_servers(VlanServers { servers: inner.vlan_servers.clone() });
         let first =
             leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped, held, on_vlans]);
-        (first.collect(), self.live.subscribe())
+        (first.chain(plugins).collect(), live)
     }
 
     /// A switch the box can't reach is on box port `port` (#207): its management `hardware_address`
@@ -1238,8 +1280,7 @@ impl World {
     /// counters rise by as much, from where they are, as the core reads them ([`World::port_counters`]).
     pub fn set_port_traffic(&self, port: u32, in_bps: u64, out_bps: u64) {
         let mut inner = self.lock();
-        let at = inner.carried.get(&port).map_or([0, 0], Carried::now);
-        inner.carried.insert(port, Carried { since: Instant::now(), at, bps: [in_bps, out_bps] });
+        inner.carried.entry(port).or_default().go_on_at([in_bps, out_bps]);
     }
 
     /// Every port's byte counters now, lowest port first: from 0, rising as `port-traffic` set.
@@ -1251,6 +1292,31 @@ impl World {
                 PortCounters { port, received_bytes, sent_bytes }
             })
             .collect()
+    }
+
+    /// The device at `hardware_address` receives `received_bps` from the internet and sends `sent_bps`
+    /// to it from now on (#386): its byte counters rise by as much, in the access group the core has it
+    /// in, as the core reads them ([`World::device_counters`]). In no group, it counts nothing until
+    /// the core places it in one.
+    pub fn set_device_traffic(&self, hardware_address: String, received_bps: u64, sent_bps: u64) {
+        let mut inner = self.lock();
+        inner.device_traffic.insert(hardware_address, [received_bps, sent_bps]);
+        count_in_groups(&mut inner);
+    }
+
+    /// Each device's byte counters now, by hardware address, then by access group: one that moved is
+    /// there for each group it was in, but for groups the core no longer lists. `None` until the core
+    /// handed the reachability area.
+    pub fn device_counters(&self) -> Option<Vec<DeviceCounters>> {
+        let inner = self.lock();
+        let groups = &inner.areas.reachability.as_ref()?.groups;
+        let counted = inner.device_carried.iter().filter(|((_, group), _)| groups.iter().any(|g| &g.id == group));
+        let counters = counted.map(|((hardware_address, group), carried)| {
+            let [received_bytes, sent_bytes] = carried.now();
+            let (hardware_address, group) = (hardware_address.clone(), group.clone());
+            DeviceCounters { hardware_address, group, sent_bytes, received_bytes }
+        });
+        Some(counters.filter(|c| c.received_bytes > 0 || c.sent_bytes > 0).collect())
     }
 
     // ---- the clock ----
@@ -1278,6 +1344,10 @@ impl World {
     /// since boot pass, or turns it back as if the box had just started.
     pub fn set_since_boot(&self, since_boot: SignedDuration) -> ClockReading {
         let mut inner = self.lock();
+        if since_boot < inner.reading().since_boot() {
+            start_counters_over(&mut inner);
+            inner.boot = another_boot();
+        }
         inner.since_boot = (since_boot, Instant::now());
         let reading = inner.reading();
         let _ = self.live.send(Observation::clock(reading.clone()));
@@ -1327,7 +1397,9 @@ impl World {
     }
 
     pub fn handed_reachability(&self, desired: Reachability) {
-        self.lock().areas.reachability = Some(desired);
+        let mut inner = self.lock();
+        inner.areas.reachability = Some(desired);
+        count_in_groups(&mut inner);
     }
 
     pub fn handed_rate_limits(&self, desired: RateLimits) {
@@ -1652,9 +1724,13 @@ impl World {
     // ---- the box's power ----
 
     /// The OS's part of a factory reset: the box's DHCP server forgets every lease it handed out, so
-    /// a core that connects later hears none. The devices stay on the network.
+    /// a core that connects later hears none, and every plugin is erased. The devices stay on the
+    /// network.
     pub fn factory_reset(&self) {
         self.lock().leases.clear();
+        if let Some(plugins) = self.plugins() {
+            plugins.host.is_erased();
+        }
     }
 
     /// The core asked the box to restart (`Power::Reboot`) or to turn off (`Power::Off`): the
@@ -1685,9 +1761,14 @@ impl World {
     pub fn booted(&self) {
         let mut inner = self.lock();
         inner.areas = Areas::default();
+        if let Some(plugins) = self.plugins() {
+            plugins.host.boots();
+        }
         // Into a version on trial, or back from one (`docs/design/upgrades.md`).
         inner.slots.boot();
         inner.since_boot = (SignedDuration::ZERO, Instant::now());
+        inner.boot = another_boot();
+        start_counters_over(&mut inner);
         let was = std::mem::take(&mut inner.heard);
         inner.heard = inner
             .online
@@ -1845,7 +1926,7 @@ impl Inner {
     fn reading(&self) -> ClockReading {
         let (since_boot, at) = self.since_boot;
         let since_boot = since_boot.checked_add(SignedDuration::try_from(at.elapsed()).unwrap_or_default());
-        ClockReading::new(self.now(), since_boot.unwrap_or(SignedDuration::MAX))
+        ClockReading::new(self.now(), since_boot.unwrap_or(SignedDuration::MAX)).in_boot(&self.boot)
     }
 }
 
@@ -1913,9 +1994,8 @@ fn advertising(port: u32, speed_mbps: Option<u32>, can_mbps: Option<u32>) -> Por
     PortSpeed { port, speed_mbps, advertised_mbps, partner_mbps }
 }
 
-/// What `port` runs at, as `speed` last set it: with no link until it has.
-/// What one of the box's ports carries: its byte counters at `since`, and the bits per second each
-/// rises by from then; received first, then sent.
+/// What one of the box's ports, or a device, carries: its byte counters at `since`, and the bits per
+/// second each rises by from then; received first, then sent.
 #[derive(Debug, Clone, Copy)]
 struct Carried {
     since: Instant,
@@ -1923,7 +2003,18 @@ struct Carried {
     bps: [u64; 2],
 }
 
+impl Default for Carried {
+    fn default() -> Self {
+        Carried { since: Instant::now(), at: [0, 0], bps: [0, 0] }
+    }
+}
+
 impl Carried {
+    /// From now on the counters rise by `bps`, from where they are.
+    fn go_on_at(&mut self, bps: [u64; 2]) {
+        *self = Carried { since: Instant::now(), at: self.now(), bps };
+    }
+
     fn now(&self) -> [u64; 2] {
         let nanos = self.since.elapsed().as_nanos();
         let grown = |at: u64, bps: u64| at + u64::try_from(u128::from(bps) * nanos / 8_000_000_000).unwrap_or(0);
@@ -1931,6 +2022,35 @@ impl Carried {
     }
 }
 
+/// Every device's traffic counts in the group the core has it in now, and no longer in one it left.
+fn count_in_groups(inner: &mut Inner) {
+    let groups = inner.areas.reachability.iter().flat_map(|r| &r.groups);
+    let mut placed: BTreeMap<(String, String), [u64; 2]> = groups
+        .flat_map(|g| g.devices.iter().map(|device| (device.to_ascii_lowercase(), g.id.clone())))
+        .filter_map(|at| inner.device_traffic.get(&at.0).map(|bps| (at.clone(), *bps)))
+        .collect();
+    for (at, carried) in &mut inner.device_carried {
+        carried.go_on_at(placed.remove(at).unwrap_or_default());
+    }
+    inner.device_carried.extend(placed.into_iter().map(|(at, bps)| (at, Carried { bps, ..Carried::default() })));
+}
+
+/// A name for a boot that no other has: when the simulated box started, by the OS's clock.
+fn another_boot() -> String {
+    Timestamp::now().as_nanosecond().to_string()
+}
+
+/// The box started: its byte counters count from 0 again, and the traffic goes on, a device's once
+/// the core has placed it.
+fn start_counters_over(inner: &mut Inner) {
+    for carried in inner.carried.values_mut() {
+        *carried = Carried { bps: carried.bps, ..Carried::default() };
+    }
+    inner.device_carried.clear();
+    count_in_groups(inner);
+}
+
+/// What `port` runs at, as `speed` last set it: with no link until it has.
 fn speed_of(inner: &Inner, port: u32) -> PortSpeed {
     inner.speeds.get(&port).cloned().unwrap_or(PortSpeed { port, ..PortSpeed::default() })
 }
@@ -2249,6 +2369,115 @@ mod tests {
         assert!(counted(2).0 >= received, "stopped, it keeps what it counted");
         assert_eq!(counted(2), counted(2), "and counts no more");
         assert_eq!(counted(3), (0, 0));
+
+        world.set_port_traffic(3, 80_000_000, 0);
+        std::thread::sleep(Duration::from_millis(20));
+        world.booted();
+        assert_eq!(counted(2), (0, 0), "a restart starts them over");
+        std::thread::sleep(Duration::from_millis(20));
+        assert!(counted(3).0 > 0, "and the traffic goes on");
+    }
+
+    /// The core has each device in the group beside it, of the groups `home`, `iot` and
+    /// `infrastructure`.
+    fn placed(devices: &[(&str, &str)]) -> Reachability {
+        let group = |id: &str| wrenway_hal::AccessGroup {
+            id: id.into(),
+            devices: devices.iter().filter(|(_, g)| *g == id).map(|(d, _)| (*d).into()).collect(),
+            reaches: vec![],
+            internet: true,
+            management: false,
+            captive: false,
+        };
+        let groups = ["home", "iot", "infrastructure"].map(group).into();
+        Reachability { groups, default_group: "iot".into(), ..Reachability::default() }
+    }
+
+    /// What a device counted in a group so far, received and sent, in whole megabytes: a test takes
+    /// far less than one's time. `None` when it isn't told.
+    fn counted(world: &World, device: &str, group: &str) -> Option<(u64, u64)> {
+        let counters = world.device_counters().expect("the core handed the groups");
+        let of = counters.iter().find(|c| c.hardware_address == device && c.group == group)?;
+        Some((of.received_bytes / 1_000_000, of.sent_bytes / 1_000_000))
+    }
+
+    /// The devices' traffic goes on for 100 seconds.
+    fn a_while(world: &World) {
+        for carried in world.lock().device_carried.values_mut() {
+            carried.at = [0, 1].map(|way| carried.at[way] + carried.bps[way] / 8 * 100);
+        }
+    }
+
+    #[test]
+    fn a_devices_byte_counters_rise_by_the_traffic_set_in_the_group_the_core_has_it_in() {
+        let world = world();
+        world.set_device_traffic(TABLET.into(), 80_000, 160_000);
+        assert!(world.device_counters().is_none(), "no groups yet");
+        world.handed_reachability(placed(&[(LAPTOP, "home"), (HALL, "infrastructure")]));
+        world.set_device_traffic(HALL.into(), 80_000, 0);
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "iot"), None, "in no group: nothing, not in the default one either");
+        assert_eq!(counted(&world, HALL, "infrastructure"), Some((1, 0)));
+
+        world.handed_reachability(placed(&[(TABLET, "home"), (LAPTOP, "home")]));
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "home"), Some((1, 2)), "from when it was placed");
+        assert_eq!(counted(&world, LAPTOP, "home"), None, "none set: not told");
+
+        world.set_device_traffic(TABLET.into(), 0, 0);
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "home"), Some((1, 2)), "stopped, it keeps what it counted");
+    }
+
+    #[test]
+    fn a_device_that_moves_counts_on_in_its_new_group_and_keeps_what_it_counted_in_the_old() {
+        let world = world();
+        world.handed_reachability(placed(&[(TABLET, "home")]));
+        world.set_device_traffic(TABLET.into(), 80_000, 160_000);
+        a_while(&world);
+
+        world.handed_reachability(placed(&[(TABLET, "iot")]));
+        a_while(&world);
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "home"), Some((1, 2)), "what it counted there stays");
+        assert_eq!(counted(&world, TABLET, "iot"), Some((2, 4)));
+
+        let mut without_iot = placed(&[(TABLET, "home")]);
+        without_iot.groups.retain(|g| g.id != "iot");
+        world.handed_reachability(without_iot);
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "home"), Some((2, 4)), "back, it counts on from there");
+        assert_eq!(counted(&world, TABLET, "iot"), None, "a group that is gone is left out");
+    }
+
+    #[test]
+    fn a_restart_starts_the_devices_byte_counters_over_and_their_traffic_goes_on() {
+        let world = world();
+        world.set_since_boot(SignedDuration::from_hours(1));
+        world.handed_reachability(placed(&[(TABLET, "home")]));
+        world.set_device_traffic(TABLET.into(), 80_000, 160_000);
+        a_while(&world);
+        world.set_since_boot(SignedDuration::from_hours(2));
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "home"), Some((2, 4)), "time that passes starts nothing over");
+
+        let before = world.clock().boot;
+        world.booted();
+        assert_ne!(world.clock().boot, before);
+        assert!(world.device_counters().is_none(), "a fresh HAL has been handed no groups");
+        world.handed_reachability(placed(&[(TABLET, "home")]));
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "home"), Some((1, 2)));
+
+        world.set_since_boot(SignedDuration::from_hours(1));
+        a_while(&world);
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "home"), Some((3, 6)));
+        let before = world.clock().boot;
+        world.set_since_boot(SignedDuration::ZERO);
+        assert_ne!(world.clock().boot, before);
+        a_while(&world);
+        assert_eq!(counted(&world, TABLET, "home"), Some((1, 2)), "as if it had just started");
     }
 
     #[tokio::test]

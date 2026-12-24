@@ -17,6 +17,7 @@ mod groups;
 pub mod icons;
 mod infrastructure;
 mod lan;
+mod plugins;
 mod schedules;
 mod setup;
 mod time_zone;
@@ -32,6 +33,8 @@ pub use infrastructure::{
     InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, InfrastructureSpecPatch, ItemPort,
 };
 pub use lan::{InfrastructureNetwork, LanSubnet};
+pub(crate) use plugins::no_plugin;
+pub use plugins::{Plugin, PluginId, PluginSpecPatch, PluginVersion, plugin_id};
 pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
@@ -168,6 +171,10 @@ pub struct State {
     /// document while there are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub merged_devices: BTreeMap<DeviceId, DeviceId>,
+    /// The plugins the owner installed, by id, each with the settings they changed. Which version of
+    /// each runs is no part of it (see [`Plugin`]). Left out of the document while there are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub plugins: BTreeMap<PluginId, Plugin>,
 }
 
 impl State {

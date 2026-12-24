@@ -23,6 +23,9 @@ The first platform, a two-NIC x86 box of Intel NUC class, runs a custom image bu
 - OS packages can't be added at run time, so plugins must ship some other way.
 
 _Note, 2026-11-11:_ plugins now ship their OS components as signed system extensions in a writable plugin area, installed by the HAL ([ADR 0002](0002-only-the-hal-is-privileged.md), [`docs/design/hal.md`](../design/hal.md)). What this ADR calls a platform adapter is now the HAL.
+
+_Note, 2026-12-23:_ not system extensions but a root folder of its own for each plugin: [ADR 0017](0017-a-plugin-runs-in-a-root-folder-of-its-own.md).
+
 - Platforms that can't hold two images may go without A/B.
 
 _Note, 2026-12-01:_ the image is now the install stick ([#120](https://github.com/aquamoth/wrenway/issues/120)): it holds the EFI system partition and slot A only, minimized, to fit a 1 GB stick, and runs live from it. The installer writes this layout, at full size, onto the box's disk ([#121](https://github.com/aquamoth/wrenway/issues/121)). Whether a box is live or installed is decided at boot: `/var` comes from the disk `/usr` came from, or from memory when that disk has none.

@@ -33,8 +33,8 @@ use super::{caller::Caller, deadline, session};
 use crate::{
     engine::{Changed, Engine},
     resources::{
-        Anomaly, ConfirmWindow, Device, Group, Infrastructure, Job, Link, RevertNotice, Revision, Schedule, Setup, Wan,
-        Wifi,
+        Anomaly, ConfirmWindow, Device, Group, Infrastructure, Job, Link, Plugin, PluginOffers, PortsReading,
+        RevertNotice, Revision, Schedule, Setup, TrafficReading, Wan, Wifi,
     },
 };
 
@@ -93,6 +93,23 @@ pub enum Topic {
     /// item has no id, so the topic sends its `snapshot` again with every change: a newer revert, or
     /// the notice dismissed.
     RevertNotice,
+    /// What each access group and each device sent to and received from the internet since the reading
+    /// before: a list of one item, which has no id, so the topic sends its `snapshot` again with every
+    /// reading, and of none until there are two to tell between. Every 10 seconds, and every second
+    /// while a page watches (`POST /api/v1/traffic/watch`). It goes on from `GET /api/v1/traffic`.
+    Traffic,
+    /// What the ports of each item of infrastructure carried since the reading before: the
+    /// appliance's as often as `traffic`, a switch's or an access point's every few minutes, and every
+    /// 3 seconds while a page watches it. It goes on from
+    /// `GET /api/v1/infrastructure/{id}/ports/{port}/traffic`.
+    PortTraffic,
+    /// Every plugin, installed or on offer: each as it is installed, goes on and says something else of
+    /// itself, and the whole `snapshot` again when one is gone.
+    Plugins,
+    /// Whether the router has the list of the plugins on offer: a list of one item, which has no id, so
+    /// the topic sends its `snapshot` again with every change (it is being fetched, came, or couldn't be
+    /// had). The plugins in it come first, on `plugins`.
+    PluginOffers,
 }
 
 /// What a client sends on the socket.
@@ -123,6 +140,10 @@ pub enum ServerMessage {
     Jobs(CollectionEvent<Job>),
     Wifi(CollectionEvent<Wifi>),
     RevertNotice(CollectionEvent<RevertNotice>),
+    Traffic(CollectionEvent<TrafficReading>),
+    PortTraffic(CollectionEvent<PortsReading>),
+    Plugins(CollectionEvent<Plugin>),
+    PluginOffers(CollectionEvent<PluginOffers>),
     /// The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,
     /// subscribed or not. It is no topic: nobody subscribes to it.
     Heartbeat {
@@ -252,6 +273,15 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::RevertNotice => {
             Ok(ServerMessage::RevertNotice(Snapshot { items: engine.revert_notice().into_iter().collect() }))
         }
+        Topic::Traffic => {
+            Ok(ServerMessage::Traffic(Snapshot { items: engine.traffic_reading().into_iter().collect() }))
+        }
+        Topic::PortTraffic => Ok(ServerMessage::PortTraffic(Snapshot { items: engine.port_readings() })),
+        Topic::Plugins => engine.plugins().map(|items| ServerMessage::Plugins(Snapshot { items })),
+        Topic::PluginOffers => {
+            let items = vec![PluginOffers { offers: engine.plugin_offers() }];
+            Ok(ServerMessage::PluginOffers(Snapshot { items }))
+        }
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -295,6 +325,18 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
             Topic::RevertNotice,
             ServerMessage::RevertNotice(CollectionEvent::Snapshot { items: notice.into_iter().collect() }),
         ),
+        // It has no id: the latest reading, whole.
+        Changed::Traffic(item) => {
+            (Topic::Traffic, ServerMessage::Traffic(CollectionEvent::Snapshot { items: vec![item] }))
+        }
+        Changed::PortTraffic(item) => (Topic::PortTraffic, ServerMessage::PortTraffic(Item { item })),
+        Changed::Plugin(item) => (Topic::Plugins, ServerMessage::Plugins(Item { item })),
+        Changed::Plugins(items) => (Topic::Plugins, ServerMessage::Plugins(CollectionEvent::Snapshot { items })),
+        // It has no id either.
+        Changed::PluginOffers(offers) => {
+            let items = vec![PluginOffers { offers }];
+            (Topic::PluginOffers, ServerMessage::PluginOffers(CollectionEvent::Snapshot { items }))
+        }
     };
     topics.contains(&topic).then_some(message)
 }

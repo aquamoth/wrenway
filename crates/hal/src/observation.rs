@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::{ClockReading, Time};
+use crate::{ClockReading, PluginStates, Time};
 
 /// Something the HAL saw happen, unasked, on the observation stream.
 ///
@@ -57,6 +57,10 @@ pub struct Observation {
     // (contract version 47, #319): a new report replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vlan_servers: Option<VlanServers>,
+    // Every plugin the HAL has or was handed, and what each is doing now (contract version 50): a new
+    // report replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plugins: Option<PluginStates>,
 }
 
 impl Observation {
@@ -106,6 +110,10 @@ impl Observation {
 
     pub fn vlan_servers(servers: VlanServers) -> Self {
         Observation { vlan_servers: Some(servers), ..Observation::default() }
+    }
+
+    pub fn plugins(states: PluginStates) -> Self {
+        Observation { plugins: Some(states), ..Observation::default() }
     }
 
     /// Whether it is about its moment only (a clock reading, a drift, a RADIUS request), so that a
@@ -384,6 +392,21 @@ pub struct PortCounters {
     pub received_bytes: u64,
     // The bytes it sent.
     pub sent_bytes: u64,
+}
+
+/// One device's bytes to and from the internet in one access group, as the box counts them
+/// ([`crate::Hal::device_counters`]). They only rise; one that is lower
+/// than before has started over from 0, as each does when the box restarts.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct DeviceCounters {
+    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The access group its traffic passed as, by its id.
+    pub group: String,
+    // The bytes it sent to the internet: its upload, before its rate limit.
+    pub sent_bytes: u64,
+    // The bytes it received from the internet: its download.
+    pub received_bytes: u64,
 }
 
 /// A request the RADIUS server accepted: a switch or an access point asked for a hardware address it

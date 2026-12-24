@@ -1,6 +1,6 @@
 //! The container's image: built from `crates/behaviour/container/Containerfile`, with the shipped
-//! image's package list (`image/mkosi.conf.d/packages.conf`) and files (`image/mkosi.extra/`), and
-//! tagged by a hash of all of it, so it is built again only when something that goes in changes.
+//! image's package list (`image/mkosi.conf.d/packages.conf`) and files (`image/mkosi.extra/`), and the
+//! development key it trusts, as a development build has it. It is tagged by a hash of all of it, so it is built again only when something that goes in changes.
 
 use std::{
     path::{Path, PathBuf},
@@ -32,6 +32,8 @@ impl Recipe {
             files.push((PathBuf::from(name), read(&container.join(name))?));
         }
         walk(&root.join("image/mkosi.extra"), Path::new("extra"), &mut files)?;
+        let public = wrenway_upgrade_file::public_key(&development_key(root)?)?;
+        files.push((PathBuf::from("extra/usr/lib/wrenway/upgrade-keys/development.pub"), public.into_bytes()));
         files.sort();
         Ok(Recipe { packages, files })
     }
@@ -135,6 +137,14 @@ fn build(tag: &str, files: &[(PathBuf, Vec<u8>)], args: &[String]) -> Result<(),
              for the base image and the packages"
         ))
     }
+}
+
+/// The development key (PKCS#8), which signs what a development build takes.
+pub(crate) fn development_key(root: &Path) -> Result<Vec<u8>, String> {
+    let file = root.join("release/development-key.pem");
+    let text = String::from_utf8(read(&file)?).map_err(|e| format!("{}: {e}", file.display()))?;
+    let key = rcgen::KeyPair::from_pem(&text).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(key.serialize_der())
 }
 
 /// The architecture the image is built for, as podman names it: the host's own. The base image is

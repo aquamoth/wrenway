@@ -8,10 +8,11 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer, FileRefusal,
-    Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
-    InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PortSpeed, Presence, Radius, RadiusDevice,
-    RadiusRequest, RateLimits, Reachability, Relay, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer,
+    FileRefusal, Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
+    InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PluginActivity, PluginOnDisk, PluginRefusal,
+    PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest,
+    RateLimits, Reachability, Relay, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -145,11 +146,12 @@ async fn the_clock_is_the_hals_and_tells_the_moment_and_how_long_ago_the_box_boo
     let then: jiff::Timestamp = "2031-02-03T04:05:06Z".parse().unwrap();
     mock.set_time(then);
     mock.set_since_boot(jiff::SignedDuration::from_millis(95_250));
+    mock.set_boot("the second");
     let served = Served::start(mock);
 
     let reading = served.client().now().await.unwrap();
 
-    assert_eq!(reading, ClockReading { now: Time(then), since_boot_ms: 95_250 });
+    assert_eq!(reading, ClockReading { now: Time(then), since_boot_ms: 95_250, boot: "the second".into() });
     assert_eq!(reading.since_boot(), jiff::SignedDuration::from_millis(95_250));
 }
 
@@ -193,7 +195,7 @@ async fn a_clock_that_jumps_says_so_on_the_observation_stream_and_only_to_those_
     let then: jiff::Timestamp = "2030-03-31T00:59:59Z".parse().unwrap();
     mock.jump_to(then);
 
-    let reading = ClockReading::new(then, jiff::SignedDuration::from_hours(1));
+    let reading = ClockReading::new(then, jiff::SignedDuration::from_hours(1)).in_boot("the first");
     assert_eq!(stream.next().await, Some(Observation::clock(reading.clone())));
     assert_eq!(served.client().now().await.unwrap(), reading, "the clock stays where it jumped to");
     // A reading is about its moment: a core that starts observing later doesn't hear it.
@@ -1063,6 +1065,67 @@ async fn the_hal_gets_the_whole_radius_area() {
 }
 
 #[tokio::test]
+async fn the_hal_gets_the_whole_plugins_area() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let on_disk = PluginRun { id: "example".into(), version: "1.2.0".into(), file: None };
+    let to_unpack = PluginRun {
+        id: "another".into(),
+        version: "2.0.0-rc.1".into(),
+        file: Some("/var/cache/wrenway/another-2.0.0-rc.1-arm64.wrenway-plugin".into()),
+    };
+    let desired = Plugins { serial: 7, run: vec![on_disk, to_unpack], erase: vec!["removed".into()] };
+
+    served.client().apply_plugins(desired.clone()).await.unwrap();
+    mock.set_failing(true);
+    let failed = served.client().apply_plugins(Plugins::default()).await;
+
+    assert_eq!(mock.calls(), vec![Call::ApplyPlugins(desired), Call::ApplyPlugins(Plugins::default())]);
+    assert_eq!(mock.plugins(), Some(Plugins::default()));
+    assert!(matches!(&failed, Err(HalError::Failed(m)) if m.contains("org.wrenway.hal.Plugins")), "{failed:?}");
+}
+
+#[tokio::test]
+async fn what_each_plugin_is_doing_crosses_the_socket_and_a_core_that_connects_later_hears_it_too() {
+    let setting = serde_json::json!({ "name": "greeting", "label": "Greeting", "kind": "text", "default": "Hello" });
+    let updating = PluginState {
+        id: "example".into(),
+        on_disk: vec![PluginOnDisk {
+            version: "1.1.0".into(),
+            interface: 1,
+            name: "Example".into(),
+            summary: "Says hello.".into(),
+            settings: vec![setting],
+        }],
+        running: Some("1.1.0".into()),
+        state: PluginActivity::Refused,
+        reason: Some(PluginRefusal::NotSigned),
+        endpoint: Some("unix:/run/wrenway-plugins/example.sock".into()),
+        restarts: 2,
+    };
+    let erased = PluginState {
+        id: "removed".into(),
+        on_disk: vec![],
+        running: None,
+        state: PluginActivity::Erased,
+        reason: None,
+        endpoint: None,
+        restarts: 0,
+    };
+    let states = PluginStates { serial: Some(7), plugins: vec![updating, erased], free_bytes: Some(400 * 1024 * 1024) };
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let mut stream = served.client().observe().await.unwrap();
+    eventually("the stream to be observed", || mock.observers() == 1).await;
+
+    mock.report(Observation::plugins(states.clone()));
+
+    assert_eq!(stream.next().await, Some(Observation::plugins(states.clone())));
+    let mut later = served.client().observe().await.unwrap();
+    assert_eq!(later.next().await, Some(Observation::plugins(states)));
+}
+
+#[tokio::test]
 async fn the_hal_is_asked_to_send_a_radius_disconnect_and_a_refusal_comes_back() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
@@ -1176,4 +1239,21 @@ async fn each_ports_byte_counters_cross_the_socket_rising_with_its_traffic() {
     assert_eq!((counted[0].received_bytes, counted[0].sent_bytes), (0, 0), "a port that carries nothing");
     assert!(counted[1].received_bytes >= 100_000 && counted[1].sent_bytes >= 10_000, "{counted:?}");
     assert_eq!(mock.calls(), vec![Call::PortCounters]);
+}
+
+#[tokio::test]
+async fn each_devices_byte_counts_cross_the_socket_with_its_group() {
+    let counted = |group: &str| DeviceCounters {
+        hardware_address: "02:00:00:00:00:01".into(),
+        group: group.into(),
+        sent_bytes: 1_000,
+        received_bytes: u64::from(u32::MAX) * 1_000,
+    };
+    let devices = vec![counted("home"), counted("visitors")];
+    let mock = MockHal::new();
+    mock.set_device_counters(devices.clone());
+    let served = Served::start(mock.clone());
+
+    assert_eq!(served.client().device_counters().await.unwrap(), devices);
+    assert_eq!(mock.calls(), vec![Call::DeviceCounters]);
 }

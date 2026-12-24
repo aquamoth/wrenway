@@ -22,7 +22,8 @@
 //! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
 //! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
 //! install's), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
-//! `readings` (reading the switches and access points over SNMP) and `hal` (the HAL
+//! `readings` (reading the switches and access points over SNMP), `counting` (what everything sent and
+//! received) and `hal` (the HAL
 //! connecting, going away, and what it observes). This file keeps the engine's fields and locks,
 //! and what every part shares: the store, the clock, handing the HAL its areas, and telling
 //! clients.
@@ -53,7 +54,11 @@
 //!   whose counters are watched, so two never cross, and to read by each read of an item a page
 //!   watches (#340), which skips while a burst runs;
 //! - `revert_notice` (a plain lock) guards the revert notice, held only to read or change it, its file
-//!   beside the store included, never with another.
+//!   beside the store included, never with another;
+//! - `tally` (a plain lock) guards what everything sent and received ([`Tally`]), its file beside the
+//!   store included, held only for quick, blocking calls, never with another;
+//! - `plugins` holds two plain locks (what is known of the plugins, and what clients last heard of them),
+//!   held only to read or change them, never with another but `store`, which is taken first.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -79,6 +84,7 @@ use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observa
 mod accounts;
 mod adopting;
 mod changesets;
+mod counting;
 mod factory;
 mod firmware;
 mod following;
@@ -88,6 +94,7 @@ mod icons;
 mod jobs;
 mod locating;
 mod log;
+mod plugins;
 mod readings;
 mod resources;
 mod setup;
@@ -100,6 +107,7 @@ mod window;
 mod write;
 
 pub use accounts::HANDOFF_LASTS;
+pub use counting::{COUNT_EVERY, COUNT_WATCHED_EVERY};
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use system::{Brought, Restored};
@@ -108,7 +116,7 @@ pub use wifi::WIFI_EVERY;
 pub(crate) use window::not_pending;
 // What the parts share with each other: each part takes everything here with `use super::*`.
 use crate::adoption::ShutOut;
-use {accounts::*, jobs::*, window::*, write::*};
+use {accounts::*, firmware::the_root, jobs::*, window::*, write::*};
 
 use crate::{
     adoption::{self, Adoptions},
@@ -128,8 +136,9 @@ use crate::{
     resources::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, BuiltInRadio, ChangesetSpec,
         ConfirmWindow, Device, Firmware, FirmwareStatus, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId,
-        JobKind, JobState, JobStatus, Link, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice,
-        RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, System, Via, Wan, WanId, Wifi,
+        JobKind, JobState, JobStatus, Link, PortsReading, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE,
+        RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, System,
+        TrafficReading, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
@@ -140,6 +149,7 @@ use crate::{
         OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
     },
     store::{SqliteStore, Store, StoreError, WindowAfter},
+    usage::Tally,
     wiring::Wiring,
 };
 
@@ -154,7 +164,7 @@ pub enum Error {
 }
 
 /// Something that changed, as live subscribers hear it: the resource as it is now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Changed {
     Device(Device),
     /// Every device, as they are now: after one is gone, so that clients drop it (it answered as a
@@ -193,6 +203,16 @@ pub enum Changed {
     /// The revert notice as it is now: a confirm window reverted since nobody confirmed it in time, or
     /// `None` once someone dismissed it.
     RevertNotice(Option<RevertNotice>),
+    /// What everything sent and received since the reading before.
+    Traffic(TrafficReading),
+    /// What the ports of one item of infrastructure carried since the reading before.
+    PortTraffic(PortsReading),
+    /// A plugin as it is now: it was installed, went on, or says something else of itself.
+    Plugin(crate::resources::Plugin),
+    /// Every plugin, as they are now: after one is gone, so that clients drop it.
+    Plugins(Vec<crate::resources::Plugin>),
+    /// Whether the router has the list of the plugins on offer: it was asked for, came, or couldn't be had.
+    PluginOffers(crate::plugins::Offers),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
@@ -333,6 +353,20 @@ pub struct Engine {
     watched: Mutex<BTreeMap<InfrastructureId, tokio::time::Instant>>,
     /// Told when a page starts watching one, so it is read at once ([`Engine::keep_watching`]).
     watch_soon: tokio::sync::Notify,
+    /// What everything sent and received (#386, #387): kept in memory until the core says where
+    /// ([`Engine::keeps_usage_in`]).
+    tally: Mutex<Tally>,
+    /// When a page last said it shows a live chart ([`Engine::watch_traffic`]).
+    traffic_watched: Mutex<Option<tokio::time::Instant>>,
+    /// Told when a page starts watching the traffic, so it is read at once ([`Engine::keep_counting`]).
+    count_soon: tokio::sync::Notify,
+    /// Which device has each hardware address, as last worked out, and which change it goes by
+    /// ([`Engine::whose_addresses`]).
+    addresses: Mutex<Option<(u64, Arc<counting::Addresses>)>>,
+    /// How many times clients were told of a change to the devices or the access groups.
+    devices_changed: std::sync::atomic::AtomicU64,
+    /// The plugins (`plugins`).
+    plugins: plugins::Plugins,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -442,6 +476,12 @@ impl Engine {
             reading_one: Mutex::new(BTreeMap::new()),
             watched: Mutex::new(BTreeMap::new()),
             watch_soon: tokio::sync::Notify::new(),
+            tally: Mutex::new(Tally::in_memory()),
+            traffic_watched: Mutex::new(None),
+            count_soon: tokio::sync::Notify::new(),
+            addresses: Mutex::new(None),
+            devices_changed: std::sync::atomic::AtomicU64::new(0),
+            plugins: plugins::Plugins::default(),
         })
     }
 
@@ -621,6 +661,13 @@ impl Engine {
     }
 
     fn announce(&self, changed: Changed) {
+        if matches!(changed, Changed::Device(_) | Changed::Devices(_) | Changed::Group(_) | Changed::Groups(_)) {
+            self.devices_changed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+        // A plugin that was removed is erased once no window is open.
+        if matches!(changed, Changed::ConfirmWindow(_)) {
+            self.plugins_changed();
+        }
         // Nobody listening is fine.
         let _ = self.live.send(changed);
     }

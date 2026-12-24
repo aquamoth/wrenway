@@ -950,6 +950,141 @@
         }
       }
     },
+    "/api/v1/devices/{id}/traffic": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Read a device's traffic to and from the internet over time.",
+        "operationId": "device_traffic",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrafficHistory"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/devices/{id}/usage": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Read how much a device sent to and received from the internet in a day, a month or a year.",
+        "operationId": "device_usage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "description": "A day, a calendar month or a calendar year.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How long a [`Usage`] covers.",
+              "enum": [
+                "day",
+                "month",
+                "year"
+              ]
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Any day in it, in the appliance's time zone. Today when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "2030-01-07"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such period or date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/events": {
       "get": {
         "tags": [
@@ -1163,6 +1298,141 @@
           },
           "422": {
             "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{id}/traffic": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Read an access group's traffic to and from the internet over time: what its devices sent and\nreceived while they were in it.",
+        "operationId": "group_traffic",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The group's id, or `infrastructure`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrafficHistory"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{id}/usage": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Read how much an access group's devices sent to and received from the internet, while they were in\nit, in a day, a month or a year.",
+        "operationId": "group_usage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The group's id, or `infrastructure`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "description": "A day, a calendar month or a calendar year.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How long a [`Usage`] covers.",
+              "enum": [
+                "day",
+                "month",
+                "year"
+              ]
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Any day in it, in the appliance's time zone. Today when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "2030-01-07"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such period or date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -1589,6 +1859,67 @@
         }
       }
     },
+    "/api/v1/infrastructure/{id}/ports/{port}/traffic": {
+      "get": {
+        "tags": [
+          "infrastructure"
+        ],
+        "summary": "Read a port's traffic over time, to and from wherever its cable leads. The appliance's own ports\nare counted all the time and kept; a switch's or an access point's are kept for two hours at most,\nnone from before the appliance started, and closely only while a page watched it.",
+        "operationId": "port_traffic",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The switch's, access point's or appliance's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "port",
+            "in": "path",
+            "description": "The port's number",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrafficHistory"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/infrastructure/{id}/watch": {
       "post": {
         "tags": [
@@ -1732,6 +2063,340 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/plugins": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "List the plugins: the installed ones, then those on offer. It lists what the router knows and fetches\nnothing; `POST /plugins/check` does.",
+        "operationId": "list_plugins",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/plugins/check": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Fetch the list of what is on offer, as a page does when it opens. It answers with every plugin once\nthe list came, or couldn't be had (`offers: unreachable`), or after five seconds with what the router\nhas by then (`offers: checking`), and a subscriber to `plugins` and `plugin_offers` hears the rest.",
+        "operationId": "check_plugins",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PluginList"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The router takes no plugins: it isn't set up (`not_activated`), or runs from the install stick (`live`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/plugins/{id}": {
+      "get": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Read one plugin, installed or on offer.",
+        "operationId": "get_plugin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plugin"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Remove a plugin. It stops at once, and its data is erased, once no confirm window is open and Wrenway\nitself isn't on trial; its settings stay in the history. Installed again before that, or brought back by\na rollback, it has its data still.",
+        "operationId": "remove_plugin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "403": {
+            "description": "Only the root account may remove plugins (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It isn't installed (`not_installed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Change settings of a plugin. It is sent them at once.",
+        "operationId": "configure_plugin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PluginUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The plugin, changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plugin"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It isn't installed (`not_installed`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It has no such setting (`no_such_setting`), the value isn't of its kind (`invalid_setting`), or there is no such access group (`no_such_group`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/plugins/{id}/install": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Install a plugin, in the newest version that fits. It is a change like any other, in the history; the\nrouter then fetches, unpacks and starts it by itself, and `status.stage` says how far it is, which a\nsubscriber to `plugins` hears. One that is installed already stays so, and\nwhat couldn't be fetched or used (`refused`) is tried again.",
+        "operationId": "install_plugin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The plugin, being installed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plugin"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may install plugins (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "It isn't on offer (`no_such_plugin`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or the disk has no room (`no_room`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/plugins/{id}/update": {
+      "post": {
+        "tags": [
+          "plugins"
+        ],
+        "summary": "Update a plugin to the version `status.update` offers. It is fetched, and then on trial for a minute:\nif it doesn't start, stops or doesn't answer, the version before runs again, `status.failed` names the\none that failed, and only a newer one is offered from then on. An update that ends before its version\nran (its file was damaged on the way, or the router failed at it) is still offered, and `status.failed`\nsays nothing of it. It is no change of the configuration, so it isn't in the history. While an update is\nunder way, nothing changes.",
+        "operationId": "update_plugin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The plugin's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The plugin, being updated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Plugin"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may update plugins (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It can't be updated: it isn't installed (`not_installed`), there is no newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or the disk has no room (`no_room`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2830,6 +3495,117 @@
         }
       }
     },
+    "/api/v1/traffic": {
+      "get": {
+        "tags": [
+          "traffic"
+        ],
+        "summary": "Read the whole home's traffic to and from the internet over time, by access group.",
+        "operationId": "home_traffic",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrafficHistory"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/traffic/watch": {
+      "post": {
+        "tags": [
+          "traffic"
+        ],
+        "summary": "Watch the traffic: while a page shows a live chart, the appliance reads it every second, not every\n10, and live subscribers to `traffic` hear each reading. A watch lasts 15 seconds: the page says it\nagain every 10 seconds or so while it shows the chart. The appliance's own ports are read with it.",
+        "operationId": "watch_traffic",
+        "responses": {
+          "204": {
+            "description": "It is read every second for the next 15 seconds"
+          }
+        }
+      }
+    },
+    "/api/v1/usage": {
+      "get": {
+        "tags": [
+          "traffic"
+        ],
+        "summary": "Read how much the whole home sent to and received from the internet in a day, a month or a year,\nby access group.",
+        "operationId": "home_usage",
+        "parameters": [
+          {
+            "name": "period",
+            "in": "query",
+            "description": "A day, a calendar month or a calendar year.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How long a [`Usage`] covers.",
+              "enum": [
+                "day",
+                "month",
+                "year"
+              ]
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Any day in it, in the appliance's time zone. Today when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "2030-01-07"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Usage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such period or date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/wans": {
       "get": {
         "tags": [
@@ -3331,6 +4107,26 @@
           "placing",
           "after_another"
         ]
+      },
+      "Amount": {
+        "type": "object",
+        "description": "An amount of traffic.",
+        "required": [
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
       },
       "Anomaly": {
         "type": "object",
@@ -4319,6 +5115,258 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_Plugin": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is\n`status.stage`, with the fields that go with it: a client works out nothing by itself.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "example": "example"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/PluginSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/PluginStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is\n`status.stage`, with the fields that go with it: a client works out nothing by itself.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "example": "example"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/PluginSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/PluginStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_PluginOffers": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "Whether the router has the list of the plugins on offer.",
+                  "required": [
+                    "offers"
+                  ],
+                  "properties": {
+                    "offers": {
+                      "$ref": "#/components/schemas/Offers"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "Whether the router has the list of the plugins on offer.",
+                "required": [
+                  "offers"
+                ],
+                "properties": {
+                  "offers": {
+                    "$ref": "#/components/schemas/Offers"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_PortsReading": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "What the ports of one item of infrastructure carried between its last two readings: an item of the\n`port_traffic` topic, sent again with every reading. The appliance's own ports are read as\n[`TrafficReading`] is; a switch's or an access point's every few minutes, and every 3 seconds while\na page watches it (`POST /api/v1/infrastructure/{id}/watch`).",
+                  "required": [
+                    "id",
+                    "at",
+                    "seconds",
+                    "ports"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "number",
+                      "format": "double",
+                      "description": "When it was read, in seconds since 1970 (UTC), by the appliance's clock."
+                    },
+                    "id": {
+                      "$ref": "#/components/schemas/InfrastructureId",
+                      "description": "The item of infrastructure: `appliance`, or a switch's or an access point's id."
+                    },
+                    "ports": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/PortBytes"
+                      },
+                      "description": "Each port both readings told counters of."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "format": "double",
+                      "description": "How long before that the reading before was."
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "What the ports of one item of infrastructure carried between its last two readings: an item of the\n`port_traffic` topic, sent again with every reading. The appliance's own ports are read as\n[`TrafficReading`] is; a switch's or an access point's every few minutes, and every 3 seconds while\na page watches it (`POST /api/v1/infrastructure/{id}/watch`).",
+                "required": [
+                  "id",
+                  "at",
+                  "seconds",
+                  "ports"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number",
+                    "format": "double",
+                    "description": "When it was read, in seconds since 1970 (UTC), by the appliance's clock."
+                  },
+                  "id": {
+                    "$ref": "#/components/schemas/InfrastructureId",
+                    "description": "The item of infrastructure: `appliance`, or a switch's or an access point's id."
+                  },
+                  "ports": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/PortBytes"
+                    },
+                    "description": "Each port both readings told counters of."
+                  },
+                  "seconds": {
+                    "type": "number",
+                    "format": "double",
+                    "description": "How long before that the reading before was."
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_RevertNotice": {
         "oneOf": [
           {
@@ -4593,6 +5641,118 @@
                   },
                   "status": {
                     "$ref": "#/components/schemas/SetupStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_TrafficReading": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "What everything sent to and received from the internet since the reading before: the `traffic`\ntopic's one item. Every 10 seconds, and every second while a page watches (`POST\n/api/v1/traffic/watch`).",
+                  "required": [
+                    "at",
+                    "seconds",
+                    "groups",
+                    "devices"
+                  ],
+                  "properties": {
+                    "at": {
+                      "type": "number",
+                      "format": "double",
+                      "description": "When it was read, in seconds since 1970 (UTC), by the appliance's clock."
+                    },
+                    "devices": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/DeviceBytes"
+                      },
+                      "description": "Each device that did, likewise."
+                    },
+                    "groups": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/GroupBytes"
+                      },
+                      "description": "Each access group that sent or received anything since; one left out did neither."
+                    },
+                    "seconds": {
+                      "type": "number",
+                      "format": "double",
+                      "description": "How long before that the reading before was."
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "What everything sent to and received from the internet since the reading before: the `traffic`\ntopic's one item. Every 10 seconds, and every second while a page watches (`POST\n/api/v1/traffic/watch`).",
+                "required": [
+                  "at",
+                  "seconds",
+                  "groups",
+                  "devices"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number",
+                    "format": "double",
+                    "description": "When it was read, in seconds since 1970 (UTC), by the appliance's clock."
+                  },
+                  "devices": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/DeviceBytes"
+                    },
+                    "description": "Each device that did, likewise."
+                  },
+                  "groups": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/components/schemas/GroupBytes"
+                    },
+                    "description": "Each access group that sent or received anything since; one left out did neither."
+                  },
+                  "seconds": {
+                    "type": "number",
+                    "format": "double",
+                    "description": "How long before that the reading before was."
                   }
                 }
               },
@@ -4886,6 +6046,30 @@
           },
           "status": {
             "$ref": "#/components/schemas/DeviceStatus"
+          }
+        }
+      },
+      "DeviceBytes": {
+        "type": "object",
+        "description": "One device's part of a [`TrafficReading`].",
+        "required": [
+          "device",
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/DeviceId"
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -5471,6 +6655,45 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "A plugin: installed, changed or removed. One removed is on offer again (`after` is null when it\nisn't).",
+            "required": [
+              "id",
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Plugin"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "before": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Plugin"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "plugins"
+                ]
+              }
+            }
           }
         ],
         "description": "One item a changeset would change, before and after."
@@ -5607,6 +6830,37 @@
           },
           "status": {
             "$ref": "#/components/schemas/GroupStatus"
+          }
+        }
+      },
+      "GroupBytes": {
+        "type": "object",
+        "description": "One access group's part of a [`TrafficReading`].",
+        "required": [
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GroupId",
+                "description": "The access group; `infrastructure` for the switches and access points themselves, null for the\ngroups since deleted, together."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -6839,6 +8093,18 @@
         },
         "additionalProperties": false
       },
+      "Offers": {
+        "type": "string",
+        "description": "Whether the core has the plugin index.",
+        "enum": [
+          "unasked",
+          "checking",
+          "known",
+          "unreachable",
+          "unusable",
+          "needs_newer_wrenway"
+        ]
+      },
       "OldAddress": {
         "type": "object",
         "description": "The router's old address, as the request asking sees it (#320): whether it came to the address the\nappliance holds in another DHCP server's range once that server is silenced, and how long that\naddress lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has\nonly its `status`, at its own path.",
@@ -7215,6 +8481,70 @@
                 "$ref": "#/components/schemas/AnomalySpecPatch"
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Install a plugin on offer, as `POST /plugins/{id}/install` does: only the root account may.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "example"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "install_plugin"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Change a plugin's settings, as `PATCH /plugins/{id}` does.",
+            "required": [
+              "id",
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "example"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "update_plugin"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/PluginSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Remove a plugin, as `DELETE /plugins/{id}` does: its data is erased once no confirm window is\nopen. One installed again in the same changeset keeps it. Only the root account may.",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "example"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "remove_plugin"
+                ]
+              }
+            }
           }
         ],
         "description": "One change in a changeset: what one single write does, with what it names (the path's id) and\nwhat it sends (its body)."
@@ -7252,6 +8582,443 @@
           "skip",
           "delay",
           "end"
+        ]
+      },
+      "Plugin": {
+        "type": "object",
+        "description": "A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is\n`status.stage`, with the fields that go with it: a client works out nothing by itself.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "example": "example"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/PluginSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/PluginStatus"
+          }
+        }
+      },
+      "PluginHealth": {
+        "type": "string",
+        "enum": [
+          "well",
+          "attention",
+          "problem"
+        ]
+      },
+      "PluginLink": {
+        "type": "object",
+        "description": "A link a plugin gives, always `https`. Show `host` beside it: where it leads is the plugin's word.",
+        "required": [
+          "label",
+          "url",
+          "host"
+        ],
+        "properties": {
+          "host": {
+            "type": "string",
+            "example": "example.com"
+          },
+          "label": {
+            "type": "string",
+            "example": "Sign in"
+          },
+          "url": {
+            "type": "string",
+            "example": "https://example.com/sign-in"
+          }
+        }
+      },
+      "PluginList": {
+        "type": "object",
+        "description": "Every plugin.",
+        "required": [
+          "items",
+          "offers"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Plugin"
+            },
+            "description": "The installed ones by name, then those on offer by name."
+          },
+          "offers": {
+            "$ref": "#/components/schemas/Offers",
+            "description": "Whether the router has the list of those on offer."
+          }
+        }
+      },
+      "PluginOption": {
+        "type": "object",
+        "description": "One option of a choice.",
+        "required": [
+          "value",
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "value": {
+            "type": "string"
+          }
+        }
+      },
+      "PluginSays": {
+        "type": "object",
+        "description": "What a plugin says of itself.",
+        "required": [
+          "health",
+          "text",
+          "link"
+        ],
+        "properties": {
+          "health": {
+            "$ref": "#/components/schemas/PluginHealth"
+          },
+          "link": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginLink",
+                "description": "Where the owner goes to do what it asks for."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "In a few words: one line of at most 100 characters, the plugin's own. Text, never markup.",
+            "example": "Connected"
+          }
+        }
+      },
+      "PluginSetting": {
+        "type": "object",
+        "description": "One setting of a plugin, as its version here declares it, with its value now.",
+        "required": [
+          "name",
+          "label",
+          "kind",
+          "options",
+          "default",
+          "value"
+        ],
+        "properties": {
+          "default": {
+            "description": "Its value until an owner changes it: of its kind, as `value` is."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PluginSettingKind"
+          },
+          "label": {
+            "type": "string",
+            "example": "Greeting"
+          },
+          "name": {
+            "type": "string",
+            "example": "greeting"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginOption"
+            },
+            "description": "What a `choice` is one of; empty for every other kind."
+          },
+          "value": {
+            "description": "Its value now: what an owner set, or the default. Of a set of access groups, those there still\nare."
+          }
+        }
+      },
+      "PluginSettingKind": {
+        "type": "string",
+        "enum": [
+          "switch",
+          "text",
+          "choice",
+          "groups"
+        ]
+      },
+      "PluginSpec": {
+        "type": "object",
+        "description": "What owners set of a plugin.",
+        "required": [
+          "installed",
+          "settings"
+        ],
+        "properties": {
+          "installed": {
+            "type": "boolean",
+            "description": "Whether it is installed: `POST /plugins/{id}/install` installs it, and `DELETE /plugins/{id}`\nremoves it."
+          },
+          "settings": {
+            "type": "object",
+            "description": "The settings an owner changed, by name, as given; `status.settings` has them all.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "greeting": "Hello"
+            }
+          }
+        }
+      },
+      "PluginSpecPatch": {
+        "type": "object",
+        "description": "The settings of a plugin to change; any left out stay as they are.",
+        "properties": {
+          "settings": {
+            "type": "object",
+            "description": "Each setting by its name, with its new value, of the kind `status.settings` says: true or false\n(`switch`), a text (`text`), one option's `value` (`choice`), or a list of access groups' ids\n(`groups`). Null puts it back at its default.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            },
+            "example": {
+              "greeting": "Hello",
+              "sign_in": null
+            }
+          }
+        },
+        "additionalProperties": false
+      },
+      "PluginStage": {
+        "type": "string",
+        "description": "How a plugin is, for the owner.",
+        "enum": [
+          "on_offer",
+          "installing",
+          "updating",
+          "starting",
+          "running",
+          "not_working",
+          "waiting",
+          "withdrawn",
+          "needs_newer_wrenway",
+          "refused",
+          "disk_full"
+        ]
+      },
+      "PluginStatus": {
+        "type": "object",
+        "description": "What the appliance knows of a plugin. Only the appliance writes it.",
+        "required": [
+          "name",
+          "summary",
+          "stage",
+          "waits_for",
+          "version",
+          "to",
+          "percent",
+          "update",
+          "failed",
+          "undone",
+          "ruled_out",
+          "says",
+          "withdrawn",
+          "version_withdrawn",
+          "successor",
+          "settings"
+        ],
+        "properties": {
+          "failed": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version whose update didn't work, so that `version` runs again: until a newer one has."
+          },
+          "name": {
+            "type": "string",
+            "description": "Its name, as people read it: its id while the router knows no other.",
+            "example": "Example"
+          },
+          "percent": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "How far installing or updating has come, 0 to 100, its trial included. Null at every other stage.",
+            "minimum": 0
+          },
+          "ruled_out": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the plugin can't be installed or updated just now, in the words it would be refused with; null\nwhile it can, or there is nothing to install or update to.",
+            "example": "There isn't enough room on the router's disk."
+          },
+          "says": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginSays",
+                "description": "What the plugin says of itself, at the stage `running`; null at every other."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PluginSetting"
+            },
+            "description": "Every setting of the version here, in the order to show them: none while the router has no\nversion of it."
+          },
+          "stage": {
+            "$ref": "#/components/schemas/PluginStage"
+          },
+          "successor": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginSuccessor",
+                "description": "The plugin that took its place, when it is no longer on offer and has one."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "summary": {
+            "type": "string",
+            "description": "What it does, in one line; empty while the router doesn't know.",
+            "example": "Says hello, and counts how many times it has started."
+          },
+          "to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version on its way: being installed, or updated to and on trial. Of one on offer, the version\nthat installing it brings. Null otherwise."
+          },
+          "undone": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginUndone",
+                "description": "The last update that ended before its version ever ran: `version` runs on, and `update` offers that\none still. Null once it is asked for again, or the router restarts."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "update": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The newer version `POST /plugins/{id}/update` brings, for the button; null when there is none.",
+            "example": "1.2.0"
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The version that runs, or that will once it can; null while the router has none.",
+            "example": "1.1.0"
+          },
+          "version_withdrawn": {
+            "type": "boolean",
+            "description": "Whether the version here was taken back by its makers: a newer one, once there is one, takes its\nplace. Told only from an index the router reached since it started."
+          },
+          "waits_for": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginWait",
+                "description": "What it waits for, when nothing goes on until that changes: always with `waiting`, and with\n`updating` and `starting` when they are held up."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "withdrawn": {
+            "type": "boolean",
+            "description": "Whether it is installed and no longer on offer: it runs on, but is no longer updated. Told only\nfrom an index the router reached since it started."
+          }
+        }
+      },
+      "PluginSuccessor": {
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "PluginUndone": {
+        "type": "object",
+        "description": "An update that ended before its version ever ran.",
+        "required": [
+          "version",
+          "why"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "example": "1.2.0"
+          },
+          "why": {
+            "$ref": "#/components/schemas/PluginUndoneWhy"
+          }
+        }
+      },
+      "PluginUndoneWhy": {
+        "type": "string",
+        "description": "Why an update ended before its version ever ran.",
+        "enum": [
+          "not_fetched",
+          "no_room",
+          "not_usable"
+        ]
+      },
+      "PluginUpdate": {
+        "type": "object",
+        "description": "A change to a plugin: the settings to change. Settings left out stay as they are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/PluginSpecPatch"
+          }
+        },
+        "additionalProperties": false
+      },
+      "PluginWait": {
+        "type": "string",
+        "description": "What a plugin waits for.",
+        "enum": [
+          "internet",
+          "room",
+          "wrenway_trial",
+          "hardware"
         ]
       },
       "PoePower": {
@@ -7351,6 +9118,34 @@
           "wifi": {
             "type": "boolean",
             "description": "Whether it is an access point's Wi-Fi rather than a cable's port."
+          }
+        }
+      },
+      "PortBytes": {
+        "type": "object",
+        "description": "One port's part of a [`PortsReading`].",
+        "required": [
+          "port",
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "port": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes the port received: what came in from the far end.",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes the port sent.",
+            "minimum": 0
           }
         }
       },
@@ -7475,7 +9270,7 @@
             "items": {
               "$ref": "#/components/schemas/Difference"
             },
-            "description": "Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, and every link,\nthat it would change, as clients would see it before and after: what people set, and what the\nappliance works out from it, such as an access group's next block once a schedule covers it."
+            "description": "Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, every link and plugin,\nthat it would change, as clients would see it before and after: what people set, and what the\nappliance works out from it, such as an access group's next block once a schedule covers it."
           },
           "joins": {
             "oneOf": [
@@ -8321,6 +10116,90 @@
             ]
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_TrafficReading"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "traffic"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_PortsReading"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "port_traffic"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_Plugin"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "plugins"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_PluginOffers"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "plugin_offers"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
             "type": "object",
             "description": "The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,\nsubscribed or not. It is no topic: nobody subscribes to it.",
             "required": [
@@ -8553,8 +10432,111 @@
           "anomalies",
           "jobs",
           "wifi",
-          "revert_notice"
+          "revert_notice",
+          "traffic",
+          "port_traffic",
+          "plugins",
+          "plugin_offers"
         ]
+      },
+      "TrafficHistory": {
+        "type": "object",
+        "description": "Traffic over time, for a live chart: how much was sent and received in each slice of time, from\nthe first the appliance counted until `now`. Slices are short lately and longer the older they\nare: seconds, then minutes, hours and days. They come in columns, which keeps a year small: entry\n`n` of `starts`, `seconds` and every list of each of `series` is of slice `n`. Oldest first, none\noverlapping; nothing was counted between two that leave a gap.",
+        "required": [
+          "now",
+          "starts",
+          "seconds",
+          "series"
+        ],
+        "properties": {
+          "now": {
+            "type": "number",
+            "format": "double",
+            "description": "The appliance's clock as it answered, in seconds since 1970 (UTC)."
+          },
+          "seconds": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "How long each slice is, in seconds."
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TrafficSeries"
+            },
+            "description": "What was counted: the whole home has one series for each access group that sent or received\nanything, in the order the groups are offered; a device, a group and a port have one, even\nwhen it is all naught."
+          },
+          "starts": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            },
+            "description": "When each slice starts, in seconds since 1970 (UTC)."
+          }
+        }
+      },
+      "TrafficSeries": {
+        "type": "object",
+        "description": "One line of a [`TrafficHistory`], each list as long as its `starts`.",
+        "required": [
+          "received_bytes",
+          "sent_bytes",
+          "peak_received_bps",
+          "peak_sent_bps"
+        ],
+        "properties": {
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GroupId",
+                "description": "Which access group's it is, in the whole home's history: `infrastructure` for the switches and\naccess points themselves, null for the groups since deleted, together. Null in every other."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "peak_received_bps": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "The highest speed received at within each slice, in bits per second, by readings 10 seconds\napart (closer lately, while a page watches)."
+          },
+          "peak_sent_bps": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "The highest speed sent at, likewise."
+          },
+          "received_bytes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "Bytes received from the internet; on a port, bytes the port received."
+          },
+          "sent_bytes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "description": "Bytes sent to the internet; on a port, bytes the port sent."
+          }
+        }
       },
       "UntestedAdoption": {
         "type": "object",
@@ -8663,6 +10645,249 @@
             "type": "string",
             "description": "The name a device's or an access group's `spec.icon` takes to show it: `upload:` and its hash.",
             "example": "upload:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+          }
+        }
+      },
+      "Usage": {
+        "type": "object",
+        "description": "How much was sent to and received from the internet in a day, a month or a year, in the\nappliance's time zone, and what a usual week there is.",
+        "required": [
+          "period",
+          "from",
+          "until",
+          "so_far",
+          "total",
+          "bars",
+          "usual_week"
+        ],
+        "properties": {
+          "bars": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageBar"
+            },
+            "description": "The period in its hours, days or months, each one that has started, in order."
+          },
+          "before": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Amount",
+                "description": "The same of the period before, up to the same point while this one is still going on (the same\nnumber of days and hours in). Null when the counting started later than that period did."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counted_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The day the counting started: nothing is known from before. Null while nothing is counted yet.",
+            "example": "2029-11-20"
+          },
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "The period's first day.",
+            "example": "2030-01-01"
+          },
+          "period": {
+            "$ref": "#/components/schemas/UsagePeriod"
+          },
+          "so_far": {
+            "type": "boolean",
+            "description": "Whether the period is still going on."
+          },
+          "total": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "Everything in the period."
+          },
+          "until": {
+            "type": "string",
+            "format": "date",
+            "description": "The day after its last.",
+            "example": "2030-02-01"
+          },
+          "usual_week": {
+            "$ref": "#/components/schemas/UsualWeek",
+            "description": "What a usual week is."
+          }
+        }
+      },
+      "UsageBar": {
+        "type": "object",
+        "description": "One hour, day or month of a [`Usage`].",
+        "required": [
+          "from",
+          "until",
+          "parts",
+          "peak_received_bps",
+          "peak_sent_bps"
+        ],
+        "properties": {
+          "from": {
+            "$ref": "#/components/schemas/Moment"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsagePart"
+            },
+            "description": "Each access group's part, in the order the groups are offered, those that used nothing left\nout; for a device or a group, one at most."
+          },
+          "peak_received_bps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The highest speed received at, in bits per second, by readings 10 seconds apart.",
+            "minimum": 0
+          },
+          "peak_sent_bps": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The highest speed sent at, likewise.",
+            "minimum": 0
+          },
+          "until": {
+            "$ref": "#/components/schemas/Moment"
+          }
+        }
+      },
+      "UsagePart": {
+        "type": "object",
+        "description": "One access group's part of a [`UsageBar`].",
+        "required": [
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "group": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/GroupId",
+                "description": "The access group, in the whole home's usage: `infrastructure` for the switches and access\npoints themselves, null for the groups since deleted, together. Null in a device's or a group's."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UsagePeriod": {
+        "type": "string",
+        "description": "How long a [`Usage`] covers.",
+        "enum": [
+          "day",
+          "month",
+          "year"
+        ]
+      },
+      "UsualAmount": {
+        "type": "object",
+        "description": "A usual amount: the median of what was received, of what was sent, and of both together, each on\nits own, so the first two need not add up to the third.",
+        "required": [
+          "received_bytes",
+          "sent_bytes",
+          "total_bytes"
+        ],
+        "properties": {
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "UsualWeek": {
+        "type": "object",
+        "description": "What a usual week is, by the medians over a month (the day's own, for a day) or a year: the middle\none of its Mondays at 20 o'clock, say, so that a single big download is no habit. Only whole hours\nand whole days that have been counted take part.",
+        "required": [
+          "from",
+          "until",
+          "hours",
+          "by_hour",
+          "by_weekday"
+        ],
+        "properties": {
+          "by_hour": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/UsualAmount"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "Each hour of a day, whichever the day."
+          },
+          "by_weekday": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "$ref": "#/components/schemas/UsualAmount"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "description": "Each whole day of the week, Monday first."
+          },
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "The first day of the month or year it is taken from.",
+            "example": "2030-01-01"
+          },
+          "hours": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/UsualAmount"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "description": "For each day of the week, Monday first, its 24 hours. Null for an hour not counted yet."
+          },
+          "until": {
+            "type": "string",
+            "format": "date",
+            "description": "The day after its last.",
+            "example": "2030-02-01"
           }
         }
       },

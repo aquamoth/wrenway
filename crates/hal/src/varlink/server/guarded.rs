@@ -7,8 +7,9 @@ use async_trait::async_trait;
 use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
+    InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
+    UpgradeProgress,
 };
 
 /// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
@@ -89,12 +90,20 @@ impl Hal for Guarded {
         guarded("the port counters", self.0.port_counters()).await
     }
 
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        guarded("the device counters", self.0.device_counters()).await
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         guarded("the internet off area", self.0.apply_internet_off(desired)).await
     }
 
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {
         guarded("the RADIUS area", self.0.apply_radius(desired)).await
+    }
+
+    async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
+        guarded("the plugins area", self.0.apply_plugins(desired)).await
     }
 
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {

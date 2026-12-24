@@ -1,11 +1,16 @@
-//! How the core and a HAL program reach each other: a Unix socket, or TCP on the loopback.
+//! How the core and a HAL program reach each other, and the core and a plugin: a Unix socket, or TCP
+//! on the loopback.
 //!
 //! zlink carries Varlink over any byte stream, but ships only a Unix socket transport, and only on
 //! Unix. This is ours: an [`Endpoint`] names where to meet, [`Endpoint::bind`] listens there and
 //! [`Endpoint::connect`] connects, and either way zlink gets a [`Socket`] over the stream. The Unix
 //! socket is the default on Linux and loopback TCP on Windows, which has no Unix sockets in Tokio;
-//! each works on Linux, so the tests cover both. On an appliance systemd binds the HAL's socket
-//! and hands it over ([`Listener::handed_over`]); such a listener never removes the file.
+//! each works on Linux, so the tests cover both. On an appliance systemd binds the HAL's socket and
+//! each plugin's, and hands it over ([`Listener::from_systemd`]); such a listener never removes the
+//! file.
+//!
+//! A crate of its own, so that a plugin carries Varlink without the HAL contract. `wrenway_hal::varlink`
+//! has it all under its own name.
 //!
 //! TCP is refused anywhere but the loopback: only the HAL is privileged (ADR 0002), so nothing
 //! but the core may reach it, and nothing off this computer can reach the loopback.
@@ -81,7 +86,13 @@ impl Endpoint {
 
     /// Connects to whoever listens here.
     pub async fn connect(&self) -> std::io::Result<Socket> {
-        let stream: Box<dyn ByteStream> = match self {
+        Ok(Socket { stream: self.connect_stream().await?, client: None })
+    }
+
+    /// Connects to whoever listens here, for the bare bytes: for a caller that reads Varlink itself,
+    /// as the core does from a plugin, whose answers it doesn't trust.
+    pub async fn connect_stream(&self) -> std::io::Result<Stream> {
+        Ok(match self {
             #[cfg(unix)]
             Endpoint::Unix(path) => Box::new(tokio::net::UnixStream::connect(path).await?),
             #[cfg(not(unix))]
@@ -91,8 +102,7 @@ impl Endpoint {
                 stream.set_nodelay(true)?;
                 Box::new(stream)
             }
-        };
-        Ok(Socket { stream, client: None })
+        })
     }
 
     /// Listens here now, so a client can connect as soon as this returns. A Unix socket file left
@@ -201,12 +211,15 @@ fn prepare_socket_path(path: &std::path::Path) -> std::io::Result<()> {
 }
 
 /// A byte stream of any transport, so that the connections of every transport are of one type.
-trait ByteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
+pub trait ByteStream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin {}
 impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin> ByteStream for T {}
+
+/// A connection's bytes, whatever carries them.
+pub type Stream = Box<dyn ByteStream>;
 
 /// A connection's stream, as zlink sees it: [`zlink::Connection::new`] takes it.
 pub struct Socket {
-    stream: Box<dyn ByteStream>,
+    stream: Stream,
     /// Who is at the other end, for a socket a [`Listener`] took, such as "the core on
     /// unix:/run/wrenway/hal.sock": the line that says it went away names it. None for a socket
     /// this side connected.
@@ -242,7 +255,7 @@ impl socket::Socket for Socket {
 }
 
 /// The half of a [`Socket`] that zlink reads from.
-pub struct ReadHalf(tokio::io::ReadHalf<Box<dyn ByteStream>>);
+pub struct ReadHalf(tokio::io::ReadHalf<Stream>);
 
 impl fmt::Debug for ReadHalf {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -266,7 +279,7 @@ impl socket::ReadHalf for ReadHalf {
 
 /// The half of a [`Socket`] that zlink writes to.
 pub struct WriteHalf {
-    half: tokio::io::WriteHalf<Box<dyn ByteStream>>,
+    half: tokio::io::WriteHalf<Stream>,
     client: Option<Arc<str>>,
 }
 
@@ -383,8 +396,36 @@ enum Inner {
 }
 
 impl Listener {
-    /// A listening Unix socket that systemd opened and handed this process (socket activation:
-    /// `ListenStream=` in a `.socket` unit, read with `sd_notify::listen_fds`). The socket and its
+    /// The socket systemd opened and handed this process (socket activation: `ListenStream=` in a
+    /// `.socket` unit), when it handed one; none when something else started it. It is refused when
+    /// systemd handed more than one. Only the first call finds it.
+    ///
+    /// Call it inside a Tokio runtime.
+    #[cfg(unix)]
+    pub fn from_systemd() -> std::io::Result<Option<Self>> {
+        use std::{
+            os::fd::FromRawFd,
+            sync::atomic::{AtomicBool, Ordering},
+        };
+        static TAKEN: AtomicBool = AtomicBool::new(false);
+        if TAKEN.swap(true, Ordering::SeqCst) {
+            return Ok(None);
+        }
+        let mut fds = sd_notify::listen_fds()?;
+        match (fds.next(), fds.len()) {
+            (None, _) => Ok(None),
+            // SAFETY: systemd passed this descriptor to this process (`LISTEN_PID` names it), and
+            // nothing else here owns it: it is taken once. Rust can't check that; systemd's protocol
+            // guarantees it.
+            (Some(fd), 0) => Self::handed_over(unsafe { std::os::unix::net::UnixListener::from_raw_fd(fd) }).map(Some),
+            (Some(_), more) => Err(std::io::Error::other(format!(
+                "systemd passed {} sockets; this program listens on one (ListenStream=)",
+                more + 1
+            ))),
+        }
+    }
+
+    /// The same, of a listening Unix socket already taken from systemd. The socket and its
     /// file are systemd's: connections wait in its backlog while the program restarts, so the
     /// file is never removed, not even when this listener is dropped.
     ///
@@ -417,7 +458,9 @@ impl Listener {
         self
     }
 
-    async fn accept_stream(&self) -> std::io::Result<Box<dyn ByteStream>> {
+    /// The next client's bare bytes: for a server that speaks no Varlink, such as one that
+    /// misbehaves in a test. A zlink server takes the listener itself.
+    pub async fn accept_stream(&self) -> std::io::Result<Stream> {
         Ok(match &self.inner {
             #[cfg(unix)]
             Inner::Unix(listener) => Box::new(listener.accept().await?.0),

@@ -26,6 +26,7 @@
 //!   each device's attachment point and separation (pure).
 //! - [`plan`]: what each reported switch and access point must be set to (each port's role and the
 //!   hand-setup steps), and where the network doesn't carry that out, the anomalies (pure).
+//! - [`plugins`]: what the core knows of plugins, where they come from, and what the HAL is to run.
 //! - [`moves`]: what follows when a device moves to another access group: the bounce that has it ask
 //!   for an address at once where its attachment point allows one, and how long leases last (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
@@ -33,6 +34,9 @@
 //!   the channel on the box that fetches or resets it (ADR 0008).
 //! - [`sealed`]: a short secret sealed to a one-time key, so the lab can read the admin password off
 //!   the box's logged console without the log holding it.
+//! - [`traffic`]: what each port carried between two readings of its byte counters (pure).
+//! - [`usage`]: what everything sent and received, kept over time in a file of its own beside the
+//!   store (ADR 0018).
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
 //! - [`configuration`]: the configuration file, the router's whole setup encrypted with the admin
@@ -71,6 +75,7 @@ pub mod locating;
 pub mod moves;
 pub mod observations;
 pub mod plan;
+pub mod plugins;
 pub mod radius;
 pub mod random;
 pub mod readings;
@@ -86,6 +91,7 @@ pub mod state;
 pub mod store;
 pub mod traffic;
 pub mod uploads;
+pub mod usage;
 pub mod wan_pick;
 pub mod web;
 pub mod wiring;

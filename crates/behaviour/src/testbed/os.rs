@@ -224,9 +224,10 @@ impl Os {
         let ports = PORTS.map(|n| format!("wp{n}")).join(" ");
         let logs = match self {
             Os::Debian => {
-                "journalctl -b --no-pager -o short-precise > journal.txt 2>&1\n\
+                "journalctl --namespace='*' -b --no-pager -o short-precise > journal.txt 2>&1\n\
                  systemctl list-units --all --no-pager > units.txt 2>&1\n\
-                 networkctl --json=short status > box.networkd.json 2>&1\n"
+                 networkctl --json=short status > box.networkd.json 2>&1\n\
+                 ls -lR /var/lib/wrenway-plugins /var/lib/private > plugins.txt 2>&1 || true\n"
             }
             Os::OpenWrt => {
                 "logread -t > log.txt 2>&1\n\

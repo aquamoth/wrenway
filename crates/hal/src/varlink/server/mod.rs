@@ -6,6 +6,7 @@
 
 mod clock;
 mod contract;
+mod counters;
 mod dhcp;
 mod factory;
 mod guarded;
@@ -13,6 +14,7 @@ mod install;
 mod internet_off;
 mod networks;
 mod observations;
+mod plugins;
 mod radius;
 mod rate_limits;
 mod reachability;
@@ -20,7 +22,7 @@ mod system;
 
 use std::{future::Future, sync::Arc};
 
-use super::{Endpoint, transport::Listener};
+use super::{Endpoint, Listener};
 use crate::Hal;
 
 /// The whole service on the socket: one field per interface.
@@ -33,9 +35,11 @@ struct HalService {
     networks: networks::NetworksInterface,
     reachability: reachability::ReachabilityInterface,
     rate_limits: rate_limits::RateLimitsInterface,
+    counters: counters::CountersInterface,
     dhcp: dhcp::DhcpInterface,
     internet_off: internet_off::InternetOffInterface,
     radius: radius::RadiusInterface,
+    plugins: plugins::PluginsInterface,
     factory: factory::FactoryInterface,
     system: system::SystemInterface,
     install: install::InstallInterface,
@@ -71,9 +75,11 @@ impl HalServer {
             networks: networks::NetworksInterface(hal.clone()),
             reachability: reachability::ReachabilityInterface(hal.clone()),
             rate_limits: rate_limits::RateLimitsInterface(hal.clone()),
+            counters: counters::CountersInterface(hal.clone()),
             dhcp: dhcp::DhcpInterface(hal.clone()),
             internet_off: internet_off::InternetOffInterface(hal.clone()),
             radius: radius::RadiusInterface(hal.clone()),
+            plugins: plugins::PluginsInterface(hal.clone()),
             factory: factory::FactoryInterface(hal.clone()),
             system: system::SystemInterface(hal.clone()),
             install: install::InstallInterface(hal),

@@ -13,8 +13,9 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use serde_json::{Value, json};
 use wrenway_hal::{
-    Alarm, ClockReading, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard, InstallPhase,
-    InternetOff, Networks, Observation, PortCounters, Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
+    InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
+    UpgradeProgress,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -204,6 +205,11 @@ impl Hal for Core {
         self.recorded("port_counters", None, result)
     }
 
+    async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
+        let result = self.hal.device_counters().await;
+        self.recorded("device_counters", None, result)
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         let handed = json!(desired);
         let result = self.hal.apply_internet_off(desired).await;
@@ -214,6 +220,12 @@ impl Hal for Core {
         let handed = json!(desired);
         let result = self.hal.apply_radius(desired).await;
         self.recorded("apply_radius", Some(handed), result)
+    }
+
+    async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
+        let handed = json!(desired);
+        let result = self.hal.apply_plugins(desired).await;
+        self.recorded("apply_plugins", Some(handed), result)
     }
 
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {

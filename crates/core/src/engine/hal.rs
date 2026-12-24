@@ -65,6 +65,7 @@ impl Engine {
         // in, stamped by the clock just read.
         changed.extend(self.bring_in_wifi()?);
         conn.connected_since_start = true;
+        self.plugins_changed();
         self.announce_all(changed);
         let handing = self.handing()?;
         hand_over(&mut conn, handing).await?;
@@ -80,6 +81,7 @@ impl Engine {
         let mut conn = self.connection.lock().await;
         conn.hal = None;
         conn.handed = None;
+        self.plugins_hal_gone();
         if let Some(known) = self.ports().as_ref() {
             conn.heard_before = known.heard();
         }
@@ -123,6 +125,10 @@ impl Engine {
             if let (Some(before), Ok(now)) = (before, self.shown()) {
                 self.announce_all(before.changes(now));
             }
+        }
+        // What the HAL has of plugins goes to their own task, so none of them holds anything up here.
+        if let Some(plugins) = observation.plugins.take() {
+            self.plugins_told(plugins);
         }
         if observation == Observation::default() {
             return Ok(());
@@ -393,12 +399,11 @@ impl Engine {
         let (devices, items) = {
             let store = self.store();
             let state = store.state()?;
-            let devices: Vec<DeviceId> = store
+            let devices: Vec<SeenDevice> = store
                 .seen_devices()?
                 .into_iter()
                 .filter(|seen| derive::forgot_device(&state, seen))
                 .filter(|seen| seen.hardware_addresses.iter().any(|address| heard(address)))
-                .map(|seen| seen.id)
                 .collect();
             let items: Vec<InfrastructureId> = store
                 .seen_infrastructure()?
@@ -420,9 +425,14 @@ impl Engine {
             },
         };
         let before = self.shown()?;
+        // What it used before is the forgotten one's. It goes first: a core that stops between the two
+        // finds the device forgotten still, and does both again.
+        let addresses: Vec<String> =
+            devices.iter().flat_map(|seen| &seen.hardware_addresses).map(|a| a.to_ascii_lowercase()).collect();
+        self.tally().start_anew(&addresses);
         {
             let mut store = self.store();
-            for id in &devices {
+            for SeenDevice { id, .. } in &devices {
                 let new = store.record_device_anew(id, at)?;
                 tracing::info!("forgotten device {id} was heard again: it is new, generation {}", new.generation);
             }

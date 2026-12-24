@@ -11,10 +11,12 @@ mod icons;
 mod infrastructure;
 mod jobs;
 mod links;
+mod plugins;
 mod revisions;
 mod schedules;
 mod setup;
 mod system;
+mod traffic;
 mod wans;
 mod wifi;
 
@@ -34,12 +36,20 @@ pub use infrastructure::{
 };
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
+pub use plugins::{
+    Plugin, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays, PluginSetting, PluginSettingKind,
+    PluginSpec, PluginStage, PluginStatus, PluginSuccessor, PluginUndone, PluginUndoneWhy, PluginWait,
+};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use system::{
     CardProblem, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
     OtherState, Recovery, RecoveryStatus, System, SystemStatus, UpgradeFile,
+};
+pub use traffic::{
+    Amount, DeviceBytes, GroupBytes, PortBytes, PortsReading, TrafficHistory, TrafficReading, TrafficSeries, Usage,
+    UsageBar, UsagePart, UsagePeriod, UsualAmount, UsualWeek,
 };
 pub use wans::{HeldAddress, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus};
 pub use wifi::{BuiltInRadio, Wifi, WifiStatus};

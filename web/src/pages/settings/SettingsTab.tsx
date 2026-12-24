@@ -13,7 +13,8 @@
 //   writes, and the router restarts into it, the upgrade's own page is shown in place of the tabs
 //   (system/UpgradePage.tsx). Home says the same in its firmware cards (pages/home/FirmwareCards.tsx).
 // - **The everyday rows** next: Download configuration, Restart, Wi-Fi country on a box with a
-//   radio of its own (#274), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,
+//   radio of its own (#274), Plugins, which opens the list of them (#368, plugins/PluginsSheet.tsx; not on
+//   the stick, which takes none), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,
 //   ui/trafficUnit.ts).
 // - **The danger zone** last, a card outlined red that says what installing, restoring and a factory
 //   reset erase or replace before anything is tapped, with a red row for each: Install on this box
@@ -32,10 +33,13 @@
 // nothing, a download neither, and a factory reset erases History too.
 import { useId, type ReactNode } from 'react'
 import { useLive } from '../../api/live'
+import { PluginsSheet } from '../../plugins/PluginsSheet'
+import { PLUGIN_ICON } from '../../plugins/stage'
 import { useOpenSheet } from '../../ui/sheets'
 import { REFUSED, useFirmware } from '../../system/firmware'
 import { useSystem } from '../../system/install'
 import { cx } from '../../ui/cx'
+import { Segmented } from '../../ui/Segmented'
 import { setTrafficUnit, TRAFFIC_UNITS, useTrafficUnit } from '../../ui/trafficUnit'
 import { CountrySheet, DownloadSheet, FactoryResetSheet, GoBackSheet, ICON, InstallSheet, RestartSheet, RestoreSheet, UpgradeSheet } from './SettingsSheets'
 
@@ -120,13 +124,7 @@ function TrafficUnitRow() {
       <span id={label} className="min-w-0 flex-1 font-medium">
         Traffic in
       </span>
-      <div role="group" aria-labelledby={label} className="flex rounded-xl bg-slate-200 p-1">
-        {TRAFFIC_UNITS.map((u) => (
-          <button key={u} type="button" aria-pressed={unit === u} onClick={() => setTrafficUnit(u)} className={cx('min-h-10 rounded-lg px-3 text-sm font-semibold', unit === u ? 'bg-white shadow-sm' : 'text-slate-600')}>
-            {u}
-          </button>
-        ))}
-      </div>
+      <Segmented aria-labelledby={label} options={TRAFFIC_UNITS} value={unit} onChange={setTrafficUnit} />
     </li>
   )
 }
@@ -148,6 +146,7 @@ export function SettingsTab() {
         <ActionRow icon={ICON.download} label="Download configuration" onOpen={() => openSheet((sheet) => <DownloadSheet {...sheet} />)} />
         <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />
         {radio && <ActionRow icon={ICON.country} label="Wi-Fi country" onOpen={() => openSheet((sheet) => <CountrySheet {...sheet} />)} />}
+        {!live && <ActionRow icon={PLUGIN_ICON} label="Plugins" onOpen={() => openSheet((sheet) => <PluginsSheet {...sheet} />)} />}
         <TrafficUnitRow />
       </Rows>
       <section aria-labelledby={heading} className="mt-8 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">

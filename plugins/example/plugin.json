@@ -1,0 +1,21 @@
+{
+  "id": "example",
+  "name": "Example",
+  "summary": "Says hello, and counts how many times it has started.",
+  "interface": 1,
+  "settings": [
+    { "name": "greeting", "label": "Greeting", "kind": "text", "default": "Hello" },
+    { "name": "sign_in", "label": "Ask me to sign in", "kind": "switch", "default": false },
+    {
+      "name": "ending",
+      "label": "Ends with",
+      "kind": "choice",
+      "options": [
+        { "value": ".", "label": "A full stop" },
+        { "value": "!", "label": "An exclamation mark" }
+      ],
+      "default": "."
+    },
+    { "name": "groups", "label": "Greets", "kind": "groups", "default": [] }
+  ]
+}

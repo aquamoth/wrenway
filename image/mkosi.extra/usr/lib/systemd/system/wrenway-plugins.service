@@ -1,0 +1,43 @@
+# Unpacks a plugin, checks one, or erases one (wrenway-plugins, crates/debian-hal/src/bin/): the only
+# program that writes the plugins' store, /var/lib/wrenway-plugins. The HAL starts it through PID 1,
+# with its request in /run/wrenway-hal/plugins.json, and waits for it; when it fails, its status says
+# why. It is the HAL's own unit (ADR 0002), bounded to what that needs, as the upgrade's unit is.
+# Stopped or killed halfway, it leaves nothing that would run, and its next run clears what it left.
+[Unit]
+Description=Wrenway: unpack, check or erase a plugin
+# The HAL asks one thing after another, sometimes many.
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+NotifyAccess=main
+ExecStart=/usr/libexec/wrenway/wrenway-plugins
+TimeoutStartSec=10min
+Slice=wrenway-plugins.slice
+StateDirectory=wrenway-plugins
+StateDirectoryMode=0700
+
+# Root, with only this: the core's download is in its private directory, which only its user may read.
+CapabilityBoundingSet=CAP_DAC_OVERRIDE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+# Only local sockets: systemd's, to say what went wrong.
+RestrictAddressFamilies=AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

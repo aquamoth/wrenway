@@ -26,10 +26,11 @@ use std::{
 use clap::{Parser, Subcommand};
 use wrenway_core::{
     api,
-    engine::{Engine, READ_EVERY, WATCH_EVERY, WATCH_LASTS, WIFI_EVERY},
+    engine::{COUNT_EVERY, COUNT_WATCHED_EVERY, Engine, READ_EVERY, WATCH_EVERY, WATCH_LASTS, WIFI_EVERY},
     factory_reset::{self, Files},
     hal_link,
     kept_password::{self, KeptPassword},
+    plugins::{self, Source},
     snapshot::{self, Placed},
     snmp::SnmpReader,
     store::SqliteStore,
@@ -39,6 +40,7 @@ use wrenway_hal::{
     restart::restarting,
     varlink::{Endpoint, VarlinkHal},
 };
+use wrenway_upgrade_file::Trust;
 
 /// The core of a Wrenway appliance: the store, the REST API and the web server. It talks to the
 /// hardware only through the HAL's socket.
@@ -92,6 +94,16 @@ struct Cli {
     #[arg(long, value_name = "PORT", default_value_t = wrenway_driver_zyxel_nwa::SSH_PORT)]
     access_point_ssh_port: u16,
 
+    /// Where the plugins come from: the https:// address of the folder that holds the plugin index and the
+    /// plugin files, or a folder on this computer by its absolute path, such as the hardware
+    /// simulator's. Of a folder, the public keys in it (upgrade-keys/) are taken too.
+    #[arg(long, value_name = "SOURCE", default_value = plugins::DEFAULT_SOURCE)]
+    plugins_from: String,
+
+    /// Development only: how many seconds a plugin's new version is on trial, in place of a minute.
+    #[arg(long, value_name = "SECONDS")]
+    plugin_trial: Option<u64>,
+
     /// Development only: keep the admin password readable too, beside the store, and serve the
     /// channel that fetches or resets it (`debug-admin-password`). A debug image's core does so
     /// without it, from the marker in its `/usr`; the shipped image's never does (ADR 0008).
@@ -129,6 +141,21 @@ fn default_db() -> PathBuf {
         var("XDG_STATE_HOME").or_else(|| var("HOME").map(|h| h.join(".local/state")))
     };
     state.unwrap_or_else(std::env::temp_dir).join("wrenway").join("store.sqlite")
+}
+
+/// Where plugin files are fetched to, a folder of its own that the core empties: in the cache directory
+/// systemd gives the core, or else in `store_dir`. The HAL reads them there, so it is told the folder
+/// itself, not the link systemd puts in its place.
+fn plugin_cache(store_dir: &Path) -> PathBuf {
+    let cache = match std::env::var_os("CACHE_DIRECTORY") {
+        Some(cache) => PathBuf::from(cache).join("plugins"),
+        None => store_dir.join("plugin-cache"),
+    };
+    let made = std::fs::create_dir_all(&cache).and_then(|()| std::fs::canonicalize(&cache));
+    made.unwrap_or_else(|e| {
+        tracing::error!("plugins can't be fetched to {}: {e}", cache.display());
+        cache
+    })
 }
 
 /// `web/dist` in the checkout this core was built from. An image names its own directory.
@@ -237,6 +264,7 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
+    engine.keeps_usage_in(&files.usage());
     engine.erases(files);
     if cli.keep_admin_password || Path::new(kept_password::MARKER).exists() {
         keep_admin_password(&engine, &cli.db);
@@ -258,6 +286,15 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     engine.reaches_hal_at(cli.hal.clone());
 
     let store_dir = cli.db.parent().filter(|dir| !dir.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let mut timing = plugins::Timing::REAL;
+    if let Some(seconds) = cli.plugin_trial {
+        timing.trial = Duration::from_secs(seconds);
+    }
+    let source =
+        Source::named(&cli.plugins_from, Trust::of_the_image()).map_err(|e| anyhow::anyhow!("--plugins-from: {e}"))?;
+    engine.plugins_from(source, plugin_cache(store_dir), timing);
+    tracing::info!("plugins: {}", cli.plugins_from);
+
     let certificate = Certificate::load_or_create(store_dir)?;
     tracing::info!("certificate: {}", certificate.path().display());
 
@@ -307,13 +344,25 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
             engine.clone().keep_watching(WATCH_EVERY, WATCH_LASTS)
         })
     });
+    // And what everything sent and received is counted all the time (#386).
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("counting the traffic", move || {
+            engine.clone().keep_counting(COUNT_EVERY, COUNT_WATCHED_EVERY, WATCH_LASTS)
+        })
+    });
+    // The plugins are installed, updated and asked how they are beside everything else: whatever goes
+    // wrong with one is no other task's.
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("keeping the plugins", move || engine.clone().keep_plugins())
+    });
 
-    tokio::select! {
+    let stop = tokio::select! {
         // The web server serves until the core stops, so its end is a failure, even without an
         // error: on the appliance only a non-zero exit gets the box going again.
         served = server => {
-            served?;
-            anyhow::bail!("the web server stopped")
+            Err(served.err().map_or_else(|| anyhow::anyhow!("the web server stopped"), anyhow::Error::from))
         }
         refused = link => {
             tracing::error!("refusing the HAL: {refused}");
@@ -332,7 +381,12 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
             tracing::info!("stopping");
             Ok(Stop::Exit(ExitCode::SUCCESS))
         }
+    };
+    // What was counted in the last few minutes; a factory reset erases it all.
+    if !matches!(stop, Ok(Stop::FactoryReset)) {
+        engine.write_usage();
     }
+    stop
 }
 
 /// Development only (ADR 0008): the engine keeps the admin password readable beside the store
@@ -406,8 +460,8 @@ async fn restore_asked(engine: &Engine) {
     tokio::time::sleep(Duration::from_millis(300)).await;
 }
 
-/// Ctrl-C, or SIGTERM from a service manager. Every change is in the store before it is answered,
-/// so stopping at once loses nothing.
+/// Ctrl-C, or SIGTERM from a service manager. Every change is in the store before it is answered, and
+/// the usage is written as the core stops, so stopping at once loses nothing.
 async fn stopped() {
     let interrupt = tokio::signal::ctrl_c();
     #[cfg(unix)]

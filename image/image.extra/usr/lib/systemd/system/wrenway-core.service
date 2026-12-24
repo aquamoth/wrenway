@@ -30,6 +30,9 @@ User=wrenway-core
 SupplementaryGroups=wrenway-hal
 StateDirectory=wrenway
 StateDirectoryMode=0700
+# What it downloads, on /var/cache/wrenway: beside its state, which an upgrade copies.
+CacheDirectory=wrenway
+CacheDirectoryMode=0700
 
 CapabilityBoundingSet=
 PrivateDevices=yes

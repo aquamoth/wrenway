@@ -346,6 +346,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{id}/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read a device's traffic to and from the internet over time. */
+        get: operations["device_traffic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/devices/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read how much a device sent to and received from the internet in a day, a month or a year. */
+        get: operations["device_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/events": {
         parameters: {
             query?: never;
@@ -418,6 +452,46 @@ export interface paths {
          *     renewal.
          */
         patch: operations["update_group"];
+        trace?: never;
+    };
+    "/api/v1/groups/{id}/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read an access group's traffic to and from the internet over time: what its devices sent and
+         *     received while they were in it.
+         */
+        get: operations["group_traffic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/groups/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read how much an access group's devices sent to and received from the internet, while they were in
+         *     it, in a day, a month or a year.
+         */
+        get: operations["group_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/icons": {
@@ -591,6 +665,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/infrastructure/{id}/ports/{port}/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read a port's traffic over time, to and from wherever its cable leads. The appliance's own ports
+         *     are counted all the time and kept; a switch's or an access point's are kept for two hours at most,
+         *     none from before the appliance started, and closely only while a page watched it.
+         */
+        get: operations["port_traffic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/infrastructure/{id}/watch": {
         parameters: {
             query?: never;
@@ -683,6 +778,116 @@ export interface paths {
         get: operations["get_link"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the plugins: the installed ones, then those on offer. It lists what the router knows and fetches
+         *     nothing; `POST /plugins/check` does.
+         */
+        get: operations["list_plugins"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Fetch the list of what is on offer, as a page does when it opens. It answers with every plugin once
+         *     the list came, or couldn't be had (`offers: unreachable`), or after five seconds with what the router
+         *     has by then (`offers: checking`), and a subscriber to `plugins` and `plugin_offers` hears the rest.
+         */
+        post: operations["check_plugins"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one plugin, installed or on offer. */
+        get: operations["get_plugin"];
+        put?: never;
+        post?: never;
+        /**
+         * Remove a plugin. It stops at once, and its data is erased, once no confirm window is open and Wrenway
+         *     itself isn't on trial; its settings stay in the history. Installed again before that, or brought back by
+         *     a rollback, it has its data still.
+         */
+        delete: operations["remove_plugin"];
+        options?: never;
+        head?: never;
+        /** Change settings of a plugin. It is sent them at once. */
+        patch: operations["configure_plugin"];
+        trace?: never;
+    };
+    "/api/v1/plugins/{id}/install": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Install a plugin, in the newest version that fits. It is a change like any other, in the history; the
+         *     router then fetches, unpacks and starts it by itself, and `status.stage` says how far it is, which a
+         *     subscriber to `plugins` hears. One that is installed already stays so, and
+         *     what couldn't be fetched or used (`refused`) is tried again.
+         */
+        post: operations["install_plugin"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/plugins/{id}/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Update a plugin to the version `status.update` offers. It is fetched, and then on trial for a minute:
+         *     if it doesn't start, stops or doesn't answer, the version before runs again, `status.failed` names the
+         *     one that failed, and only a newer one is offered from then on. An update that ends before its version
+         *     ran (its file was damaged on the way, or the router failed at it) is still offered, and `status.failed`
+         *     says nothing of it. It is no change of the configuration, so it isn't in the history. While an update is
+         *     under way, nothing changes.
+         */
+        post: operations["update_plugin"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1197,6 +1402,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/traffic": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the whole home's traffic to and from the internet over time, by access group. */
+        get: operations["home_traffic"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/traffic/watch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Watch the traffic: while a page shows a live chart, the appliance reads it every second, not every
+         *     10, and live subscribers to `traffic` hear each reading. A watch lasts 15 seconds: the page says it
+         *     again every 10 seconds or so while it shows the chart. The appliance's own ports are read with it.
+         */
+        post: operations["watch_traffic"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read how much the whole home sent to and received from the internet in a day, a month or a year,
+         *     by access group.
+         */
+        get: operations["home_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/wans": {
         parameters: {
             query?: never;
@@ -1439,6 +1702,13 @@ export interface components {
          * @enum {string}
          */
         AdoptionState: "offered" | "adopting" | "adopted" | "unadopted" | "failed" | "needs_factory_reset" | "placing" | "after_another";
+        /** @description An amount of traffic. */
+        Amount: {
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+        };
         /**
          * @description An anomaly: where the network doesn't carry out the appliance's plan for it, such as a reported
          *     switch that doesn't put devices on their group's VLAN, or several devices sharing one port of a
@@ -1841,6 +2111,91 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_Plugin: {
+            items: {
+                /** @example example */
+                id: string;
+                spec: components["schemas"]["PluginSpec"];
+                status: components["schemas"]["PluginStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is
+             *     `status.stage`, with the fields that go with it: a client works out nothing by itself.
+             */
+            item: {
+                /** @example example */
+                id: string;
+                spec: components["schemas"]["PluginSpec"];
+                status: components["schemas"]["PluginStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_PluginOffers: {
+            items: {
+                offers: components["schemas"]["Offers"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /** @description Whether the router has the list of the plugins on offer. */
+            item: {
+                offers: components["schemas"]["Offers"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_PortsReading: {
+            items: {
+                /**
+                 * Format: double
+                 * @description When it was read, in seconds since 1970 (UTC), by the appliance's clock.
+                 */
+                at: number;
+                /** @description The item of infrastructure: `appliance`, or a switch's or an access point's id. */
+                id: components["schemas"]["InfrastructureId"];
+                /** @description Each port both readings told counters of. */
+                ports: components["schemas"]["PortBytes"][];
+                /**
+                 * Format: double
+                 * @description How long before that the reading before was.
+                 */
+                seconds: number;
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description What the ports of one item of infrastructure carried between its last two readings: an item of the
+             *     `port_traffic` topic, sent again with every reading. The appliance's own ports are read as
+             *     [`TrafficReading`] is; a switch's or an access point's every few minutes, and every 3 seconds while
+             *     a page watches it (`POST /api/v1/infrastructure/{id}/watch`).
+             */
+            item: {
+                /**
+                 * Format: double
+                 * @description When it was read, in seconds since 1970 (UTC), by the appliance's clock.
+                 */
+                at: number;
+                /** @description The item of infrastructure: `appliance`, or a switch's or an access point's id. */
+                id: components["schemas"]["InfrastructureId"];
+                /** @description Each port both readings told counters of. */
+                ports: components["schemas"]["PortBytes"][];
+                /**
+                 * Format: double
+                 * @description How long before that the reading before was.
+                 */
+                seconds: number;
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_RevertNotice: {
             items: {
                 status: components["schemas"]["RevertNoticeStatus"];
@@ -1919,6 +2274,51 @@ export interface components {
             item: {
                 spec: components["schemas"]["SetupSpec"];
                 status: components["schemas"]["SetupStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_TrafficReading: {
+            items: {
+                /**
+                 * Format: double
+                 * @description When it was read, in seconds since 1970 (UTC), by the appliance's clock.
+                 */
+                at: number;
+                /** @description Each device that did, likewise. */
+                devices: components["schemas"]["DeviceBytes"][];
+                /** @description Each access group that sent or received anything since; one left out did neither. */
+                groups: components["schemas"]["GroupBytes"][];
+                /**
+                 * Format: double
+                 * @description How long before that the reading before was.
+                 */
+                seconds: number;
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description What everything sent to and received from the internet since the reading before: the `traffic`
+             *     topic's one item. Every 10 seconds, and every second while a page watches (`POST
+             *     /api/v1/traffic/watch`).
+             */
+            item: {
+                /**
+                 * Format: double
+                 * @description When it was read, in seconds since 1970 (UTC), by the appliance's clock.
+                 */
+                at: number;
+                /** @description Each device that did, likewise. */
+                devices: components["schemas"]["DeviceBytes"][];
+                /** @description Each access group that sent or received anything since; one left out did neither. */
+                groups: components["schemas"]["GroupBytes"][];
+                /**
+                 * Format: double
+                 * @description How long before that the reading before was.
+                 */
+                seconds: number;
             };
             /** @enum {string} */
             kind: "changed";
@@ -2031,6 +2431,14 @@ export interface components {
             id: components["schemas"]["DeviceId"];
             spec: components["schemas"]["DeviceSpec"];
             status: components["schemas"]["DeviceStatus"];
+        };
+        /** @description One device's part of a [`TrafficReading`]. */
+        DeviceBytes: {
+            device: components["schemas"]["DeviceId"];
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
         };
         /**
          * @description A device's id: the appliance's own, never a hardware address. It never changes.
@@ -2242,6 +2650,12 @@ export interface components {
             id: string;
             /** @enum {string} */
             resource: "anomalies";
+        } | {
+            after?: components["schemas"]["Plugin"] | null;
+            before?: components["schemas"]["Plugin"] | null;
+            id: string;
+            /** @enum {string} */
+            resource: "plugins";
         };
         /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
         Download: {
@@ -2301,6 +2715,14 @@ export interface components {
             id: components["schemas"]["GroupId"];
             spec: components["schemas"]["GroupSpec"];
             status: components["schemas"]["GroupStatus"];
+        };
+        /** @description One access group's part of a [`TrafficReading`]. */
+        GroupBytes: {
+            group?: components["schemas"]["GroupId"] | null;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
         };
         /**
          * @description An access group's id: a short, stable string of the appliance's own. The built-in groups are
@@ -3043,6 +3465,11 @@ export interface components {
             spec: components["schemas"]["ScheduleSpec"];
         };
         /**
+         * @description Whether the core has the plugin index.
+         * @enum {string}
+         */
+        Offers: "unasked" | "checking" | "known" | "unreachable" | "unusable" | "needs_newer_wrenway";
+        /**
          * @description The router's old address, as the request asking sees it (#320): whether it came to the address the
          *     appliance holds in another DHCP server's range once that server is silenced, and how long that
          *     address lasts. There is one, nobody sets anything on it, and it answers before sign-in, so it has
@@ -3164,6 +3591,22 @@ export interface components {
             /** @enum {string} */
             op: "update_anomaly";
             spec: components["schemas"]["AnomalySpecPatch"];
+        } | {
+            /** @example example */
+            id: string;
+            /** @enum {string} */
+            op: "install_plugin";
+        } | {
+            /** @example example */
+            id: string;
+            /** @enum {string} */
+            op: "update_plugin";
+            spec: components["schemas"]["PluginSpecPatch"];
+        } | {
+            /** @example example */
+            id: string;
+            /** @enum {string} */
+            op: "remove_plugin";
         };
         /** @description The other slot: the version it holds and what it is to the box. */
         OtherSlot: {
@@ -3184,6 +3627,190 @@ export interface components {
          * @enum {string}
          */
         OverrideKind: "skip" | "delay" | "end";
+        /**
+         * @description A plugin: one the owner installed, or one on offer (`docs/design/plugins.md`). What to show of it is
+         *     `status.stage`, with the fields that go with it: a client works out nothing by itself.
+         */
+        Plugin: {
+            /** @example example */
+            id: string;
+            spec: components["schemas"]["PluginSpec"];
+            status: components["schemas"]["PluginStatus"];
+        };
+        /** @enum {string} */
+        PluginHealth: "well" | "attention" | "problem";
+        /** @description A link a plugin gives, always `https`. Show `host` beside it: where it leads is the plugin's word. */
+        PluginLink: {
+            /** @example example.com */
+            host: string;
+            /** @example Sign in */
+            label: string;
+            /** @example https://example.com/sign-in */
+            url: string;
+        };
+        /** @description Every plugin. */
+        PluginList: {
+            /** @description The installed ones by name, then those on offer by name. */
+            items: components["schemas"]["Plugin"][];
+            /** @description Whether the router has the list of those on offer. */
+            offers: components["schemas"]["Offers"];
+        };
+        /** @description One option of a choice. */
+        PluginOption: {
+            label: string;
+            value: string;
+        };
+        /** @description What a plugin says of itself. */
+        PluginSays: {
+            health: components["schemas"]["PluginHealth"];
+            link: components["schemas"]["PluginLink"] | null;
+            /**
+             * @description In a few words: one line of at most 100 characters, the plugin's own. Text, never markup.
+             * @example Connected
+             */
+            text: string | null;
+        };
+        /** @description One setting of a plugin, as its version here declares it, with its value now. */
+        PluginSetting: {
+            /** @description Its value until an owner changes it: of its kind, as `value` is. */
+            default: unknown;
+            kind: components["schemas"]["PluginSettingKind"];
+            /** @example Greeting */
+            label: string;
+            /** @example greeting */
+            name: string;
+            /** @description What a `choice` is one of; empty for every other kind. */
+            options: components["schemas"]["PluginOption"][];
+            /**
+             * @description Its value now: what an owner set, or the default. Of a set of access groups, those there still
+             *     are.
+             */
+            value: unknown;
+        };
+        /** @enum {string} */
+        PluginSettingKind: "switch" | "text" | "choice" | "groups";
+        /** @description What owners set of a plugin. */
+        PluginSpec: {
+            /**
+             * @description Whether it is installed: `POST /plugins/{id}/install` installs it, and `DELETE /plugins/{id}`
+             *     removes it.
+             */
+            installed: boolean;
+            /**
+             * @description The settings an owner changed, by name, as given; `status.settings` has them all.
+             * @example {
+             *       "greeting": "Hello"
+             *     }
+             */
+            settings: {
+                [key: string]: unknown;
+            };
+        };
+        /** @description The settings of a plugin to change; any left out stay as they are. */
+        PluginSpecPatch: {
+            /**
+             * @description Each setting by its name, with its new value, of the kind `status.settings` says: true or false
+             *     (`switch`), a text (`text`), one option's `value` (`choice`), or a list of access groups' ids
+             *     (`groups`). Null puts it back at its default.
+             * @example {
+             *       "greeting": "Hello",
+             *       "sign_in": null
+             *     }
+             */
+            settings?: {
+                [key: string]: unknown;
+            };
+        };
+        /**
+         * @description How a plugin is, for the owner.
+         * @enum {string}
+         */
+        PluginStage: "on_offer" | "installing" | "updating" | "starting" | "running" | "not_working" | "waiting" | "withdrawn" | "needs_newer_wrenway" | "refused" | "disk_full";
+        /** @description What the appliance knows of a plugin. Only the appliance writes it. */
+        PluginStatus: {
+            /** @description The version whose update didn't work, so that `version` runs again: until a newer one has. */
+            failed: string | null;
+            /**
+             * @description Its name, as people read it: its id while the router knows no other.
+             * @example Example
+             */
+            name: string;
+            /**
+             * Format: int32
+             * @description How far installing or updating has come, 0 to 100, its trial included. Null at every other stage.
+             */
+            percent: number | null;
+            /**
+             * @description Why the plugin can't be installed or updated just now, in the words it would be refused with; null
+             *     while it can, or there is nothing to install or update to.
+             * @example There isn't enough room on the router's disk.
+             */
+            ruled_out: string | null;
+            says: components["schemas"]["PluginSays"] | null;
+            /**
+             * @description Every setting of the version here, in the order to show them: none while the router has no
+             *     version of it.
+             */
+            settings: components["schemas"]["PluginSetting"][];
+            stage: components["schemas"]["PluginStage"];
+            successor: components["schemas"]["PluginSuccessor"] | null;
+            /**
+             * @description What it does, in one line; empty while the router doesn't know.
+             * @example Says hello, and counts how many times it has started.
+             */
+            summary: string;
+            /**
+             * @description The version on its way: being installed, or updated to and on trial. Of one on offer, the version
+             *     that installing it brings. Null otherwise.
+             */
+            to: string | null;
+            undone: components["schemas"]["PluginUndone"] | null;
+            /**
+             * @description The newer version `POST /plugins/{id}/update` brings, for the button; null when there is none.
+             * @example 1.2.0
+             */
+            update: string | null;
+            /**
+             * @description The version that runs, or that will once it can; null while the router has none.
+             * @example 1.1.0
+             */
+            version: string | null;
+            /**
+             * @description Whether the version here was taken back by its makers: a newer one, once there is one, takes its
+             *     place. Told only from an index the router reached since it started.
+             */
+            version_withdrawn: boolean;
+            waits_for: components["schemas"]["PluginWait"] | null;
+            /**
+             * @description Whether it is installed and no longer on offer: it runs on, but is no longer updated. Told only
+             *     from an index the router reached since it started.
+             */
+            withdrawn: boolean;
+        };
+        PluginSuccessor: {
+            id: string;
+            name: string;
+        };
+        /** @description An update that ended before its version ever ran. */
+        PluginUndone: {
+            /** @example 1.2.0 */
+            version: string;
+            why: components["schemas"]["PluginUndoneWhy"];
+        };
+        /**
+         * @description Why an update ended before its version ever ran.
+         * @enum {string}
+         */
+        PluginUndoneWhy: "not_fetched" | "no_room" | "not_usable";
+        /** @description A change to a plugin: the settings to change. Settings left out stay as they are. */
+        PluginUpdate: {
+            spec: components["schemas"]["PluginSpecPatch"];
+        };
+        /**
+         * @description What a plugin waits for.
+         * @enum {string}
+         */
+        PluginWait: "internet" | "room" | "wrenway_trial" | "hardware";
         /**
          * @description What a port's PoE is doing.
          * @enum {string}
@@ -3222,6 +3849,21 @@ export interface components {
             wan: boolean;
             /** @description Whether it is an access point's Wi-Fi rather than a cable's port. */
             wifi: boolean;
+        };
+        /** @description One port's part of a [`PortsReading`]. */
+        PortBytes: {
+            /** Format: int32 */
+            port: number;
+            /**
+             * Format: int64
+             * @description Bytes the port received: what came in from the far end.
+             */
+            received_bytes: number;
+            /**
+             * Format: int64
+             * @description Bytes the port sent.
+             */
+            sent_bytes: number;
         };
         /** @description A port's PoE, as its switch tells it (#237). How much power it draws isn't told per port. */
         PortPoe: {
@@ -3284,7 +3926,7 @@ export interface components {
         };
         PreviewStatus: {
             /**
-             * @description Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, and every link,
+             * @description Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, every link and plugin,
              *     that it would change, as clients would see it before and after: what people set, and what the
              *     appliance works out from it, such as an access group's next block once a schedule covers it.
              */
@@ -3622,6 +4264,18 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_RevertNotice"] & {
             /** @enum {string} */
             topic: "revert_notice";
+        }) | (components["schemas"]["CollectionEvent_TrafficReading"] & {
+            /** @enum {string} */
+            topic: "traffic";
+        }) | (components["schemas"]["CollectionEvent_PortsReading"] & {
+            /** @enum {string} */
+            topic: "port_traffic";
+        }) | (components["schemas"]["CollectionEvent_Plugin"] & {
+            /** @enum {string} */
+            topic: "plugins";
+        }) | (components["schemas"]["CollectionEvent_PluginOffers"] & {
+            /** @enum {string} */
+            topic: "plugin_offers";
         }) | {
             /**
              * Format: int64
@@ -3735,7 +4389,46 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers";
+        /**
+         * @description Traffic over time, for a live chart: how much was sent and received in each slice of time, from
+         *     the first the appliance counted until `now`. Slices are short lately and longer the older they
+         *     are: seconds, then minutes, hours and days. They come in columns, which keeps a year small: entry
+         *     `n` of `starts`, `seconds` and every list of each of `series` is of slice `n`. Oldest first, none
+         *     overlapping; nothing was counted between two that leave a gap.
+         */
+        TrafficHistory: {
+            /**
+             * Format: double
+             * @description The appliance's clock as it answered, in seconds since 1970 (UTC).
+             */
+            now: number;
+            /** @description How long each slice is, in seconds. */
+            seconds: number[];
+            /**
+             * @description What was counted: the whole home has one series for each access group that sent or received
+             *     anything, in the order the groups are offered; a device, a group and a port have one, even
+             *     when it is all naught.
+             */
+            series: components["schemas"]["TrafficSeries"][];
+            /** @description When each slice starts, in seconds since 1970 (UTC). */
+            starts: number[];
+        };
+        /** @description One line of a [`TrafficHistory`], each list as long as its `starts`. */
+        TrafficSeries: {
+            group?: components["schemas"]["GroupId"] | null;
+            /**
+             * @description The highest speed received at within each slice, in bits per second, by readings 10 seconds
+             *     apart (closer lately, while a page watches).
+             */
+            peak_received_bps: number[];
+            /** @description The highest speed sent at, likewise. */
+            peak_sent_bps: number[];
+            /** @description Bytes received from the internet; on a port, bytes the port received. */
+            received_bytes: number[];
+            /** @description Bytes sent to the internet; on a port, bytes the port sent. */
+            sent_bytes: number[];
+        };
         /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
         UntestedAdoption: {
             kind: components["schemas"]["UntestedKind"];
@@ -3797,6 +4490,110 @@ export interface components {
              * @example upload:9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
              */
             icon: string;
+        };
+        /**
+         * @description How much was sent to and received from the internet in a day, a month or a year, in the
+         *     appliance's time zone, and what a usual week there is.
+         */
+        Usage: {
+            /** @description The period in its hours, days or months, each one that has started, in order. */
+            bars: components["schemas"]["UsageBar"][];
+            before?: components["schemas"]["Amount"] | null;
+            /**
+             * Format: date
+             * @description The day the counting started: nothing is known from before. Null while nothing is counted yet.
+             * @example 2029-11-20
+             */
+            counted_since?: string | null;
+            /**
+             * Format: date
+             * @description The period's first day.
+             * @example 2030-01-01
+             */
+            from: string;
+            period: components["schemas"]["UsagePeriod"];
+            /** @description Whether the period is still going on. */
+            so_far: boolean;
+            /** @description Everything in the period. */
+            total: components["schemas"]["Amount"];
+            /**
+             * Format: date
+             * @description The day after its last.
+             * @example 2030-02-01
+             */
+            until: string;
+            /** @description What a usual week is. */
+            usual_week: components["schemas"]["UsualWeek"];
+        };
+        /** @description One hour, day or month of a [`Usage`]. */
+        UsageBar: {
+            from: components["schemas"]["Moment"];
+            /**
+             * @description Each access group's part, in the order the groups are offered, those that used nothing left
+             *     out; for a device or a group, one at most.
+             */
+            parts: components["schemas"]["UsagePart"][];
+            /**
+             * Format: int64
+             * @description The highest speed received at, in bits per second, by readings 10 seconds apart.
+             */
+            peak_received_bps: number;
+            /**
+             * Format: int64
+             * @description The highest speed sent at, likewise.
+             */
+            peak_sent_bps: number;
+            until: components["schemas"]["Moment"];
+        };
+        /** @description One access group's part of a [`UsageBar`]. */
+        UsagePart: {
+            group?: components["schemas"]["GroupId"] | null;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+        };
+        /**
+         * @description How long a [`Usage`] covers.
+         * @enum {string}
+         */
+        UsagePeriod: "day" | "month" | "year";
+        /**
+         * @description A usual amount: the median of what was received, of what was sent, and of both together, each on
+         *     its own, so the first two need not add up to the third.
+         */
+        UsualAmount: {
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+            /** Format: int64 */
+            total_bytes: number;
+        };
+        /**
+         * @description What a usual week is, by the medians over a month (the day's own, for a day) or a year: the middle
+         *     one of its Mondays at 20 o'clock, say, so that a single big download is no habit. Only whole hours
+         *     and whole days that have been counted take part.
+         */
+        UsualWeek: {
+            /** @description Each hour of a day, whichever the day. */
+            by_hour: (components["schemas"]["UsualAmount"] | null)[];
+            /** @description Each whole day of the week, Monday first. */
+            by_weekday: (components["schemas"]["UsualAmount"] | null)[];
+            /**
+             * Format: date
+             * @description The first day of the month or year it is taken from.
+             * @example 2030-01-01
+             */
+            from: string;
+            /** @description For each day of the week, Monday first, its 24 hours. Null for an hour not counted yet. */
+            hours: (components["schemas"]["UsualAmount"] | null)[][];
+            /**
+             * Format: date
+             * @description The day after its last.
+             * @example 2030-02-01
+             */
+            until: string;
         };
         /**
          * @description The kind of client a change came through.
@@ -4801,6 +5598,101 @@ export interface operations {
             };
         };
     };
+    device_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    device_usage: {
+        parameters: {
+            query: {
+                /** @description A day, a calendar month or a calendar year. */
+                period: "day" | "month" | "year";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     events: {
         parameters: {
             query?: never;
@@ -4979,6 +5871,101 @@ export interface operations {
                 };
             };
             /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    group_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's id, or `infrastructure` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    group_usage: {
+        parameters: {
+            query: {
+                /** @description A day, a calendar month or a calendar year. */
+                period: "day" | "month" | "year";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The group's id, or `infrastructure` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -5303,6 +6290,47 @@ export interface operations {
             };
         };
     };
+    port_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's, access point's or appliance's id */
+                id: string;
+                /** @description The port's number */
+                port: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     watch: {
         parameters: {
             query?: never;
@@ -5421,6 +6449,282 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_plugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginList"];
+                };
+            };
+        };
+    };
+    check_plugins: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PluginList"];
+                };
+            };
+            /** @description The router takes no plugins: it isn't set up (`not_activated`), or runs from the install stick (`live`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    remove_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Only the root account may remove plugins (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't installed (`not_installed`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    configure_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PluginUpdate"];
+            };
+        };
+        responses: {
+            /** @description The plugin, changed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't installed (`not_installed`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It has no such setting (`no_such_setting`), the value isn't of its kind (`invalid_setting`), or there is no such access group (`no_such_group`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    install_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plugin, being installed */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            /** @description Only the root account may install plugins (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It isn't on offer (`no_such_plugin`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be installed now: the router isn't set up (`not_activated`), runs from the install stick (`live`), or has Wrenway itself on trial (`on_trial`); the list of what is on offer didn't come yet (`no_list`); no version fits this Wrenway (`needs_newer_wrenway`); or the disk has no room (`no_room`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    update_plugin: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The plugin's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The plugin, being updated */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Plugin"];
+                };
+            };
+            /** @description Only the root account may update plugins (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be updated: it isn't installed (`not_installed`), there is no newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or the disk has no room (`no_room`) */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6379,6 +7683,97 @@ export interface operations {
                 };
             };
             /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    home_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TrafficHistory"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    watch_traffic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is read every second for the next 15 seconds */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    home_usage: {
+        parameters: {
+            query: {
+                /** @description A day, a calendar month or a calendar year. */
+                period: "day" | "month" | "year";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
             422: {
                 headers: {
                     [name: string]: unknown;

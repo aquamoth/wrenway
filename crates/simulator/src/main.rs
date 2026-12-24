@@ -7,20 +7,26 @@
 mod browsers;
 mod control;
 mod hal;
+mod plugins;
 mod slots;
 mod world;
 
-use std::{net::SocketAddr, process::ExitCode, sync::Arc};
+use std::{
+    net::SocketAddr,
+    path::{Path, PathBuf},
+    process::ExitCode,
+    sync::Arc,
+};
 
 use clap::{Parser, Subcommand};
 use wrenway_hal::{
     CONTRACT_VERSION, Hal,
-    varlink::{Endpoint, HalServer, transport::DEVELOPMENT_CONTROL_PORT},
+    varlink::{Endpoint, HalServer},
 };
 
 use control::{
     areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, firmware::FirmwareProxy, install::InstallProxy,
-    ports::PortsProxy, snmp::SnmpProxy,
+    plugins::PluginsProxy, ports::PortsProxy, snmp::SnmpProxy,
 };
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
@@ -97,6 +103,10 @@ enum Command {
         /// The version the box runs, kept, its other slot empty: the simulator's own unless given.
         #[arg(long, value_name = "VERSION", default_value = env!("CARGO_PKG_VERSION"))]
         firmware: String,
+        /// The folder the example plugin is published in, for a core started with --plugins-from on it,
+        /// and unpacked in: the simulator's own, made anew as it starts.
+        #[arg(long, value_name = "DIR", default_value_os_t = default_plugins())]
+        plugins: PathBuf,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -378,6 +388,17 @@ enum Command {
         /// Bits per second it sends.
         out_bps: u64,
     },
+    /// A device uses the internet (#386): its byte counters rise by as much from now on, in the access
+    /// group the core has it in, and the core tells the rate at its next readings. It prints the
+    /// device as JSON.
+    DeviceTraffic {
+        /// The device, by its hardware address.
+        hardware_address: String,
+        /// Bits per second it receives from the internet: its download. 0 stops it.
+        received_bps: u64,
+        /// Bits per second it sends to the internet: its upload.
+        sent_bps: u64,
+    },
     /// A switch the box can't reach is plugged into a port, as one still set up for someone else's
     /// network: it has no address on the LAN, and the box hears it only by its LLDP and its frames
     /// tagged with a VLAN the port doesn't carry. It prints what the box heard as JSON.
@@ -467,6 +488,22 @@ enum Command {
     /// restarts, back on the version before it. Refused while no trial runs. It prints the box's
     /// firmware as JSON.
     Trial { outcome: TrialOutcome },
+    /// What is on offer of the example plugin, from the next time the core asks for the list: its versions
+    /// up to 1.0.0 (as the simulator starts), 1.1.0 or 1.2.0, which never works; newer-wrenway, versions
+    /// for a newer Wrenway alone; withdrawn, another plugin took its place; or unreachable, no list.
+    PluginList {
+        #[arg(value_name = "VERSION|newer-wrenway|withdrawn|unreachable")]
+        listing: String,
+    },
+    /// How the example plugin does from now on, whichever version runs, started again to do so: it works,
+    /// stops, hangs, or says hostile things; or as-packed, as each version's own file says. Or refused:
+    /// the box takes none of its files, until told as-packed.
+    Plugin { does: PluginDoes },
+    /// The plugins' disk has this much free: under 64 MiB, the core stops the plugins.
+    PluginRoom {
+        #[arg(value_name = "MIB")]
+        mib: u32,
+    },
     /// Print, as JSON, the desired state the core last handed each area (null: not yet), and what
     /// answers SNMP (`snmp`).
     Show,
@@ -611,6 +648,23 @@ enum UpOrDown {
     Down,
 }
 
+/// How the example plugin does.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum PluginDoes {
+    Works,
+    Stops,
+    Hangs,
+    Hostile,
+    AsPacked,
+    Refused,
+}
+
+/// `target/simulator-plugins` in the checkout this simulator was built from.
+fn default_plugins() -> PathBuf {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    crate_dir.ancestors().nth(2).unwrap_or(crate_dir).join("target").join("simulator-plugins")
+}
+
 /// Where the core serves HTTPS unless it is told otherwise.
 fn default_core_https() -> SocketAddr {
     SocketAddr::from(([127, 0, 0, 1], 8443))
@@ -619,7 +673,7 @@ fn default_core_https() -> SocketAddr {
 /// The control socket unless told otherwise: `simulator.sock` beside the HAL's, or
 /// `tcp:127.0.0.1:8442` on Windows.
 fn default_control() -> Endpoint {
-    Endpoint::development("simulator.sock", DEVELOPMENT_CONTROL_PORT)
+    Endpoint::development("simulator.sock", wrenway_varlink::DEVELOPMENT_CONTROL_PORT)
 }
 
 fn main() -> ExitCode {
@@ -652,6 +706,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         ports: world::DEFAULT_PORTS,
         radio: RadioKind::None,
         firmware: env!("CARGO_PKG_VERSION").into(),
+        plugins: default_plugins(),
     };
     match cli.command.unwrap_or(run) {
         Command::Run {
@@ -668,6 +723,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             ports: box_ports,
             radio,
             firmware,
+            plugins,
         } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
@@ -682,6 +738,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 ports: box_ports,
                 radio: radio.into(),
                 firmware,
+                plugins,
             };
             let ports = Ports {
                 snmp: snmp_port,
@@ -911,6 +968,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&carrying).expect("JSON"));
             Ok(())
         }
+        Command::DeviceTraffic { hardware_address, received_bps, sent_bps } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let using = conn
+                .device_traffic(&hardware_address, received_bps, sent_bps)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&using).expect("JSON"));
+            Ok(())
+        }
         Command::Unreachable { hardware_address, port, vlan, name, no_lldp } => {
             let mut conn = control::connect(&cli.control).await?;
             let heard = conn
@@ -990,6 +1057,29 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&told.firmware).expect("JSON"));
             Ok(())
         }
+        Command::PluginList { listing } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_done(conn.list(&listing).await)
+        }
+        Command::Plugin { does } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let program = match does {
+                PluginDoes::Works => "works",
+                PluginDoes::Stops => "stops",
+                PluginDoes::Hangs => "hangs",
+                PluginDoes::Hostile => "hostile",
+                PluginDoes::Refused => return print_done(conn.refuse(Some(wrenway_hal::PluginRefusal::Damaged)).await),
+                PluginDoes::AsPacked => {
+                    print_done(conn.refuse(None).await)?;
+                    return print_done(conn.behave(None).await);
+                }
+            };
+            print_done(conn.behave(Some(program)).await)
+        }
+        Command::PluginRoom { mib } => {
+            let mut conn = control::connect(&cli.control).await?;
+            print_done(conn.room(mib).await)
+        }
         Command::Show => {
             let mut conn = control::connect(&cli.control).await?;
             let shown = conn.show().await.map_err(|e| e.to_string())?.map_err(|()| "show failed".to_string())?;
@@ -1003,6 +1093,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             printed["live"] = shown.live.into();
             printed["disks"] = serde_json::to_value(&shown.disks).expect("JSON");
             printed["installed_on"] = serde_json::to_value(&shown.installed_on).expect("JSON");
+            printed["plugin_states"] = serde_json::to_value(&shown.plugin_states).expect("JSON");
             println!("{}", serde_json::to_string_pretty(&printed).expect("JSON"));
             Ok(())
         }
@@ -1039,6 +1130,14 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
 }
 
+/// Prints what the simulator does with plugins from now on.
+fn print_done(
+    answer: zlink::Result<Result<control::plugins::Done, control::plugins::PluginsError>>,
+) -> Result<(), String> {
+    println!("{}", answer.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?.now);
+    Ok(())
+}
+
 /// Prints what a port sees upstream now, as the simulator reported it, as JSON.
 fn print_upstream(
     answer: zlink::Result<Result<control::ports::Reported, control::ports::PortsError>>,
@@ -1060,6 +1159,8 @@ struct Says {
     radio: world::Radio,
     /// The version it runs (`run --firmware`).
     firmware: String,
+    /// Where its plugins are published (`run --plugins`).
+    plugins: PathBuf,
 }
 
 /// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
@@ -1085,11 +1186,15 @@ async fn serve(
         .with_access_point_ssh(ports.access_point_ssh);
     let world = Arc::new(world);
     world.set_since_boot(since_boot);
-    let Says { contract_version, box_id, live, card, ports: box_ports, radio, firmware } = says;
+    let Says { contract_version, box_id, live, card, ports: box_ports, radio, firmware, plugins } = says;
     world.set_live(live);
     world.set_firmware(&firmware);
     world.set_ports(box_ports);
     world.set_radio(radio);
+    // The core is told the folder itself.
+    std::fs::create_dir_all(&plugins).map_err(|e| format!("--plugins {}: {e}", plugins.display()))?;
+    let plugins = std::path::absolute(&plugins).map_err(|e| format!("--plugins {}: {e}", plugins.display()))?;
+    world.takes_plugins(&plugins).map_err(|e| format!("--plugins {}: {e}", plugins.display()))?;
     let hal: Arc<dyn Hal> = Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
     // Where it listens, with the port it took for a TCP port 0: a restarted box listens there again.
@@ -1097,6 +1202,7 @@ async fn serve(
     let control_listener = control.bind().await.map_err(|e| format!("{control}: {e}"))?;
     println!("HAL socket: {socket}");
     println!("control socket: {}", control_listener.endpoint());
+    println!("plugins: start the core with --plugins-from {}", plugins.display());
     let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
 
     // The box: its HAL serves until the core asks it to turn off. A restart closes the HAL's socket,

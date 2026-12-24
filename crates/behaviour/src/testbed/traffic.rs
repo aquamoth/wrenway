@@ -359,6 +359,25 @@ impl Testbed {
             .collect()
     }
 
+    /// `client` moves about `bytes` to or from the fake internet over TCP (iperf3), and gives how many
+    /// were received at the other end: what the transfer carried, without any header.
+    pub async fn transfer(&self, client: &Client, direction: Direction, bytes: u64) -> u64 {
+        self.serve_iperf(1).await;
+        let reverse = if direction == Direction::Download { " -R" } else { "" };
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{} iperf3 -c {INTERNET} -p {IPERF} -n {bytes} -J --connect-timeout 2000{reverse} \
+                   2>&1 || true\n",
+                client.name
+            ))
+            .await;
+        let json: serde_json::Value =
+            serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("iperf3 for {}: {e}: {out}", client.name));
+        json["end"]["sum_received"]["bytes"]
+            .as_u64()
+            .unwrap_or_else(|| panic!("iperf3 for {} moved nothing: {}", client.name, json["error"]))
+    }
+
     /// Has the fake internet run at least `servers` iperf3 servers, from port [`IPERF`] up.
     async fn serve_iperf(&self, servers: usize) {
         let mut running = self.iperf_servers.lock().await;

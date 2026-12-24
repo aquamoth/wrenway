@@ -1,0 +1,79 @@
+# A plugin (docs/design/plugins.md, ADR 0017): its own folder as its root, a user of its own, no
+# capabilities. The HAL has wrenway-plugins check the version to run, points
+# /run/wrenway-hal/plugins/<id> at it, and starts this unit through PID 1, which starts its socket too.
+# Stopping the socket stops both. The link is on /run, so at boot no plugin runs before the HAL has
+# checked it.
+[Unit]
+Description=Wrenway plugin %i
+Requires=wrenway-plugin@%i.socket
+After=wrenway-plugin@%i.socket
+# Never given up: a plugin that stops is started again, ever more slowly, and its calls wait.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+# All that is the plugins' at once, for the factory reset to stop.
+Slice=wrenway-plugins.slice
+RootDirectory=/run/wrenway-hal/plugins/%i
+MountAPIVFS=yes
+# All a plugin sees of the image: the box's resolver, and the certificate authorities. systemd makes
+# the places to bind them to.
+BindReadOnlyPaths=/usr/lib/wrenway/plugin-resolv.conf:/etc/resolv.conf /etc/ssl/certs/ca-certificates.crt
+ExecStart=/plugin
+Restart=always
+RestartSec=1s
+RestartSteps=5
+RestartMaxDelaySec=60s
+# One that ignores SIGTERM is killed well within the 10 seconds the core waits for a factory reset, which
+# stops every plugin first.
+TimeoutStopSec=5s
+
+# A user for each: without User=, every plugin would run as one, named after the template. An id has
+# at most 24 characters, since a user's name has at most 31. The group is one for all of them, by which
+# the firewall tells a plugin's connections (crates/debian-hal/src/render/nftables.rs).
+DynamicUser=yes
+User=plugin-%i
+Group=wrenway-plugins
+# What it keeps. Nobody but its user may look into it, the other plugins in the group included.
+StateDirectory=wrenway-plugin-%i
+StateDirectoryMode=0700
+UMask=0077
+
+# A plugin goes before the core when the box runs out of memory.
+MemoryMax=256M
+OOMScoreAdjust=500
+# A journal of the plugins' own (journalctl --namespace=wrenway-plugins), small: whatever a plugin logs
+# pushes none of the box's lines out, and passes for none of them.
+LogNamespace=wrenway-plugins
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
+# The router's own ports: RADIUS, mDNS and the resolver's captive listener. The rest of its ports are
+# below 1024, which no plugin may take.
+SocketBindDeny=udp:1812
+SocketBindDeny=udp:5353
+SocketBindDeny=udp:5053
+SocketBindDeny=tcp:5053
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+# In memory, and so within MemoryMax=: never on /var.
+PrivateTmp=disconnected
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM

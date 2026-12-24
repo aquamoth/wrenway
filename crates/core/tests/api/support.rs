@@ -32,13 +32,16 @@ use tokio_tungstenite::{
 };
 use wrenway_core::{
     api,
-    engine::{Engine, READ_EVERY},
+    engine::{COUNT_EVERY, Engine, READ_EVERY},
     factory_reset::Files,
-    hal_link, snapshot,
+    hal_link,
+    plugins::{Source, Timing},
+    snapshot,
     snmp::SnmpReader,
     store::SqliteStore,
     web::certificate::Certificate,
 };
+use wrenway_fakes::plugins::{Host, Published};
 use wrenway_hal::{Lease, Observation, Presence, Time, Upstream, UpstreamLease, mock::MockHal};
 use wrenway_snmp::Agent;
 pub use wrenway_snmp::{Kind, Neighbour, Port};
@@ -55,6 +58,10 @@ pub const WATCH_AGAIN: Duration = Duration::from_millis(1500);
 
 /// How long a page's word that it watches an item lasts here, in place of 15 s (`WATCH_LASTS`).
 pub const WATCH_FOR: Duration = Duration::from_secs(4);
+
+/// How often the traffic counters are read here while a page watches the traffic, in place of every
+/// second (`COUNT_WATCHED_EVERY`, #386).
+pub const COUNT_AGAIN: Duration = Duration::from_millis(20);
 
 /// The password the signed-in helpers save.
 pub const PASSWORD: &str = "otter-maple-canyon-ember-417";
@@ -87,6 +94,47 @@ pub struct TestCore {
     /// the VLAN [`TestCore::gs108t_reported_on`] names (#358).
     gs108t_reported_on: Arc<std::sync::Mutex<Option<u16>>>,
     engine: Arc<Engine>,
+}
+
+/// How fast everything for plugins goes here, in place of `Timing::REAL`.
+pub const PLUGINS_SOON: Timing = Timing {
+    ask_every: Duration::from_millis(100),
+    ask_eagerly: Duration::from_millis(25),
+    trial: Duration::from_millis(400),
+    starts_within: Duration::from_millis(800),
+    stalled: Duration::from_millis(500),
+    again: (Duration::from_millis(100), Duration::from_secs(1)),
+    index_every: Duration::from_secs(3600),
+};
+
+/// A box's plugins, and where a core gets them from (`wrenway-fakes`). They outlive a core: another that
+/// [`TestCore::takes_plugins`] finds them as the last one left them.
+pub struct PluginBox {
+    pub published: Published,
+    pub host: Arc<Host>,
+    /// Where the fetched files go, for a core to empty.
+    pub cache: std::path::PathBuf,
+    /// The mock HAL that reports them now.
+    hal: Arc<std::sync::Mutex<Option<Arc<MockHal>>>>,
+    _folder: tempfile::TempDir,
+}
+
+impl PluginBox {
+    pub fn new() -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let published = Published::in_folder(&folder.path().join("published")).unwrap();
+        let hal = Arc::new(std::sync::Mutex::new(None::<Arc<MockHal>>));
+        let host = Host::new(folder.path().join("box"), published.trust(), {
+            let hal = hal.clone();
+            move |states| {
+                if let Some(hal) = hal.lock().unwrap().as_ref() {
+                    hal.report(Observation::plugins(states));
+                }
+            }
+        });
+        let cache = folder.path().join("cache");
+        PluginBox { published, host: Arc::new(host), cache, hal, _folder: folder }
+    }
 }
 
 /// Where a burst's datagrams toward each device's address go, among the fake OpenWrt switches
@@ -144,10 +192,19 @@ impl TestCore {
     }
 
     async fn on_file(db: &Path, box_id: &str, live: bool) -> Self {
+        Self::start_on_with(db, |hal| {
+            hal.set_box_id(box_id);
+            hal.set_live(live);
+        })
+        .await
+    }
+
+    /// [`TestCore::start_on`], on the box `the_box` makes the mock HAL, as [`TestCore::on_box`].
+    pub async fn start_on_with(db: &Path, the_box: impl FnOnce(&MockHal)) -> Self {
         let files = Files::beside(db);
         snapshot::put_in_place(&files).unwrap();
         Certificate::load_or_create(db.parent().unwrap()).unwrap();
-        Self::with_store(SqliteStore::open(db).unwrap(), Some(files), box_id, live).await
+        Self::with_box(SqliteStore::open(db).unwrap(), Some(files), the_box).await
     }
 
     /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
@@ -182,6 +239,7 @@ impl TestCore {
         let snmp = SnmpReader::snmp(snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_snmp(store, snmp);
         if let Some(files) = files {
+            engine.keeps_usage_in(&files.usage());
             engine.erases(files);
         }
         let mock = MockHal::new();
@@ -197,6 +255,8 @@ impl TestCore {
         let reading = tokio::spawn(engine.clone().keep_reading(READ_EVERY));
         // And reads those a page watches as the program does, more often, its watches lasting less (#340).
         let watching = tokio::spawn(engine.clone().keep_watching(WATCH_AGAIN, WATCH_FOR));
+        // And counts the traffic as the program does, more often while a page watches (#386).
+        let counting = tokio::spawn(engine.clone().keep_counting(COUNT_EVERY, COUNT_AGAIN, WATCH_FOR));
         // And sets the shared Wi-Fi on its access points as the program does, more often (#297).
         let wifi = tokio::spawn(engine.clone().keep_wifi(WIFI_AGAIN));
         // And sets its adopted switches to the plan as the program does.
@@ -213,7 +273,7 @@ impl TestCore {
         let core = TestCore {
             mock,
             client,
-            tasks: vec![link, reading, watching, wifi, switches, server],
+            tasks: vec![link, reading, watching, counting, wifi, switches, server],
             agents: vec![],
             served: vec![],
             answering: vec![],
@@ -228,10 +288,49 @@ impl TestCore {
         core
     }
 
+    /// Plugins come from what `plugins` published, and run on its host, as a box's do: this core's mock
+    /// HAL hands it the area and reports what it tells. Every plugin's loop runs as the program has it run,
+    /// faster ([`PLUGINS_SOON`]).
+    pub async fn takes_plugins(&mut self, plugins: &PluginBox) {
+        self.takes_plugins_as(plugins, PLUGINS_SOON).await;
+    }
+
+    /// [`TestCore::takes_plugins`], as fast as `timing` says.
+    pub async fn takes_plugins_as(&mut self, plugins: &PluginBox, timing: Timing) {
+        let from = plugins.published.folder().to_str().unwrap();
+        let source = Source::named(from, wrenway_upgrade_file::Trust::default()).unwrap();
+        self.engine.plugins_from(source, plugins.cache.clone(), timing);
+        *plugins.hal.lock().unwrap() = Some(self.mock.clone());
+        self.mock.report(Observation::plugins(plugins.host.states()));
+        let (mock, host) = (self.mock.clone(), plugins.host.clone());
+        self.tasks.push(tokio::spawn(async move {
+            let mut handed = None;
+            loop {
+                let now = mock.plugins();
+                if now != handed {
+                    host.apply(now.clone().expect("an area once handed stays")).unwrap();
+                    handed = now;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }));
+        self.tasks.push(tokio::spawn(self.engine.clone().keep_plugins()));
+    }
+
+    /// The core stops, as in a power cut: nothing of it goes on.
+    pub fn stops(&self) {
+        self.tasks.iter().for_each(|task| task.abort());
+    }
+
     /// Whether the core stops to start again within a few seconds, as after a restore: the program then
     /// exits with 4, and its unit starts it again. A test core goes on serving.
     pub async fn starts_again(&self) -> bool {
         tokio::time::timeout(Duration::from_secs(5), self.engine.restore_asked()).await.is_ok()
+    }
+
+    /// The core stops as the program does on SIGTERM: what it counted is written first.
+    pub fn stop(self) {
+        self.engine.write_usage();
     }
 
     /// Another browser, with no session.
@@ -894,6 +993,17 @@ fn is_heartbeat(text: &str) -> bool {
 }
 
 impl Live {
+    /// The next message that passes `check`, within a few seconds.
+    pub async fn next_where(&mut self, check: impl Fn(&Value) -> bool) -> Value {
+        let within = tokio::time::Instant::now() + Duration::from_secs(5);
+        while let Some(message) = self.next_message(within - tokio::time::Instant::now()).await {
+            if check(&message) {
+                return message;
+            }
+        }
+        panic!("no such message within five seconds");
+    }
+
     pub async fn subscribe(&mut self, topic: &str) {
         let message = json!({ "type": "subscribe", "topic": topic }).to_string();
         self.0.send(Message::text(message)).await.unwrap();

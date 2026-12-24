@@ -38,9 +38,10 @@
 # stick is virtual.
 #
 # It writes only units and drop-ins, in its own directories, as systemd.generator(7) asks; journald
-# learns where to keep the journal from a credential its drop-in sets. One thing it does besides:
-# making the stick read-only, which must happen before any unit runs (a file system check, a mount,
-# the random seed), and only a generator runs before every unit. No syslog yet: what goes wrong is
+# learns where to keep the journal from a credential its drop-in sets. Two things it does besides, which
+# must happen before any unit runs, and only a generator runs before every unit: making the stick
+# read-only (before a file system check, a mount, the random seed), and keeping part of /var for the
+# core (before it is mounted). No syslog yet: what goes wrong is
 # logged to the kernel's log (/dev/kmsg), which the journal takes in.
 #
 # Not `set -e`: whatever fails, the box must still get a /var, so each step that may fail is checked
@@ -120,6 +121,15 @@ Options=mode=0755,size=50%
 EOF
 }
 if [ -n "$var" ]; then
+    # 5% of /var is kept for the core and root: a plugin, or a household's own data, may fill the rest,
+    # but a core that can't write its store restarts the box. At every boot, since a box installed
+    # before has no such reserve, and the group's number is this image's own. tune2fs replays the
+    # journal first after a power cut, as the mount would. Mounted, as when systemd is told to read its
+    # units again, /var is left alone.
+    if ! mountpoint -q /var; then
+        tune2fs -m 5 -g wrenway-hal "/dev/$var" >/dev/null 2>&1 ||
+            warn "can't keep 5% of /dev/$var for the core: whatever else is on /var may fill it"
+    fi
     # On a card, a file's times reach it only with the rest of what changed in it, not each on its
     # own (#280).
     options=
@@ -171,8 +181,6 @@ EOF
         fi
         cat > "$normal/wrenway-factory-reset.service.d/slot.conf" <<EOF
 [Service]
-ReadWritePaths=-/var/lib/private
-CapabilityBoundingSet=CAP_DAC_OVERRIDE
 ExecStartPre=/usr/bin/rm -rf /var/lib/private/$inactive
 EOF
         # A trial boot: on x86 the boot loader sets this variable only on a counted boot; on a card

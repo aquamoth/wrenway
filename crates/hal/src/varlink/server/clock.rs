@@ -13,6 +13,8 @@ pub(super) struct Reading {
     now: String,
     // How long ago the box booted, in milliseconds, by a clock no jump moves.
     since_boot_ms: u64,
+    // Which boot this is: another at each start of the box.
+    boot: String,
 }
 
 #[zlink::interface("org.wrenway.hal.Clock", types = [Alarm])]
@@ -21,7 +23,7 @@ impl ClockInterface {
     /// zone. The core reads the time only from here, never from its own OS.
     async fn now(&self) -> Result<Reading, ClockError> {
         let reading = self.0.now().await?;
-        Ok(Reading { now: reading.now.0.to_string(), since_boot_ms: reading.since_boot_ms })
+        Ok(Reading { now: reading.now.0.to_string(), since_boot_ms: reading.since_boot_ms, boot: reading.boot })
     }
 
     /// When to wake the core next: once the clock reaches it, a clock reading on the observation
