@@ -85,7 +85,13 @@ describe("the live chart's points", () => {
     }
   })
 
-  it.each([1, 10])('are the minute around them for a day and a year, which never jumps, with a reading every %i s', (every) => {
+  it.each([
+    [1, 'Day', WIDTH],
+    [1, 'Year', WIDTH],
+    [1, 'Year', 390],
+    [10, 'Day', WIDTH],
+    [10, 'Year', 390],
+  ] as const)('are the minute around them, which never jumps, with a reading every %i s, for a %s %i pixels wide', (every, range, width) => {
     // Next to nothing, but for one reading every 90 seconds.
     const seconds = Array.from({ length: Math.ceil(400 / every) }, (_, n) => every + (n % 2 ? 0.002 : -0.001))
     let at = START
@@ -93,23 +99,70 @@ describe("the live chart's points", () => {
     const bytes = seconds.map((s, n) => (n % (90 / every) ? 1000 : 1_250_000) * s)
     const recording = new Recording({ starts, seconds, series: [{ group: null, received_bytes: bytes, sent_bytes: bytes, peak_received_bps: bytes.map(() => 0), peak_sent_bps: bytes.map(() => 0) }] }, false)
     const y = speedScale(250, 10e6)
-    for (const [range, width] of [['Day', WIDTH], ['Year', WIDTH], ['Year', 390]] as const) {
-      const x = timeScale(width, RANGES[range])
-      const begin = recording.end! - 150
-      const was = new Map<string, number>()
-      for (let now = begin; now < begin + 148; now += 1 / 30) {
-        const all = points(recording, now, x, RANGES[range])
-        for (let moment = Math.ceil((now - 120) / 5) * 5; moment < now - LATE; moment += 5) {
-          for (const what of ['received', 'highest'] as const) {
-            const height = y(heightAt(all, x(now - LATE - moment), what))
-            const before = was.get(what + moment)
-            // The highest goes up and down like a wall, where a hair sideways is some pixels of height.
-            if (before !== undefined) expect(Math.abs(height - before)).toBeLessThan(what === 'received' ? 0.5 : 6)
-            was.set(what + moment, height)
-          }
+    const x = timeScale(width, RANGES[range])
+    const begin = recording.end! - 150
+    const was = new Map<string, number>()
+    // Measured in every frame, and asserted once: that many assertions take seconds.
+    const most = { received: 0, highest: 0, spread: 0 }
+    for (let now = begin; now < begin + 148; now += 1 / 30) {
+      const all = points(recording, now, x, RANGES[range])
+      for (let moment = Math.ceil((now - 120) / 5) * 5; moment < now - LATE; moment += 5) {
+        for (const what of ['received', 'highest'] as const) {
+          const height = y(heightAt(all, x(now - LATE - moment), what))
+          const before = was.get(what + moment)
+          if (before !== undefined) most[what] = Math.max(most[what], Math.abs(height - before))
+          was.set(what + moment, height)
         }
-        // Spread over its minute, and as high as it was only behind it.
-        for (const p of all.filter((p) => p.age > LATE && p.age < 120)) expect(p.own[0].received).toBeLessThan(2e6)
+      }
+      for (const p of all) if (p.age > 0 && p.age < 70) most.spread = Math.max(most.spread, p.own[0].received)
+    }
+    expect(most.received).toBeLessThan(0.5)
+    // The highest goes up and down like a wall, where a hair sideways is some pixels of height.
+    expect(most.highest).toBeLessThan(6)
+    // A reading is spread over its minute.
+    expect(most.spread).toBeGreaterThan(100_000)
+    expect(most.spread).toBeLessThan(2e6)
+  })
+
+  it.each([260, 320, 390, 700])('neither sink and rise again nor the other way round, however slowly, in a year %i pixels wide', (width) => {
+    const y = speedScale(250, 50e6)
+    const x = timeScale(width, RANGES.Year)
+    let bounce = 0
+    // Half a minute's download around the start of a slice of 2048 seconds, and of all shorter ones.
+    const start = Math.ceil(START / 2048) * 2048 - 200
+    for (const from of [180, 200, 220, 240]) {
+      const seconds = Array(400).fill(1)
+      const bytes = seconds.map((_, n) => (n >= from && n < from + 30 ? 5_000_000 : 5000))
+      const recording = new Recording({ starts: seconds.map((_, n) => start + n), seconds, series: [{ group: null, received_bytes: bytes, sent_bytes: bytes, peak_received_bps: bytes, peak_sent_bps: bytes }] }, false)
+      // Each moment's heights as it ages, the lowest and the highest within a hair sideways: a steep side is no bounce.
+      const heights = new Map<number, [number, number][]>()
+      for (let now = start + 230; now < start + 350; now++) {
+        const all = points(recording, now, x, RANGES.Year)
+        for (let moment = Math.max(start + 160, now - 120); moment < now - LATE; moment += 2) {
+          const at = x(now - LATE - moment)
+          if (at > width - EDGE.right - 1.5) continue
+          const near = [-1.5, -0.75, 0, 0.75, 1.5].map((aside) => y(heightAt(all, at + aside)))
+          heights.set(moment, [...(heights.get(moment) ?? []), [Math.min(...near), Math.max(...near)]])
+        }
+      }
+      expect(heights.size).toBeGreaterThan(40)
+      const most = (of: [number, number][]) => Math.max(...of.map(([low]) => low))
+      for (const seen of heights.values())
+        for (const way of [seen, seen.map(([low, high]): [number, number] => [-high, -low])])
+          way.forEach(([, high], n) => (bounce = Math.max(bounce, Math.min(most(way.slice(0, n + 1)), most(way.slice(n))) - high)))
+    }
+    expect(bounce).toBeLessThan(1)
+  })
+
+  it.each(['10 min', 'Day', 'Year'] as const)('reach the right edge of %s, though the last readings were far apart', (range) => {
+    for (const [long, then] of [[300, 0], [300, 20], [120, 0], [10, 0]]) {
+      for (let by = 0; by < 300; by += 7) {
+        const seconds = [...Array(12).fill(long), ...Array(then).fill(1)]
+        let at = START + by
+        const starts = seconds.map((s) => (at += s) - s)
+        const recording = new Recording({ starts, seconds, series: [{ group: null, received_bytes: seconds, sent_bytes: seconds, peak_received_bps: seconds, peak_sent_bps: seconds }] }, false)
+        const all = points(recording, at - 2, timeScale(WIDTH, RANGES[range]), RANGES[range])
+        expect(all[all.length - 1].x).toBeGreaterThan(WIDTH - EDGE.right)
       }
     }
   })
@@ -202,5 +255,5 @@ describe('the stacked areas', () => {
 
 it('says how long ago in a few words', () => {
   expect([3, 80, 200].map((age) => ago(age, RANGES['10 min']))).toEqual(['3 s ago', '80 s ago', '3 min ago'])
-  expect([33, 200, 7200, 86400 * 5].map((age) => ago(age, RANGES.Year))).toEqual(['Last minute', '3 min ago', '2 h ago', '5 days ago'])
+  expect([0, 61, 200, 7200, 86400 * 5].map((age) => ago(age, RANGES.Year))).toEqual(['Last minute', '1 min ago', '3 min ago', '2 h ago', '5 days ago'])
 })

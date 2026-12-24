@@ -30,8 +30,13 @@ export type Range = keyof typeof RANGES
 
 /** Whether a chart that goes `max` seconds back begins at a minute. */
 const byMinute = (max: number) => max >= DAY
-/** How many seconds from now its time scale turns from even to logarithmic, and how many past the edge a slice may start. */
-const pace = (max: number) => (byMinute(max) ? { even: MINUTE, past: 8 } : { even: 5, past: 2 })
+/**
+ * How many seconds from now its time scale turns from even to logarithmic, how many past the edge a
+ * slice may start, and how far past it the scale goes on. By the minute that is nearly as far as it can:
+ * a slice of a minute or more counts as wide as it is from the start, so it is open before the edge
+ * passes it, or its average until now would show, and move.
+ */
+const pace = (max: number) => (byMinute(max) ? { even: MINUTE, past: 8, ahead: 54 } : { even: 5, past: 2, ahead: 3 })
 /**
  * How many seconds ago its right edge is then: the minute around the edge is over, and so is the one
  * around the point after it, which the line goes on to. So no point changes once it is there.
@@ -41,16 +46,16 @@ export const LATE = 48
 /** Where the plot is in the drawing, in pixels. */
 export const EDGE = { left: 34, right: 6, top: 10, bottom: 22 }
 
-/** One point of the chart: where it is, how long ago, each lane's speeds as drawn, and as they are. */
+/** One point of the chart: where it is, how long before the right edge, each lane's speeds as drawn, and as they are. */
 export type Point = { x: number; age: number; drawn: Speeds[]; own: Speeds[] }
 
 /** Where something `age` seconds ago is, in a drawing `width` wide that goes `max` seconds back. */
 export function timeScale(width: number, max: number): (age: number) => number {
   const plot = width - EDGE.left - EDGE.right
-  const { even, past } = pace(max)
+  const { even, ahead } = pace(max)
   const whole = Math.log(1 + max / even)
   // A little after now too: the line goes on past the right edge.
-  return (age) => EDGE.left + plot * (1 - Math.log(1 + Math.max(age, -1.5 * past) / even) / whole)
+  return (age) => EDGE.left + plot * (1 - Math.log(1 + Math.max(age, -ahead) / even) / whole)
 }
 
 /** The points of a chart whose right edge is `now`, or a little before by the minute, oldest first. */
@@ -59,7 +64,7 @@ export function points(recording: Recording, now: number, x: (age: number) => nu
   const first = recording.start
   if (first === undefined) return out
   const minutes = byMinute(max)
-  const { past } = pace(max)
+  const { past, ahead } = pace(max)
   // Nearer now while next to nothing is counted, so there is something to see from the start.
   const edge = minutes ? now - Math.min(LATE, Math.max(now - first, 0) / 2) : now
   const oldest = Math.max(edge - max * 1.1, first)
@@ -71,8 +76,8 @@ export function points(recording: Recording, now: number, x: (age: number) => nu
     const middle = start + z / 2
     const at = x(edge - middle)
     const drawn = from ? own.map((s, lane) => between(from.drawn[lane], s, grown)) : own
-    const point = { x: from ? mix(from.x, at, grown) : at, age: Math.max(now - middle, 0), drawn, own }
-    const wide = x(Math.max(edge - start - z, -past)) - x(edge - start)
+    const point = { x: from ? mix(from.x, at, grown) : at, age: Math.max(edge - middle, 0), drawn, own }
+    const wide = x(Math.max(edge - start - z, -ahead)) - x(edge - start)
     // What is known is finer the later it is, so its end says whether its halves have anything to add.
     if (k > 0 && wide >= SPLIT && recording.length(Math.min(start + z, now) - 1e-3) <= (z / 2) * OVER) {
       const open = Math.min(1, (wide - SPLIT) / SPLIT)
@@ -82,6 +87,9 @@ export function points(recording: Recording, now: number, x: (age: number) => nu
   }
   const z = 2 ** LONGEST
   for (let i = Math.floor(oldest / z); i * z < edge + past; i++) walk(LONGEST, i, null, 1)
+  // Readings far apart, as before anyone watched: the last goes on until the edge.
+  const last = out.at(-1)
+  if (last && last.x < x(-1)) out.push({ ...last, x: x(-1), age: 0 })
   return out
 }
 
@@ -193,8 +201,8 @@ export function stackPaths(points: Point[], y: (speed: number) => number, layers
 
 /** How long ago a point of a chart that goes `max` seconds back was, in a few words. */
 export function ago(age: number, max: number): string {
-  if (byMinute(max) && age < 1.5 * MINUTE) return 'Last minute'
-  if (age < 90) return `${Math.round(age)} s ago`
+  if (byMinute(max) && age < MINUTE / 2) return 'Last minute'
+  if (!byMinute(max) && age < 90) return `${Math.round(age)} s ago`
   if (age < 1.5 * HOUR) return `${Math.round(age / 60)} min ago`
   if (age < 2 * DAY) return `${Math.round(age / HOUR)} h ago`
   return `${Math.round(age / DAY)} days ago`

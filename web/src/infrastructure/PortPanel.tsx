@@ -86,7 +86,7 @@ export function PortPanel({ item, initial, follow, beforeSetUp = false }: { item
 
 /**
  * The selected port's traffic, live (#386): in and out, but download and upload for the Internet's. The
- * router's go back as far as it counted, a switch's or an access point's an hour.
+ * router's go back as far as it counted, a switch's or an access point's 10 minutes.
  */
 function PortChart({ item, port }: { item: Infrastructure; port: PortView }) {
   return (
