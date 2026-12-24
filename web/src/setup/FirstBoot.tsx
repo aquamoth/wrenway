@@ -42,12 +42,22 @@ export function FirstBoot({ setup, onChange, drove, onDriving, refresh }: {
   const activated = latest.status.activated
   useEffect(() => void (activated && onChange(latest)), [activated, latest, onChange])
 
+  // Setup as the app has it now, for the claim's answer, which may come after a move's.
+  const now = useRef(setup)
+  useEffect(() => void (now.current = setup), [setup])
+
   const claimed = useRef(false)
   useEffect(() => {
     if (claimed.current || drivenBy !== null) return
     claimed.current = true
     // Nobody tapped anything: a claim that fails says nothing, and the page offers to take over.
-    void write(api.POST('/api/v1/setup/takeover'), SILENT).then(({ data }) => data && onChange(data))
+    const asked = now.current
+    void write(api.POST('/api/v1/setup/takeover'), SILENT).then(({ data }) => {
+      if (!data) return
+      // Someone quick is a step further by now: only who drives setup is news then, not the step.
+      const { driven_by, driven_by_this_device } = data.status
+      onChange(now.current === asked ? data : { ...now.current, status: { ...now.current.status, driven_by, driven_by_this_device } })
+    })
   }, [drivenBy, onChange])
 
   if (activated) return null
