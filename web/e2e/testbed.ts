@@ -332,7 +332,7 @@ export class Testbed {
         this.shared.cert = certPem
         this.shared.key = fs.readFileSync(keyPath, 'utf8')
         this.shared.pin = pin
-        this.shared.browser = await chromium.launch({ args: browserArgs(pin) })
+        this.shared.browser = await launchBrowser(pin)
       }
     }
     if (this.shared?.browser && this.shared.pin === pin && (onlyThisCertificate || this.pins.every((p) => p === pin))) {
@@ -340,12 +340,12 @@ export class Testbed {
       browser = this.shared.browser
       isShared = true
     } else if (onlyThisCertificate) {
-      browser = await chromium.launch({ args: browserArgs(pin) })
+      browser = await launchBrowser(pin)
       this.browsers.push(browser)
     } else {
       if (!this.pins.includes(pin) || !this.browser) {
         if (!this.pins.includes(pin)) this.pins.push(pin)
-        this.browser = await chromium.launch({ args: browserArgs(this.pins.join(',')) })
+        this.browser = await launchBrowser(this.pins.join(','))
         this.browsers.push(this.browser)
       }
       browser = this.browser
@@ -688,6 +688,14 @@ function stoppedByItself(child: ChildProcess | undefined): Promise<number | null
  */
 export function browserArgs(pin: string): string[] {
   return ['--host-resolver-rules=MAP * 127.0.0.1', `--ignore-certificate-errors-spki-list=${pin}`]
+}
+
+/**
+ * A browser that trusts the certificates with these keys. It draws WebGL, as the map does floor plans
+ * (#419), without a graphics card, and without a desktop: one it can't open leaves it with no WebGL.
+ */
+function launchBrowser(pins: string): Promise<Browser> {
+  return chromium.launch({ args: [...browserArgs(pins), '--enable-unsafe-swiftshader'], env: { ...process.env, DISPLAY: undefined } })
 }
 
 /** The base64 SHA-256 hash of a certificate's public key (its SPKI), as Chromium pins it. */

@@ -1,4 +1,4 @@
-//! Zyxel's firmware for its switches and access points (#416, ADR 0020), shared by the drivers of
+//! Zyxel's firmware for its switches and access points (#416, ADR 0021), shared by the drivers of
 //! both. Zyxel has no interface for programs: its download page is read, which lists a model's
 //! latest versions, each with its date, the zip that holds it and the zip's SHA-256. The router
 //! fetches the zip from Zyxel's own server, as the owner would; nothing is passed on.

@@ -6,6 +6,7 @@ mod accounts;
 mod anomalies;
 mod changesets;
 mod devices;
+mod floor_plans;
 mod groups;
 mod icons;
 mod infrastructure;
@@ -27,6 +28,9 @@ pub use changesets::{
     ConfirmWindowStatus, Difference, Preview, PreviewStatus, RevertNotice, RevertNoticeStatus, Warning,
 };
 pub use devices::{AttachmentPoint, Device, DeviceStatus, Lockout, Moving};
+pub use floor_plans::{
+    FloorPlan, FloorPlanImage, FloorPlans, FloorPlansSpec, FloorPlansSpecPatch, FloorPlansStatus, Place, PlacedItem,
+};
 pub use groups::{Access, Group, GroupStatus};
 pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{

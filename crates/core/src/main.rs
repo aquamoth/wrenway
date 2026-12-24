@@ -291,6 +291,7 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
     engine.keeps_usage_in(&files.usage());
+    engine.keeps_floor_plans_in(&files.floor_plans());
     engine.erases(files);
     if cli.keep_admin_password || Path::new(kept_password::MARKER).exists() {
         keep_admin_password(&engine, &cli.db);

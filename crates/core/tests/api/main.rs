@@ -14,6 +14,7 @@ mod device_firmware;
 mod devices;
 mod events;
 mod firmware;
+mod floor_plans;
 mod forget;
 mod groups;
 mod icons;

@@ -1,4 +1,4 @@
-//! The firmware of adopted switches and access points (#416, ADR 0020): where their makers' files come
+//! The firmware of adopted switches and access points (#416, ADR 0021): where their makers' files come
 //! from, which newer version the router offers and which it installs by itself, and what each item shows
 //! of it. Upgrading one is the engine's (`engine::device_firmware`), and how, its driver's.
 //!

@@ -259,6 +259,7 @@ impl TestCore {
         let engine = Engine::with_snmp(store, snmp);
         if let Some(files) = files {
             engine.keeps_usage_in(&files.usage());
+            engine.keeps_floor_plans_in(&files.floor_plans());
             engine.erases(files);
         }
         let mock = MockHal::new();

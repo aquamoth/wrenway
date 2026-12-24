@@ -848,9 +848,8 @@ async fn an_adopted_one_takes_the_image_keeps_its_password_and_is_back_on_the_ne
     bench.driver.install_firmware(&pinned, &adopted_creds(PASSWORD), &file).await.unwrap();
     let read = async {
         loop {
-            let read = bench.driver.read(&pinned, &adopted_creds(PASSWORD)).await;
-            if read.reading.is_some() {
-                return read.reading.unwrap();
+            if let Some(reading) = bench.driver.read(&pinned, &adopted_creds(PASSWORD)).await.reading {
+                return reading;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }

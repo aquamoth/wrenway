@@ -1,6 +1,6 @@
 // The network map, filling the room it is given: a star of hubs with a fisheye focus (#169, as the
 // #161 prototype settled). Where everything sits is layout.ts's, what is drawn where scene.ts's, how
-// each item looks art.tsx's.
+// each item looks art.tsx's, and the drawing itself MapDrawing.tsx's.
 //
 // The selected hub sits in the centre at full size; what is further out is drawn closer in and
 // smaller, so everything fits. Dragging moves the focus with the finger, and on letting go the hub
@@ -16,15 +16,23 @@
 // the Black hole is greyed with its group's mark, and so is everything it cuts off, devices too (#180),
 // each with its own mark; first boot's map (`tapOpens`, `ticks`) opens a hub's sheet at the first tap, and ticks each one the owner trusted (one reached over Wi-Fi: one reached by cable is trusted from the start, #203).
 //
+// With the home's floor plans behind it (#419), the items sit where the owner placed them (plans.ts,
+// ArrangeMap.tsx), the plans are bent by the focus as the items are (PlanCanvas.tsx), and the map stays
+// where it is let go.
+//
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is
 // `aria-current`. On a laptop the router's biggest spoke runs sideways, on a phone down.
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { DeviceArt, GREYED, HubArt, HubLabel, InternetArt, SignalBadge, SpeedBadge, TrustedTick, type Reach } from './art'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import type { Reach } from './art'
 import { layout, type Placed, type Pt } from './layout'
-import { elsewhereKey, labelDrop, scene, type BadgeDrawn, type Mark } from './scene'
+import { MapDrawing } from './MapDrawing'
+import { PlanCanvas } from './PlanCanvas'
+import { arranged, laid, spots, type FloorPlans } from './plans'
+import { scene, type Mark } from './scene'
 import { isHub } from './shapes'
 import type { Node } from './tree'
+import { useSize } from './useSize'
 
 export type NetworkMapProps = {
   root: Node
@@ -41,19 +49,28 @@ export type NetworkMapProps = {
   ticks?: boolean
   /** Moves the focus to the item with this key and slides it into the centre; a new object each time, to move it again. */
   focus?: { key: string }
+  /** The home's floor plans, and where the owner placed items on them (#419). */
+  floorPlans?: FloorPlans
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
-const clampZoom = (z: number) => Math.min(2.4, Math.max(0.5, z))
+/** How far the map zooms out: as far as names can be read; with floor plans, far enough to see a whole home. */
+const OUT = { plain: 0.5, plans: 0.2 }
 
-export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, tapOpens, ticks }: NetworkMapProps) {
+export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, floorPlans, tapOpens, ticks }: NetworkMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
   const wide = size.w > size.h * 1.15
   const base = size.w >= 900 ? 1.2 : 1
-  const target = useMemo(() => layout(root, wide ? 0 : Math.PI / 2), [root, wide])
+  // Once the owner arranged the map, it looks the same on every screen.
+  const own = floorPlans && arranged(floorPlans) ? floorPlans : undefined
+  const down = wide || own ? 0 : Math.PI / 2
+  const target = useMemo(() => layout(root, down, own && spots(own)), [root, down, own])
+  const plans = useMemo(() => (own ? laid(own) : []), [own])
   const pos = useTweened(target)
+  const out = own ? OUT.plans : OUT.plain
+  const clampZoom = (z: number) => Math.min(2.4, Math.max(live.current.out, z))
 
   // The camera: the selected hub, how far the view is off it, and the zoom.
   const [anchor, setAnchor] = useState(root.key)
@@ -66,9 +83,9 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   const view = { w: size.w, h: size.h, centre, zoom: zoom * base }
 
   // The latest of everything, for the handlers that live across renders.
-  const live = useRef({ centre, zoom, base, pos, target, selected })
+  const live = useRef({ centre, zoom, base, pos, target, selected, out })
   useEffect(() => {
-    live.current = { centre, zoom, base, pos, target, selected }
+    live.current = { centre, zoom, base, pos, target, selected, out }
   })
 
   const glide = useRef(0)
@@ -92,8 +109,9 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     setOffset(from)
     settle(from)
   }
-  /** After a drag or the wheel: the hub nearest the centre becomes the selected one. */
+  /** After a drag or the wheel: the hub nearest the centre becomes the selected one. A map the owner arranged stays where it is let go, on a room with no hub in it, say. */
   const snap = () => {
+    if (own) return
     const c = live.current.centre
     let best = live.current.selected
     let bestD = Infinity
@@ -192,8 +210,8 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   }, [])
 
   /** A tap, but not the end of a drag. */
-  const tap = (fn: () => void) => () => {
-    if (!dragged.current) fn()
+  const tap = (fn: (placed: Placed) => void) => (placed: Placed) => {
+    if (!dragged.current) fn(placed)
   }
   const onHub = (p: Placed) => {
     if (p.node.key === selected || p.node.apart || tapOpens) onOpen(p.node)
@@ -201,7 +219,6 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   }
 
   const s = size.w > 0 ? scene({ placed: target, at: pos, view, selected, mark }) : undefined
-  const name = (node: Node) => [node.name, node.kind === 'device' || node.apart ? mark(node)?.text : undefined].filter(Boolean).join(' ')
 
   return (
     <div
@@ -212,78 +229,11 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
     >
+      {s && plans.length > 0 && <PlanCanvas plans={plans} view={view} />}
       {s && (
-        <svg width={size.w} height={size.h} className="absolute inset-0">
-          <g aria-hidden="true">
-            {s.lines.map((l) => (
-              <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" strokeDasharray={l.attach.unknown ? `${3 * l.k} ${6 * l.k}` : undefined} opacity={l.opacity} style={l.greyed ? GREYED : undefined} />
-            ))}
-          </g>
-          <g role="list" aria-label="Network">
-            {s.internet && (
-              <g role="listitem" transform={`translate(${s.internet.at.x},${s.internet.at.y}) scale(${s.internet.at.scale})`}>
-                <InternetArt labels={s.internet.labels} reach={internetReach} />
-              </g>
-            )}
-            {s.devices.map(({ placed: p, at: d, labels }) => (
-              <g key={p.node.key} role="listitem">
-                <Control label={name(p.node)} onActivate={tap(() => onOpen(p.node))} transform={`translate(${d.x},${d.y}) scale(${d.scale})`}>
-                  <rect x={-40} y={-22} width={80} height={labels ? 78 : 44} fill="transparent" />
-                  {/* Cut off by the Black hole: greyed, with its own group's mark (#180). */}
-                  <g style={p.node.dim ? GREYED : undefined}>
-                    <DeviceArt node={p.node} labels={labels} mark={mark(p.node)} />
-                  </g>
-                </Control>
-                <Badge badge={s.badges.get(p.node.key)} />
-                {p.node.elsewhere?.map((e) => <Badge key={e.parent.key} badge={s.badges.get(elsewhereKey(p.node, e.parent))} />)}
-              </g>
-            ))}
-            {s.hubs.map(({ placed: p, at: h, shape, ifaces, selected: isSelected, labels }) => (
-              <g key={p.node.key} role="listitem">
-                <Badge badge={s.badges.get(p.node.key)} />
-                <Control label={name(p.node)} current={isSelected} onActivate={tap(() => onHub(p))} transform={`translate(${h.x},${h.y}) scale(${h.scale})`}>
-                  <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + (labels ? 36 : 10)} fill="transparent" />
-                  {/* Waiting for trust: greyed, disc, interfaces and name, with no mark (#175); in the Black hole, greyed with its mark (#180). */}
-                  <g style={p.node.dim ? GREYED : undefined}>
-                    <HubArt node={p.node} shape={shape} selected={isSelected} ifaces={ifaces} />
-                    {labels && <HubLabel node={p.node} shape={shape} reach={reach(p.node)} mark={p.node.apart === 'black_hole' || (p.node.apart && !p.node.dim) ? mark(p.node) : undefined} />}
-                  </g>
-                  {ticks && p.node.trusted && !p.node.dim && <TrustedTick shape={shape} />}
-                </Control>
-              </g>
-            ))}
-          </g>
-        </svg>
+        <MapDrawing scene={s} size={size} mark={mark} reach={reach} internet={internetReach} ticks={ticks} onHub={tap(onHub)} onDevice={tap((p) => onOpen(p.node))} />
       )}
     </div>
-  )
-}
-
-/** An item as a control: a tap, Enter or Space activates it. */
-function Control({ label, current, onActivate, transform, children }: { label: string; current?: boolean; onActivate: () => void; transform: string; children: ReactNode }) {
-  const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'Enter' && e.key !== ' ') return
-    e.preventDefault()
-    onActivate()
-  }
-  return (
-    <g role="button" tabIndex={0} aria-label={label} aria-current={current ? 'true' : undefined} transform={transform} onClick={onActivate} onKeyDown={onKeyDown} className="cursor-pointer outline-none focus-visible:[&>rect:first-child]:stroke-blue-600">
-      {children}
-    </g>
-  )
-}
-
-function Badge({ badge }: { badge?: BadgeDrawn }) {
-  if (!badge) return null
-  return (
-    <g transform={`translate(${badge.x},${badge.y}) scale(${badge.k})`} pointerEvents="none">
-      {badge.unknown ? (
-        <g role="img" aria-label="Connection unknown">
-          <circle r={9} fill="white" stroke="#94a3b8" />
-          <text y={4} textAnchor="middle" fontSize={12} fontWeight={700} fill="#475569">?</text>
-        </g>
-      ) : badge.signal !== undefined ? <SignalBadge dbm={badge.signal} /> : <SpeedBadge mbps={badge.speed!} />}
-    </g>
   )
 }
 
@@ -310,17 +260,4 @@ function useTweened(target: Map<string, Placed>): Map<string, Pt> {
     return () => cancelAnimationFrame(raf)
   }, [target])
   return pos
-}
-
-/** The size an element has, followed as it changes. */
-function useSize(ref: React.RefObject<HTMLElement | null>): { w: number; h: number } {
-  const [size, setSize] = useState({ w: 0, h: 0 })
-  useEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const observer = new ResizeObserver(([entry]) => setSize({ w: Math.floor(entry.contentRect.width), h: Math.floor(entry.contentRect.height) }))
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [ref])
-  return size
 }

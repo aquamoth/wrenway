@@ -1,4 +1,4 @@
-//! Newer firmware of an adopted device (#416, ADR 0020): which versions its maker has out, where the
+//! Newer firmware of an adopted device (#416, ADR 0021): which versions its maker has out, where the
 //! file for this very device is, and having the device install it.
 //!
 //! A driver knows its maker's addresses and what is there; the core fetches ([`Internet`]), decides

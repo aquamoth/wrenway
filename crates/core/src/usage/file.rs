@@ -5,20 +5,18 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, ErrorCode, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{
     room::{self, MONTH, WEEK, YEAR},
     slots::{DAY, HOUR, Slot, Speed},
 };
-use crate::resources::Amount;
+use crate::{own_file, resources::Amount};
 
 /// The file's name, beside the store.
 pub const FILE: &str = "traffic.sqlite";
 /// What one that couldn't be read is renamed to.
 pub const UNREADABLE: &str = "traffic.sqlite.unreadable";
-/// What SQLite keeps beside a database file.
-const BESIDE: [&str; 3] = ["-wal", "-shm", "-journal"];
 
 /// The schema, one migration per file, applied in order, as the store's
 /// ([`crate::store::SCHEMA_VERSION`]): `PRAGMA user_version` says how many the file has had.
@@ -315,17 +313,9 @@ impl File {
         self.db.query_row(first, params![seconds, series], |r| r.get(0))
     }
 
-    /// Whether `error` says that what the file holds can't be read, so that no later try helps: it is
-    /// damaged, or no database. Not a full disk, nor anything else that may pass.
+    /// Whether `error` says that what the file holds can't be read, so that no later try helps.
     pub(super) fn damaged(error: &rusqlite::Error) -> bool {
-        use rusqlite::Error;
-        match error.sqlite_error_code() {
-            Some(code) => matches!(code, ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase),
-            None => matches!(
-                error,
-                Error::FromSqlConversionFailure(..) | Error::IntegralValueOutOfRange(..) | Error::InvalidColumnType(..)
-            ),
-        }
+        own_file::damaged(error)
     }
 
     /// Sets the file aside, which `why` says is damaged, and starts a new one.
@@ -347,9 +337,7 @@ impl File {
 
 /// The names of every file the usage keeps beside the store, which a factory reset erases.
 pub fn files() -> impl Iterator<Item = String> {
-    [FILE, UNREADABLE]
-        .into_iter()
-        .flat_map(|name| std::iter::once(name.to_string()).chain(BESIDE.map(|suffix| format!("{name}{suffix}"))))
+    own_file::names(FILE)
 }
 
 /// The database file at `path`, with a write-ahead log, its schema up to date. A commit costs no sync
@@ -366,35 +354,8 @@ fn on_disk(path: &Path, small: bool) -> rusqlite::Result<Connection> {
     migrated(db)
 }
 
-/// Why a file a newer core wrote isn't opened: how many migrations it has had.
-#[derive(Debug)]
-struct Newer(usize);
-
-impl std::fmt::Display for Newer {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "a newer core wrote it ({} migrations)", self.0)
-    }
-}
-
-impl std::error::Error for Newer {}
-
-fn newer(error: &rusqlite::Error) -> bool {
-    matches!(error, rusqlite::Error::ToSqlConversionFailure(why) if why.is::<Newer>())
-}
-
-fn migrated(mut db: Connection) -> rusqlite::Result<Connection> {
-    let applied: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    let applied = usize::try_from(applied).unwrap_or(usize::MAX);
-    if applied > MIGRATIONS.len() {
-        return Err(rusqlite::Error::ToSqlConversionFailure(Box::new(Newer(applied))));
-    }
-    for (i, migration) in MIGRATIONS.iter().enumerate().skip(applied) {
-        let tx = db.transaction()?;
-        tx.execute_batch(migration)?;
-        tx.pragma_update(None, "user_version", (i + 1) as i64)?;
-        tx.commit()?;
-    }
-    Ok(db)
+fn migrated(db: Connection) -> rusqlite::Result<Connection> {
+    own_file::migrated(db, MIGRATIONS)
 }
 
 /// The file at `path` and what it holds. One that can't be read is set aside and a new one made; any other
@@ -408,7 +369,7 @@ fn opened(path: &Path) -> Result<(File, Kept), String> {
         Ok((file, kept))
     };
     match open() {
-        Err(e) if File::damaged(&e) || newer(&e) => {
+        Err(e) if File::damaged(&e) || own_file::newer(&e) => {
             set_aside(path, &e)?;
             open().map_err(|e| e.to_string())
         }
@@ -428,26 +389,8 @@ fn disk_size(_: &Path) -> Option<u64> {
     None
 }
 
-/// Renames the file at `path`, and what SQLite keeps beside it, to [`UNREADABLE`], replacing an earlier
-/// one, since `why`.
 fn set_aside(path: &Path, why: &rusqlite::Error) -> Result<(), String> {
-    let aside = path.with_file_name(UNREADABLE);
-    let beside = |path: &Path, suffix: &str| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
-    for suffix in std::iter::once("").chain(BESIDE) {
-        let (from, to) = (beside(path, suffix), beside(&aside, suffix));
-        let _ = std::fs::remove_file(&to);
-        if let Err(e) = std::fs::rename(&from, &to)
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            return Err(format!("{} can't be read ({why}) nor set aside: {e}", from.display()));
-        }
-    }
-    tracing::warn!("the usage can't be read, so it is set aside as {UNREADABLE} and starts over: {why}");
-    Ok(())
+    own_file::set_aside(path, "the usage", why)
 }
 
 /// SQLite's integers are signed: more than 8 EB is told as that.

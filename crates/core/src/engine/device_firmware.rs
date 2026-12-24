@@ -1,4 +1,4 @@
-//! Newer firmware for the adopted switches and access points (#416, ADR 0020): looked up when an
+//! Newer firmware for the adopted switches and access points (#416, ADR 0021): looked up when an
 //! owner opens one's sheet and at night, and installed when the owner says so, or at night by itself
 //! while the router updates itself ([`super::releases`]).
 //!

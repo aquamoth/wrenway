@@ -1,5 +1,6 @@
 //! An image of one's own as a device's or an access group's icon (#225): what an upload is made into
-//! before it is kept. Pure: bytes in, a PNG out.
+//! before it is kept. Pure: bytes in, a PNG out. A floor plan is decoded here too
+//! ([`crate::floor_plans`]).
 //!
 //! The core never keeps or serves what was uploaded. It decodes it (a PNG, a JPEG or a WebP, told by
 //! its bytes, never by what the client says it is) and keeps a PNG it encoded itself from the pixels
@@ -50,7 +51,7 @@ impl std::fmt::Debug for Kept {
 /// Why an upload isn't kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Refused {
-    #[error("it is larger than 1 MB")]
+    #[error("it is too large")]
     TooLarge,
     #[error("it is no PNG, JPEG or WebP image")]
     NotAnImage,
@@ -62,7 +63,17 @@ pub enum Refused {
 
 /// The PNG kept for the upload `bytes`, or why it can't be kept.
 pub fn keep(bytes: &[u8]) -> Result<Kept, Refused> {
-    if bytes.len() > MOST_BYTES {
+    let (_, picture) = decoded(bytes, MOST_BYTES)?;
+    let side = SIDE.min(picture.width()).min(picture.height());
+    let square = picture.resize_to_fill(side, side, FilterType::Lanczos3).into_rgba8();
+    let png = encoded(&square);
+    Ok(Kept { hash: hash_of(&png), png })
+}
+
+/// The picture in the upload `bytes`, of at most `most` bytes, upright, and what it came as: a PNG, a JPEG
+/// or a WebP. Or why it isn't taken.
+pub(crate) fn decoded(bytes: &[u8], most: usize) -> Result<(ImageFormat, DynamicImage), Refused> {
+    if bytes.len() > most {
         return Err(Refused::TooLarge);
     }
     let format = match image::guess_format(bytes) {
@@ -89,10 +100,7 @@ pub fn keep(bytes: &[u8]) -> Result<Kept, Refused> {
     if let Some(orientation) = orientation {
         picture.apply_orientation(orientation);
     }
-    let side = SIDE.min(picture.width()).min(picture.height());
-    let square = picture.resize_to_fill(side, side, FilterType::Lanczos3).into_rgba8();
-    let png = encoded(&square);
-    Ok(Kept { hash: hash_of(&png), png })
+    Ok((format, picture))
 }
 
 /// Why a decoder said no: the limits, or anything else, which is a file that doesn't decode.
