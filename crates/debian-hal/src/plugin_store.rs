@@ -14,7 +14,9 @@ use std::{
 };
 
 use wrenway_hal::PluginOnDisk;
-use wrenway_plugin_file::{Manifest, PluginId, Refusal, Trust, Version, manifest_in, open, verify_folder};
+use wrenway_plugin_file::{
+    Manifest, PluginId, Refusal, Trust, Version, manifest_in, open, settings::to_json, verify_folder,
+};
 
 use crate::plugins::{DATA, Request, folder};
 
@@ -146,11 +148,10 @@ fn named<T: std::str::FromStr>(folder: &Path) -> Vec<(T, PathBuf)> {
 }
 
 fn listed(manifest: Manifest) -> PluginOnDisk {
-    let settings = manifest.settings.iter().map(|setting| serde_json::to_value(setting).unwrap_or_default());
     PluginOnDisk {
         version: manifest.version.to_string(),
         interface: manifest.interface,
-        settings: settings.collect(),
+        settings: to_json(&manifest.settings),
         name: manifest.name,
         summary: manifest.summary,
     }
