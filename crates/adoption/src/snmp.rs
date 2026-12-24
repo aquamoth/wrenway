@@ -548,7 +548,7 @@ impl Table {
                     ..PortVlans::default()
                 };
                 for index in egress.keys() {
-                    let Some(vlan) = index.as_slice().first().and_then(|v| u16::try_from(*v).ok()) else { continue };
+                    let Some(vlan) = index.first().and_then(|v| u16::try_from(*v).ok()) else { continue };
                     if has(self.bytes(mib::DOT1Q_VLAN_STATIC_EGRESS_PORTS, index), p.port) != Some(true) {
                         continue;
                     }

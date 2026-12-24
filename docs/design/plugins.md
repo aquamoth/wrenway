@@ -41,14 +41,14 @@ Only the root account installs, updates and removes, once the router is activate
 
 - **The configuration says which plugins there are, and their settings.** Installing, removing and changing a setting are changes like any other: in History, in a rollback, in the configuration file. So a restored router fetches its plugins again by itself, one by one, and keeps trying until it has them.
 - **The version is not in the configuration,** as Wrenway's own isn't. A rollback never changes a plugin's version.
-- **The newest version that fits is installed,** but for one whose trial failed on this router, while there is another: so a restored router doesn't fetch what didn't work. Updates are the owner's, by the button, until [#399](https://github.com/aquamoth/wrenway/issues/399).
+- **The newest version that fits is installed,** but for one whose trial failed on this router, while there is another: so a restored router doesn't fetch what didn't work. Updates are the owner's, by the button, or come by themselves at night ([#399](https://github.com/aquamoth/wrenway/issues/399), ["Releases and automatic updates"](upgrades.md#releases-and-automatic-updates)): one at a time, each tried once a night.
 - **An update is on trial for a minute.** If the plugin doesn't start, stops, or doesn't answer in that time, the version before is started again, and the update is offered again only when there is a newer one. A version that never ran, since it couldn't be fetched, its file was damaged on the way or the box couldn't run it in five minutes, hasn't failed: the update ends, the version before runs, and the update stays on offer for the owner to try again. The version on trial is remembered nowhere: a restart in that minute returns to the version before.
 - **A plugin the configuration doesn't name is stopped, and nothing of it is erased.** So a rollback past its installation, or a window that reverts, costs nothing: when it is back, it runs at once.
 - **A plugin's own data** (such as the identity it signed in with) is erased by **Remove** and by a factory reset alone. Remove erases once no confirm window is open, so a Remove that is reverted loses nothing, and a plugin installed again before that has its data still. The data isn't in the configuration file: after a restore onto another router, or an install from the stick, the owner signs in again. A router that isn't activated yet has no owner, so it erases every plugin it finds: one that a factory reset couldn't erase, or that of an older Wrenway didn't know of.
 - **A version leaves its data readable to the versions before it,** since a trial, or Wrenway going back, may return to one. Each plugin's tests run the new version, then the old, on the same data.
 - **Nothing about plugins changes while Wrenway itself is on trial:** none is fetched, updated or erased.
 - **Without internet** installed plugins run on; only the list, and the files of a plugin that has none here, wait.
-- **The router asks for the list** when the owner opens Plugins, and once a day while any plugin is installed. A router without plugins never asks on its own.
+- **The router asks for the list** when the owner opens Plugins, once a day while any plugin is installed, and at night when it updates itself. A router without plugins never asks on its own.
 
 ## The plugin file
 
@@ -117,7 +117,7 @@ chain output {
 ## Versions
 
 - **The plugin interface** has one version, 1. Within it there are only additions that an older router or plugin passes over: new optional fields and new calls. A new kind of setting, or a new way for a plugin to be (`Health`), raises the version, for an older router couldn't read either. A router offers the versions it knows; the index tells which a plugin needs, and one that doesn't fit isn't offered.
-- **After an upgrade of Wrenway** a plugin whose interface version is gone is fetched again in one that fits, by itself. A plugin needs nothing else of the image, so nothing else ties the two. The first Wrenway that drops an interface version must, before it is installed, fetch the versions that fit and name the plugins that have none.
+- **After an upgrade of Wrenway** a plugin whose interface version is gone is fetched again in one that fits, by itself. A plugin needs nothing else of the image, so nothing else ties the two. The first Wrenway that drops an interface version must, before it is installed, fetch the versions that fit and name the plugins that have none: not built, since only version 1 exists ([#409](https://github.com/aquamoth/wrenway/issues/409)).
 
 ## Left for later
 
@@ -128,5 +128,5 @@ chain output {
 - **The devices outside in the web UI.** What comes in through Tailscale is the router's own traffic, in no access group.
 - **What later plugins need from the firewall:** ways in from the internet with a port registry ([#377](https://github.com/aquamoth/wrenway/issues/377)), runtime sets, an inspect hook, block lists as DNS data, a certificate store.
 - **Third-party plugins**, and the owner approving their keys. Whether what guards against mistakes is enough for them is decided then.
-- **Updating by itself**, together with the router ([#399](https://github.com/aquamoth/wrenway/issues/399)), and installing from a file.
+- **Installing from a file.**
 - **A plugin's data in a backup** of everything ([#400](https://github.com/aquamoth/wrenway/issues/400)).

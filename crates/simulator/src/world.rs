@@ -8,6 +8,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+use wrenway_fakes::releases::Published as Releases;
+
 use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
@@ -165,6 +167,8 @@ pub struct World {
     power: watch::Sender<Power>,
     /// The plugins it publishes and runs (`run --plugins`).
     plugins: std::sync::OnceLock<SimPlugins>,
+    /// The releases of Wrenway it publishes (`run --releases`).
+    releases: std::sync::OnceLock<Releases>,
 }
 
 #[derive(Debug)]
@@ -405,6 +409,7 @@ impl World {
             rearm: Notify::new(),
             power: watch::channel(Power::On).0,
             plugins: std::sync::OnceLock::new(),
+            releases: std::sync::OnceLock::new(),
         }
     }
 
@@ -1681,11 +1686,30 @@ impl World {
         self.firmware()
     }
 
-    /// An upgrade from `file` starts: refused as a HAL refuses it, otherwise the version it writes.
+    /// Releases of Wrenway are published in `folder` from now on, none at first.
+    pub fn publishes_releases(&self, folder: &std::path::Path) -> std::io::Result<()> {
+        let _ = self.releases.set(Releases::in_folder(folder)?);
+        Ok(())
+    }
+
+    /// The releases of Wrenway it publishes; `None` before it has a folder for them.
+    pub fn releases(&self) -> Option<&Releases> {
+        self.releases.get()
+    }
+
+    /// An upgrade starts, from a stick's `file` or from one the core fetched, by its path: refused as a
+    /// HAL refuses it, otherwise the version it writes.
     pub fn start_upgrade(&self, file: &str) -> Result<String, String> {
+        let path = std::path::Path::new(file);
+        let fetched = match self.releases() {
+            Some(releases) if path.is_absolute() => {
+                Some(releases.version_of(path).map_err(|why| format!("refused: {why}"))?)
+            }
+            _ => None,
+        };
         let mut inner = self.lock();
         let live = inner.live;
-        inner.slots.start_upgrade(file, live)
+        inner.slots.start_upgrade(file, fetched, live)
     }
 
     /// The upgrade being written is cancelled; refused while none is.

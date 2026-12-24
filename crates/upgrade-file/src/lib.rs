@@ -75,8 +75,18 @@ const MOST_SIGNERS: u64 = 768 * 1024;
 
 /// An upgrade file's name: `wrenway-0.2.0-rpi5.img.zst`, `wrenway-0.2.0-x86-64-debug.img.zst`.
 pub fn file_name(version: &str, platform: &str, profile: &str) -> String {
+    file_name_for(version, &box_name(platform, profile))
+}
+
+/// What a box is called in the names of its upgrade files: `rpi5`, `x86-64-debug`.
+pub fn box_name(platform: &str, profile: &str) -> String {
     let debug = if profile == DEBUG { "-debug" } else { "" };
-    format!("wrenway-{version}-{platform}{debug}.{EXTENSION}")
+    format!("{platform}{debug}")
+}
+
+/// The name of the upgrade file that brings `version` to a box called `box_name` ([`box_name`]).
+pub fn file_name_for(version: &str, box_name: &str) -> String {
+    format!("wrenway-{version}-{box_name}.{EXTENSION}")
 }
 
 /// What an upgrade file holds, as its manifest says it.

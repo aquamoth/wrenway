@@ -1,6 +1,7 @@
 use serde::Serialize;
 
-use super::Job;
+use super::{Job, Moment};
+use crate::state::FirmwareSpec;
 
 /// The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
 /// `spec`: only its `status`, at its own path.
@@ -85,11 +86,12 @@ impl System {
     }
 }
 
-/// The box's system version and its upgrades (`docs/design/upgrades.md`): what each of its two
-/// slots holds, and the upgrade files on the USB sticks plugged in. There is one and nobody sets
-/// anything on it, so it has only its `status`, at its own path.
+/// The box's system version and its upgrades (`docs/design/upgrades.md`): which releases it follows
+/// and whether it updates itself, what each of its two slots holds, the newest release, and the
+/// upgrade files on the USB sticks plugged in. There is one, so it has no id, at its own path.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Firmware {
+    pub spec: FirmwareSpec,
     pub status: FirmwareStatus,
 }
 
@@ -107,13 +109,55 @@ pub struct FirmwareStatus {
     pub trial: bool,
     /// What the other slot holds: null while it holds no version.
     pub other: Option<OtherSlot>,
+    /// What the router knows of the project's releases: null on a box that takes no upgrades.
+    pub releases: Option<Releases>,
     /// The upgrade files on the USB sticks plugged in now, each taken or with why not.
     pub files: Vec<UpgradeFile>,
-    /// The versions the box fell back from, or went back from: automatic upgrades will skip them
-    /// until a newer one exists.
+    /// The versions the box fell back from, or went back from: automatic updates skip them until a
+    /// newer one exists.
     pub withheld: Vec<String>,
     /// The upgrade running now, as its job: null while none runs.
     pub upgrade: Option<Job>,
+}
+
+/// What the router knows of the project's releases, since it started: `POST /system/firmware/check` has it
+/// look again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Releases {
+    /// The newest of those the router follows (`spec.ring`) that is for this router: null when there is
+    /// none, or the router hasn't got the list yet.
+    pub newest: Option<Release>,
+    /// When the router last got the list, in its time zone: null when it hasn't since it started.
+    #[schema(value_type = Option<String>, format = DateTime, example = "2030-01-07T03:00:00-05:00")]
+    pub checked_at: Option<Moment>,
+    /// Whether the list couldn't be fetched the last time: `newest` is as it was before.
+    pub unreachable: bool,
+}
+
+/// A release of Wrenway.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct Release {
+    /// Which it is, as `POST /system/firmware/upgrade` takes it, when it is `newer`.
+    #[schema(example = "release:1.2.0")]
+    pub id: String,
+    #[schema(example = "1.2.0")]
+    pub version: String,
+    /// When it was published.
+    pub published_at: jiff::Timestamp,
+    /// What it is to the version running.
+    pub compared: Compared,
+}
+
+/// What a release is to the version running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Compared {
+    /// The router may be upgraded to it.
+    Newer,
+    /// It is the version running.
+    Running,
+    /// The router keeps what it runs until there is a newer one.
+    Older,
 }
 
 /// The other slot: the version it holds and what it is to the box.
@@ -173,8 +217,8 @@ pub enum FileRefusal {
 }
 
 impl FirmwareStatus {
-    /// What the HAL told, with the upgrade running now.
-    pub fn of(firmware: wrenway_hal::Firmware, upgrade: Option<Job>) -> Self {
+    /// What the HAL told, with what is known of the releases and the upgrade running now.
+    pub fn of(firmware: wrenway_hal::Firmware, releases: Option<Releases>, upgrade: Option<Job>) -> Self {
         FirmwareStatus {
             upgradeable: firmware.upgradeable,
             version: firmware.version,
@@ -186,6 +230,7 @@ impl FirmwareStatus {
                 .map(|f| UpgradeFile { id: f.id, name: f.name, version: f.version, refused: f.refused.map(Into::into) })
                 .collect(),
             withheld: firmware.withheld,
+            releases,
             upgrade,
         }
     }

@@ -33,7 +33,7 @@ pub struct JobStatus {
     pub state: JobState,
     /// How far it has come.
     pub progress: Progress,
-    /// Who started it; null when nobody was signed in.
+    /// Who started it; null when nobody was signed in, or the router did by itself.
     pub started_by: Option<Author>,
     /// When it started, by the appliance's clock.
     pub started_at: jiff::Timestamp,
@@ -76,8 +76,8 @@ pub enum JobKind {
     Install,
     /// Adopting a switch or access point: the router sets it up itself, step by step (`steps`).
     Adopt,
-    /// Upgrading the box from an upgrade file on a USB stick: writing the other slot, `progress`
-    /// in percent, then restarting into it on trial.
+    /// Upgrading the box, from an upgrade file on a USB stick or a version online, which is fetched
+    /// first: writing the other slot, `progress` in percent, then restarting into it on trial.
     Upgrade,
 }
 
@@ -92,7 +92,7 @@ pub enum JobState {
 }
 
 /// How far a job has come: `done` of `total` steps. An install's are its phases; an upgrade's, the
-/// percent of the new version written, of 100.
+/// percent of the new version written, of 100, the first half fetching it when it is online.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct Progress {
     pub done: u32,

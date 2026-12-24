@@ -44,6 +44,7 @@ mod linux {
             self, Booted, Destination, Files, Found, Layout, Record, Request, Slot, SlotPartitions, Slots,
             boot_partition,
         },
+        plugin_store::plain_file,
         upgrade::{self, Partition},
     };
     use wrenway_hal::UpgradeFile;
@@ -215,6 +216,7 @@ mod linux {
         let slots = match disk {
             Some(disk) => Slots {
                 upgradeable: true,
+                takes: file::box_name(firmware::platform(), firmware::profile(&cmdline()?)),
                 version: disk.running(),
                 trial: disk.booted.trial,
                 other: record.other(disk.booted, disk.version(disk.booted.slot.other()).as_deref()),
@@ -237,11 +239,13 @@ mod linux {
             }
         };
         let record = read_record();
-        let reconciled = record.clone().reconciled(disk.booted);
+        let reconciled = record.clone().reconciled(disk.booted, Path::new(firmware::QUIET).exists());
         if reconciled != record {
             tracing::info!("the upgrade record, at this boot: {reconciled:?}");
             save_record(&reconciled)?;
         }
+        // Of the boot before: this one's trial, if any, leaves its own.
+        let _ = std::fs::remove_file(firmware::QUIET);
         leave_slots(Some(&disk), &reconciled)
     }
 
@@ -409,12 +413,18 @@ mod linux {
         if disk.booted.trial {
             return Err("a version is on trial: it must be kept or fall back first".into());
         }
-        let (device, name) = firmware::parse_file_id(id).ok_or("no such upgrade file")?;
-        if !sticks(Some(&disk.name))?.iter().any(|d| d == device) || !files_on(device).iter().any(|n| n == name) {
-            return Err("the upgrade file isn't there any more".into());
-        }
-        let opened =
-            file::open(Stream::open(device, name)?, &file::Trust::of_the_image()).map_err(|r| r.text().to_owned())?;
+        let source: Box<dyn Read> = match firmware::fetched(id) {
+            Some(path) => Box::new(plain_file(path).map_err(|e| format!("{}: {e}", path.display()))?),
+            None => {
+                let (device, name) = firmware::parse_file_id(id).ok_or("no such upgrade file")?;
+                if !sticks(Some(&disk.name))?.iter().any(|d| d == device) || !files_on(device).iter().any(|n| n == name)
+                {
+                    return Err("the upgrade file isn't there any more".into());
+                }
+                Box::new(Stream::open(device, name)?)
+            }
+        };
+        let opened = file::open(source, &file::Trust::of_the_image()).map_err(|r| r.text().to_owned())?;
         let manifest = opened.manifest;
         file::check(&manifest, &running(Some(disk))?).map_err(|r| r.text().to_owned())?;
         let target = disk.booted.slot.other();

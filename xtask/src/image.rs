@@ -184,6 +184,8 @@ pub(crate) fn build(platform: Platform, debug: bool) -> Result<PathBuf, String> 
 pub(crate) struct Variant<'a> {
     pub name: &'a str,
     pub tree: &'a Path,
+    /// Its version, when it isn't the image's own.
+    pub version: Option<&'a str>,
 }
 
 pub(crate) fn build_variant(platform: Platform, debug: bool, variant: Option<Variant>) -> Result<PathBuf, String> {
@@ -199,7 +201,10 @@ fn build_with(
     release: Option<&[u8]>,
 ) -> Result<PathBuf, String> {
     let root = repository();
-    let version = crate::version::image_version(&root)?;
+    let version = match variant.as_ref().and_then(|v| v.version) {
+        Some(version) => version.to_owned(),
+        None => crate::version::image_version(&root)?,
+    };
     let version = version.as_str();
     step(&format!("version {version}"));
     let cache = cache_dir()?;

@@ -13,6 +13,7 @@ mod accounts;
 mod anomalies;
 mod country;
 mod devices;
+mod firmware;
 mod groups;
 pub mod icons;
 mod infrastructure;
@@ -28,6 +29,7 @@ pub use accounts::{Account, AccountId, Role, check_password};
 pub use anomalies::{AnomalyKey, AnomalyKind};
 pub use country::{Country, check_country, countries, country_name, suggested_country};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
+pub use firmware::{FirmwareSpec, FirmwareSpecPatch, Ring};
 pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
 pub use infrastructure::{
     InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, InfrastructureSpecPatch, ItemPort,
@@ -175,6 +177,10 @@ pub struct State {
     /// each runs is no part of it (see [`Plugin`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<PluginId, Plugin>,
+    /// Which releases of Wrenway the router follows, and whether it and its plugins update by
+    /// themselves. Left out of the document while nobody changed it.
+    #[serde(default, skip_serializing_if = "FirmwareSpec::is_default")]
+    pub firmware: FirmwareSpec,
 }
 
 impl State {

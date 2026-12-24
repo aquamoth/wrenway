@@ -26,7 +26,7 @@ use wrenway_hal::{
 
 use control::{
     areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, firmware::FirmwareProxy, install::InstallProxy,
-    plugins::PluginsProxy, ports::PortsProxy, snmp::SnmpProxy,
+    plugins::PluginsProxy, ports::PortsProxy, releases::ReleasesProxy, snmp::SnmpProxy,
 };
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
@@ -111,6 +111,10 @@ enum Command {
         /// says so.
         #[arg(long)]
         no_plugins: bool,
+        /// The folder the releases of Wrenway are published in, for a core started with --releases-from on
+        /// it: made anew as the simulator starts, with none in it (release publish).
+        #[arg(long, value_name = "DIR", default_value_os_t = default_releases())]
+        releases: PathBuf,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -492,6 +496,11 @@ enum Command {
     /// restarts, back on the version before it. Refused while no trial runs. It prints the box's
     /// firmware as JSON.
     Trial { outcome: TrialOutcome },
+    /// The releases of Wrenway on offer, from the next time the core asks for the list.
+    Release {
+        #[command(subcommand)]
+        action: ReleaseAction,
+    },
     /// What is on offer of the example plugin, from the next time the core asks for the list: its versions
     /// up to 1.0.0 (as the simulator starts), 1.1.0 or 1.2.0, which never works; newer-wrenway, versions
     /// for a newer Wrenway alone; withdrawn, another plugin took its place; or unreachable, no list.
@@ -640,6 +649,24 @@ impl From<RefusedKind> for wrenway_hal::FileRefusal {
     }
 }
 
+#[derive(Debug, Subcommand)]
+enum ReleaseAction {
+    /// A version is published: 1.2.0 for a release, 1.2.0-nightly.3 or 1.2.0-canary.3 for those builds.
+    Publish {
+        version: String,
+        /// When it was published (RFC 3339): now unless given.
+        #[arg(long, value_name = "TIME")]
+        published_at: Option<String>,
+        /// Its file isn't the one the list names.
+        #[arg(long)]
+        damaged: bool,
+    },
+    /// A version is out of the list again.
+    Withdraw { version: String },
+    /// There is no list, until the next release is published.
+    Unreachable,
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum TrialOutcome {
     Passed,
@@ -665,8 +692,17 @@ enum PluginDoes {
 
 /// `target/simulator-plugins` in the checkout this simulator was built from.
 fn default_plugins() -> PathBuf {
+    in_target("simulator-plugins")
+}
+
+/// `target/simulator-releases`, beside it.
+fn default_releases() -> PathBuf {
+    in_target("simulator-releases")
+}
+
+fn in_target(folder: &str) -> PathBuf {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    crate_dir.ancestors().nth(2).unwrap_or(crate_dir).join("target").join("simulator-plugins")
+    crate_dir.ancestors().nth(2).unwrap_or(crate_dir).join("target").join(folder)
 }
 
 /// Where the core serves HTTPS unless it is told otherwise.
@@ -712,6 +748,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         firmware: env!("CARGO_PKG_VERSION").into(),
         plugins: default_plugins(),
         no_plugins: false,
+        releases: default_releases(),
     };
     match cli.command.unwrap_or(run) {
         Command::Run {
@@ -730,6 +767,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             firmware,
             plugins,
             no_plugins,
+            releases,
         } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
@@ -745,6 +783,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 radio: radio.into(),
                 firmware,
                 plugins: (!no_plugins).then_some(plugins),
+                releases,
             };
             let ports = Ports {
                 snmp: snmp_port,
@@ -1063,6 +1102,18 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&told.firmware).expect("JSON"));
             Ok(())
         }
+        Command::Release { action } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let told = match action {
+                ReleaseAction::Publish { version, published_at, damaged } => {
+                    conn.publish(&version, published_at.as_deref(), Some(damaged)).await
+                }
+                ReleaseAction::Withdraw { version } => conn.withdraw(&version).await,
+                ReleaseAction::Unreachable => conn.go_away().await,
+            };
+            println!("{}", told.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?.now);
+            Ok(())
+        }
         Command::PluginList { listing } => {
             let mut conn = control::connect(&cli.control).await?;
             print_done(conn.list(&listing).await)
@@ -1168,6 +1219,8 @@ struct Says {
     /// Where its plugins are published (`run --plugins`); `None` on a box that takes none
     /// (`run --no-plugins`).
     plugins: Option<PathBuf>,
+    /// Where the releases of Wrenway are published (`run --releases`).
+    releases: PathBuf,
 }
 
 /// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
@@ -1193,7 +1246,7 @@ async fn serve(
         .with_access_point_ssh(ports.access_point_ssh);
     let world = Arc::new(world);
     world.set_since_boot(since_boot);
-    let Says { contract_version, box_id, live, card, ports: box_ports, radio, firmware, plugins } = says;
+    let Says { contract_version, box_id, live, card, ports: box_ports, radio, firmware, plugins, releases } = says;
     world.set_live(live);
     world.set_firmware(&firmware);
     world.set_ports(box_ports);
@@ -1208,6 +1261,9 @@ async fn serve(
             Ok::<_, String>(plugins)
         })
         .transpose()?;
+    let failed = |e: std::io::Error| format!("--releases {}: {e}", releases.display());
+    let releases = std::path::absolute(&releases).map_err(failed)?;
+    world.publishes_releases(&releases).map_err(failed)?;
     let hal: Arc<dyn Hal> =
         Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card, plugins: plugins.is_some() });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
@@ -1220,6 +1276,7 @@ async fn serve(
         Some(plugins) => println!("plugins: start the core with --plugins-from {}", plugins.display()),
         None => println!("plugins: the box takes none"),
     }
+    println!("releases: start the core with --releases-from {}", releases.display());
     let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
 
     // The box: its HAL serves until the core asks it to turn off. A restart closes the HAL's socket,

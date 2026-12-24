@@ -27,6 +27,8 @@
 //! - [`plan`]: what each reported switch and access point must be set to (each port's role and the
 //!   hand-setup steps), and where the network doesn't carry that out, the anomalies (pure).
 //! - [`plugins`]: what the core knows of plugins, where they come from, and what the HAL is to run.
+//! - [`releases`]: the project's releases of Wrenway, which one a router takes, and its file fetched.
+//! - [`fetching`]: how what the project publishes is fetched, over HTTPS or from a folder.
 //! - [`moves`]: what follows when a device moves to another access group: the bounce that has it ask
 //!   for an address at once where its attachment point allows one, and how long leases last (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
@@ -65,6 +67,7 @@ pub mod derive;
 pub mod disks;
 pub mod engine;
 pub mod factory_reset;
+mod fetching;
 pub mod group_addressing;
 pub mod hal_link;
 pub mod kept_password;
@@ -81,6 +84,7 @@ pub mod random;
 pub mod readings;
 pub mod recovery;
 pub mod refusal;
+pub mod releases;
 pub mod resources;
 pub mod revert_notice;
 pub mod rules;

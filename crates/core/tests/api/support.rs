@@ -36,7 +36,7 @@ use wrenway_core::{
     factory_reset::Files,
     hal_link,
     plugins::{Source, Timing},
-    snapshot,
+    releases, snapshot,
     snmp::SnmpReader,
     store::SqliteStore,
     web::certificate::Certificate,
@@ -105,6 +105,14 @@ pub const PLUGINS_SOON: Timing = Timing {
     stalled: Duration::from_millis(500),
     again: (Duration::from_millis(100), Duration::from_secs(1)),
     index_every: Duration::from_secs(3600),
+};
+
+/// How fast the router follows the releases here, in place of `Timing::REAL`.
+pub const RELEASES_SOON: releases::Timing = releases::Timing {
+    stalled: Duration::from_millis(500),
+    fresh: Duration::ZERO,
+    look_every: Duration::from_millis(20),
+    again: (Duration::from_millis(50), Duration::from_millis(200)),
 };
 
 /// A box's plugins, and where a core gets them from (`wrenway-fakes`). They outlive a core: another that
@@ -315,6 +323,15 @@ impl TestCore {
             }
         }));
         self.tasks.push(tokio::spawn(self.engine.clone().keep_plugins()));
+    }
+
+    /// New versions of Wrenway come from the folder `releases` has, and the router updates itself at night
+    /// as the program has it do, looking more often ([`RELEASES_SOON`]). `cache` is where files are fetched to.
+    pub fn follows_releases(&mut self, releases: &wrenway_fakes::releases::Published, cache: &Path) {
+        let from = releases.folder().to_str().unwrap();
+        let source = releases::Source::named(from, wrenway_upgrade_file::Trust::default()).unwrap();
+        self.engine.upgrades_from(source, cache.to_owned(), RELEASES_SOON);
+        self.tasks.push(tokio::spawn(self.engine.clone().keep_up_to_date()));
     }
 
     /// The core stops, as in a power cut: nothing of it goes on.

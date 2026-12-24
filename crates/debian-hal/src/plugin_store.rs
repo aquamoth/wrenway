@@ -48,7 +48,11 @@ fn unpack(store: &Path, id: &PluginId, version: &Version, file: &Path, trust: &T
     let own = store.join(id.as_str());
     let unpacking = own.join(UNPACKING);
     delete(&unpacking)?;
-    let opened = open(plain_file(file)?, id, version, trust)?;
+    let plain = plain_file(file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::InvalidInput => Refusal::Unreadable(e.to_string()),
+        _ => Refusal::Failed(format!("{}: {e}", file.display())),
+    })?;
+    let opened = open(plain, id, version, trust)?;
     // The program is root, whom the disk lets into what is kept for the core.
     if free_bytes(store).is_some_and(|free| opened.manifest().unpacked() > free) {
         return Err(Refusal::NoSpace);
@@ -63,18 +67,20 @@ fn unpack(store: &Path, id: &PluginId, version: &Version, file: &Path, trust: &T
     sync(store)
 }
 
-/// The file the core names: a plain one, itself and no link to it, whatever the core puts there.
-fn plain_file(path: &Path) -> Result<fs::File, Refusal> {
+/// The file the core names: a plain one, itself and no link to it, whatever the core puts there;
+/// refused as invalid input otherwise.
+pub fn plain_file(path: &Path) -> std::io::Result<fs::File> {
     use std::os::unix::fs::OpenOptionsExt;
     // Not waiting, should it be a pipe.
     let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let refused = |why| std::io::Error::new(std::io::ErrorKind::InvalidInput, why);
     let file = fs::File::options().read(true).custom_flags(flags).open(path).map_err(|e| match e.raw_os_error() {
-        Some(libc::ELOOP) => Refusal::Unreadable("it is a link".into()),
-        _ => Refusal::Failed(format!("{}: {e}", path.display())),
+        Some(libc::ELOOP) => refused("it is a link"),
+        _ => e,
     })?;
-    match file.metadata().map_err(failed)?.is_file() {
+    match file.metadata()?.is_file() {
         true => Ok(file),
-        false => Err(Refusal::Unreadable("it isn't a plain file".into())),
+        false => Err(refused("it isn't a plain file")),
     }
 }
 

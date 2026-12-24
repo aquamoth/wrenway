@@ -36,7 +36,7 @@ use tokio::sync::broadcast;
 use crate::{
     Alarm, CONTRACT_VERSION, CardProblem, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal,
     HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Plugins, PortCounters,
-    Radius, RateLimits, Reachability, Relay, UpgradeProgress,
+    Radius, RateLimits, Reachability, Relay, UpgradeFile, UpgradeProgress,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -703,7 +703,8 @@ impl Hal for MockHal {
     }
 
     /// Refused as a HAL refuses it: on a box that isn't upgradeable, while a trial runs, and for a
-    /// file no stick holds or the box doesn't take.
+    /// file no stick holds or the box doesn't take. A file the core fetched, by its path, is taken as
+    /// it is.
     async fn upgrade(&self, file: &str) -> Result<BoxStream<'static, Result<UpgradeProgress, HalError>>, HalError> {
         let mut inner = self.lock();
         inner.calls.push(Call::Upgrade { file: file.into() });
@@ -714,11 +715,13 @@ impl Hal for MockHal {
         if firmware.trial {
             return Err(HalError::Failed("trial: the running version is on trial".into()));
         }
-        let Some(found) = firmware.files.iter().find(|f| f.id == file) else {
-            return Err(HalError::Failed(format!("no_such_file: no stick holds the upgrade file {file}")));
-        };
-        if let Some(refused) = found.refused {
-            return Err(HalError::Failed(format!("refused: the box doesn't take {} ({refused:?})", found.name)));
+        match firmware.files.iter().find(|f| f.id == file) {
+            Some(UpgradeFile { name, refused: Some(refused), .. }) => {
+                return Err(HalError::Failed(format!("refused: the box doesn't take {name} ({refused:?})")));
+            }
+            Some(_) => {}
+            None if std::path::Path::new(file).is_file() => {}
+            None => return Err(HalError::Failed(format!("no_such_file: no stick holds the upgrade file {file}"))),
         }
         let percent = |percent| Ok(UpgradeProgress { percent });
         if inner.failing {

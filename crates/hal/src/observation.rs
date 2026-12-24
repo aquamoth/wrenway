@@ -572,6 +572,30 @@ pub fn live_until_behind<T: Clone + Send + 'static>(
         .boxed()
 }
 
+/// Every DHCP server the HAL hears on a VLAN the DHCP area has it listen on, tagged, on a port it
+/// serves, as it is now (contract version 47, #319). On each such port the HAL asks for an address on
+/// each of [`crate::Dhcp::listen_vlans`] as it asks untagged; a server that answers is reported until
+/// it hasn't answered for 35 seconds, as an upstream lease is. Before Activate one there means the
+/// box is likely cabled into someone else's network: the core has the appliance answer nobody
+/// ([`crate::Dhcp::quiet_everywhere`]). A new report replaces the one before.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct VlanServers {
+    // Each server heard, by its port and VLAN, lowest first.
+    pub servers: Vec<VlanServer>,
+}
+
+/// A DHCP server the HAL heard on one VLAN of one port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct VlanServer {
+    // The port, by the number printed on the box.
+    pub port: u32,
+    // The VLAN ID it answered on.
+    pub vlan: u16,
+    // The hardware address its offers come from, lowercase: the device that hands out addresses
+    // there, or a switch that relays them.
+    pub hardware_address: String,
+}
+
 #[cfg(test)]
 mod tests {
     use futures_util::StreamExt;
@@ -614,28 +638,4 @@ mod tests {
 
         assert_eq!(stream.next().await, None);
     }
-}
-
-/// Every DHCP server the HAL hears on a VLAN the DHCP area has it listen on, tagged, on a port it
-/// serves, as it is now (contract version 47, #319). On each such port the HAL asks for an address on
-/// each of [`crate::Dhcp::listen_vlans`] as it asks untagged; a server that answers is reported until
-/// it hasn't answered for 35 seconds, as an upstream lease is. Before Activate one there means the
-/// box is likely cabled into someone else's network: the core has the appliance answer nobody
-/// ([`crate::Dhcp::quiet_everywhere`]). A new report replaces the one before.
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
-pub struct VlanServers {
-    // Each server heard, by its port and VLAN, lowest first.
-    pub servers: Vec<VlanServer>,
-}
-
-/// A DHCP server the HAL heard on one VLAN of one port.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
-pub struct VlanServer {
-    // The port, by the number printed on the box.
-    pub port: u32,
-    // The VLAN ID it answered on.
-    pub vlan: u16,
-    // The hardware address its offers come from, lowercase: the device that hands out addresses
-    // there, or a switch that relays them.
-    pub hardware_address: String,
 }

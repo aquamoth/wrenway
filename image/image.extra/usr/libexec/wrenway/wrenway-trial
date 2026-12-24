@@ -12,8 +12,11 @@
 #    then.
 # 4. Kept once 2 has lasted three minutes and 3 has happened, in either order: the commit
 #    (wrenway-upgrade commit). Until then it runs on, for as long as it takes: a quiet household is
-#    no reason to fall back.
+#    no reason to fall back. Should the box restart all the same before any device has used the
+#    internet, as at night, the version isn't to blame: quiet, below, says so to the next boot.
 set -eu
+
+quiet=/var/lib/wrenway-upgrade/quiet
 
 healthy() {
     systemctl is-active --quiet wrenway-core.service &&
@@ -29,6 +32,11 @@ healthy() {
 routed() {
     nft list chain inet wrenway captive >/dev/null 2>&1 && return 0
     nft list chain inet wrenway forward | grep -q 'ct direction reply counter packets [1-9]'
+}
+
+# Whether a device has sent anything to the internet since the box started, as the HAL counts them.
+used() {
+    nft list set inet wrenway counted_up | grep -q 'counter packets'
 }
 
 uptime() {
@@ -55,6 +63,12 @@ while :; do
     fi
     if [ "$(($(uptime) - since))" -ge 180 ]; then
         routed && break
+        if used; then
+            rm -f "$quiet"
+        elif [ ! -e "$quiet" ]; then
+            touch "$quiet"
+            sync -f /var
+        fi
         [ -n "$said" ] || echo "healthy for three minutes: waiting for a routed connection"
         said=yes
     fi

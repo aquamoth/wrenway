@@ -6,12 +6,15 @@
 //
 // - **The firmware** first (docs/design/upgrades.md, #315): the version running ("Wrenway 1.1.0"),
 //   with one status line while there is something to say: "1.2.0 is on trial", or "1.2.0 didn't pass
-//   its trial". Under it a row for each upgrade file on a USB stick that the router takes, "Upgrade to
+//   its trial"; else what it knows of new releases, which it looks for as the tab opens: "Up to date",
+//   or that it couldn't look. Under it "Upgrade to 1.2.0" for a release newer than it, a row for each upgrade file on a USB stick that the router takes, "Upgrade to
 //   1.2.0", and a line for each it refuses ("wrenway-1.2.0-x86-64.img.zst is for another router"),
 //   and "Go back to 1.1.0" while the other slot holds the version before. The router doesn't say when
 //   a stick comes or goes, so the tab asks every few seconds (system/firmware.ts). While an upgrade
 //   writes, and the router restarts into it, the upgrade's own page is shown in place of the tabs
-//   (system/UpgradePage.tsx). Home says the same in its firmware cards (pages/home/FirmwareCards.tsx).
+//   (system/UpgradePage.tsx). Home says the same in its firmware cards (pages/home/FirmwareCards.tsx),
+//   but for a new release. Then what is set for it (#399): which releases it follows (Stable, Nightly
+//   or Canary), and Automatic updates, for the router and its plugins.
 // - **The everyday rows** next: Download configuration, Restart, Wi-Fi country on a box with a
 //   radio of its own (#274), Plugins, which opens the list of them (#368, plugins/PluginsSheet.tsx; not on
 //   a router that takes none: one on the stick, or a small box), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,
@@ -36,10 +39,13 @@ import { useLive } from '../../api/live'
 import { PluginsSheet } from '../../plugins/PluginsSheet'
 import { PLUGIN_ICON } from '../../plugins/stage'
 import { useOpenSheet } from '../../ui/sheets'
-import { REFUSED, useFirmware } from '../../system/firmware'
+import { AutomaticUpdates } from '../../system/AutomaticUpdates'
+import { REFUSED, releasesLine, useFirmware, type FirmwareSpec, type Ring } from '../../system/firmware'
 import { useSystem } from '../../system/install'
 import { cx } from '../../ui/cx'
+import { usePending } from '../../ui/pending'
 import { Segmented } from '../../ui/Segmented'
+import { useSend } from '../../ui/send'
 import { setTrafficUnit, TRAFFIC_UNITS, useTrafficUnit } from '../../ui/trafficUnit'
 import { CountrySheet, DownloadSheet, FactoryResetSheet, GoBackSheet, ICON, InstallSheet, RestartSheet, RestoreSheet, UpgradeSheet } from './SettingsSheets'
 
@@ -78,20 +84,24 @@ function Line({ children }: { children: ReactNode }) {
 }
 
 /** The version running, what is going on with it, and the upgrades and going back the router offers. */
-function FirmwareRows({ version: told }: { version?: string }) {
+function FirmwareRows({ version: told, plugins }: { version?: string; plugins: boolean }) {
   const openSheet = useOpenSheet()
-  const firmware = useFirmware()
+  const { firmware, spec, save } = useFirmware({ looks: true })
   const other = firmware?.other
 
   const fellBack = !firmware?.trial && other?.state === 'failed'
   let status: ReactNode = null
   if (firmware?.trial) status = `${firmware.version} is on trial`
   else if (fellBack) status = `${other.version} didn't pass its trial`
+  else if (firmware?.releases && spec) status = releasesLine(firmware.releases, spec.ring)
 
   const busy = !!firmware?.upgrade
   const files = firmware?.upgradeable ? firmware.files : []
   const offered = busy || firmware?.trial ? [] : files.filter((f) => !f.refused)
   const refused = files.filter((f) => f.refused)
+  const newest = firmware?.releases?.newest
+  // One on a stick already is offered once.
+  const release = !busy && !firmware?.trial && newest?.compared === 'newer' && !offered.some((f) => f.version === newest.version) ? newest : null
   const back = !busy && other?.state === 'previous' ? other.version : null
   const version = firmware?.version || told
   return (
@@ -103,6 +113,7 @@ function FirmwareRows({ version: told }: { version?: string }) {
           {status && <span className={cx('block text-sm', fellBack ? 'font-semibold text-red-700' : 'text-slate-600')}>{status}</span>}
         </span>
       </li>
+      {release && <ActionRow icon={ICON.upgrade} label={`Upgrade to ${release.version}`} onOpen={() => openSheet((sheet) => <UpgradeSheet file={release.id} version={release.version} {...sheet} />)} />}
       {offered.map((f) => (
         <ActionRow key={f.id} icon={ICON.upgrade} label={`Upgrade to ${f.version}`} onOpen={() => openSheet((sheet) => <UpgradeSheet file={f.id} version={f.version} {...sheet} />)} />
       ))}
@@ -110,7 +121,34 @@ function FirmwareRows({ version: told }: { version?: string }) {
         <Line key={f.id}>{`${f.name} ${REFUSED[f.refused!]}`}</Line>
       ))}
       {back && firmware && <ActionRow icon={ICON.goBack} label={`Go back to ${back}`} onOpen={() => openSheet((sheet) => <GoBackSheet version={back} trial={firmware.trial} {...sheet} />)} />}
+      {firmware?.upgradeable && spec && <RingRow ring={spec.ring} save={save} />}
+      {(firmware?.upgradeable || plugins) && spec && (
+        <li className="flex min-h-14 items-center gap-3 py-2">
+          <span className="w-8 text-center text-2xl" aria-hidden="true">{ICON.automatic}</span>
+          <AutomaticUpdates spec={spec} save={save} />
+        </li>
+      )}
     </Rows>
+  )
+}
+
+const RINGS = { Stable: 'stable', Nightly: 'nightly', Canary: 'canary' } as const satisfies Record<string, Ring>
+type RingName = keyof typeof RINGS
+const RING_NAMES = Object.keys(RINGS) as RingName[]
+
+/** Which releases the router follows: a choice of three, saved at a tap. */
+function RingRow({ ring, save }: { ring: Ring; save: (change: Partial<FirmwareSpec>) => Promise<boolean> }) {
+  const label = useId()
+  const { hint } = useSend()
+  const [chosen, step] = usePending(ring, (ring) => save({ ring }))
+  return (
+    <li className="flex gap-3 py-3">
+      <span className="w-8 text-center text-2xl" aria-hidden="true">{ICON.releases}</span>
+      <div className="min-w-0 flex-1">
+        <div id={label} className="mb-2 font-medium">Releases</div>
+        <Segmented aria-labelledby={label} options={RING_NAMES} value={RING_NAMES.find((name) => RINGS[name] === chosen) ?? 'Stable'} hint={hint} onChange={(name) => step(() => RINGS[name])} />
+      </div>
+    </li>
   )
 }
 
@@ -142,7 +180,7 @@ export function SettingsTab() {
   return (
     <div>
       <h1 className="mt-6 mb-3 text-2xl font-bold">Settings</h1>
-      <FirmwareRows version={system?.version} />
+      <FirmwareRows version={system?.version} plugins={!!system?.plugins} />
       <Rows className="mt-4">
         <ActionRow icon={ICON.download} label="Download configuration" onOpen={() => openSheet((sheet) => <DownloadSheet {...sheet} />)} />
         <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />

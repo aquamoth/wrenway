@@ -1,7 +1,6 @@
 // The check page's firmware row: the installed version (`GET /api/v1/system`), in a neutral colour.
-// Nothing is checked until signed release metadata exists, so the row says nothing about updates,
-// offers no button and reads the same with internet and without (the owner's call, issue #42).
-// With that metadata, the version's colour carries what the check found (docs/design/first-boot.md).
+// It says nothing about updates, offers no button and reads the same with internet and without (the
+// owner's call, issue #42): the Settings tab offers a newer version, once the router is activated.
 import { useEffect, useState } from 'react'
 import { api } from '../../api/client'
 import { cx } from '../../ui/cx'

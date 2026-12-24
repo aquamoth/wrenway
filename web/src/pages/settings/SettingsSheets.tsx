@@ -56,7 +56,7 @@ import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { CountryPicker } from '../../wifi/CountryPicker'
 
 /** Each action's icon, on its row and at the head of its sheet. */
-export const ICON = { download: '💾', restart: '🔄', version: '📦', upgrade: '⬆️', goBack: '↩️', country: '🌍', traffic: '📶', install: '💽', restore: '📥', factoryReset: '🗑️' }
+export const ICON = { download: '💾', restart: '🔄', version: '📦', upgrade: '⬆️', goBack: '↩️', releases: '📡', automatic: '🌙', country: '🌍', traffic: '📶', install: '💽', restore: '📥', factoryReset: '🗑️' }
 
 /** A sheet's head (the action's icon and name), what the action does (unless its fields say it), its fields, and what is pinned over its action bar (`bar`). */
 function Sheet({ icon, label, says, actions, bar, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; bar?: ReactNode; children?: ReactNode }) {

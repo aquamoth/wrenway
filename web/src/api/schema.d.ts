@@ -1162,9 +1162,10 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Read the box's system version and its upgrades: the version it runs and whether it is on trial,
-         *     what its other slot holds (the previous version, one that failed its trial, or one the owner went
-         *     back from), the upgrade files on the USB sticks plugged in now, each taken or with why not, and
+         * Read the box's system version and its upgrades: which releases it follows and whether it updates
+         *     itself, the version it runs and whether it is on trial, what its other slot holds (the previous
+         *     version, one that failed its trial, or one the owner went back from), the newest release as it last
+         *     heard, the upgrade files on the USB sticks plugged in now, each taken or with why not, and
          *     the upgrade running, as its job. The HAL doesn't say when a stick comes or goes: a page asks again
          *     every few seconds.
          */
@@ -1174,7 +1175,13 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
-        patch?: never;
+        /**
+         * Change which releases the router follows (`ring`), and whether it and its plugins update by themselves
+         *     at night (`automatic`). The router never goes to an older version by itself: following releases that
+         *     are behind the version running, it waits for a newer one. From Activate on it is a revision. Only the
+         *     root account may.
+         */
+        patch: operations["update_firmware"];
         trace?: never;
     };
     "/api/v1/system/firmware/back": {
@@ -1200,6 +1207,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/firmware/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look for a new release now, as the web UI does when Settings opens. It answers once the router has the
+         *     list of releases or couldn't get it, or after 5 seconds, as `GET /system/firmware` does: `releases`
+         *     says which it was. A list a minute old isn't fetched again.
+         */
+        post: operations["check_firmware"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system/firmware/upgrade": {
         parameters: {
             query?: never;
@@ -1210,17 +1238,17 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Upgrade the box from an upgrade file on a USB stick: it writes the file's version into its other
-         *     slot, checking it as it writes, then restarts into it on trial, keeping it once the trial passes
+         * Upgrade the box, from an upgrade file on a USB stick or to the newest release, whose file it fetches
+         *     first: it writes the version into its other slot, checking it as it writes, then restarts into it on trial, keeping it once the trial passes
          *     and falling back to the version it runs now otherwise. It is a job (`kind: upgrade`, `version`
-         *     the file's): it answers once writing has started, and `progress` counts the percent written, of
+         *     the file's): it answers once fetching or writing has started, and `progress` counts the percent, of
          *     100, on the `jobs` topic. At 100 the job is done and the box restarts: every client loses the
          *     appliance until it is back. A failure fails the job, and the box runs on as it was. Only the root
          *     account may. It is no revision.
          */
         post: operations["upgrade"];
         /**
-         * Cancel the upgrade being written: the router stops writing soon after, and its job ends
+         * Cancel the upgrade being fetched or written: the router stops soon after, and its job ends
          *     `cancelled`; the box runs on as it was, the other slot empty. Once the new version is written
          *     whole the box restarts into it, and it is too late. Only the root account may.
          */
@@ -2375,6 +2403,11 @@ export interface components {
             kind: "changed";
         };
         /**
+         * @description What a release is to the version running.
+         * @enum {string}
+         */
+        Compared: "newer" | "running" | "older";
+        /**
          * Format: binary
          * @description The configuration file: an age file, encrypted with a password.
          */
@@ -2664,6 +2697,11 @@ export interface components {
             id: string;
             /** @enum {string} */
             resource: "plugins";
+        } | {
+            after: components["schemas"]["FirmwareSpec"];
+            before: components["schemas"]["FirmwareSpec"];
+            /** @enum {string} */
+            resource: "firmware";
         };
         /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
         Download: {
@@ -2681,18 +2719,36 @@ export interface components {
          */
         FileRefusal: "unreadable" | "not_signed" | "another_platform" | "another_profile" | "another_layout" | "older" | "running";
         /**
-         * @description The box's system version and its upgrades (`docs/design/upgrades.md`): what each of its two
-         *     slots holds, and the upgrade files on the USB sticks plugged in. There is one and nobody sets
-         *     anything on it, so it has only its `status`, at its own path.
+         * @description The box's system version and its upgrades (`docs/design/upgrades.md`): which releases it follows
+         *     and whether it updates itself, what each of its two slots holds, the newest release, and the
+         *     upgrade files on the USB sticks plugged in. There is one, so it has no id, at its own path.
          */
         Firmware: {
+            spec: components["schemas"]["FirmwareSpec"];
             status: components["schemas"]["FirmwareStatus"];
+        };
+        /** @description What people set for the router's versions: which releases it follows, and whether it updates itself. */
+        FirmwareSpec: {
+            /**
+             * @description Whether the router and its plugins update by themselves, at night. On until the owner turns it
+             *     off.
+             */
+            automatic?: boolean;
+            /** @description Which releases the router follows. */
+            ring?: components["schemas"]["Ring"];
+        };
+        /** @description A change to it, as a client writes it. A field left out stays as it is. */
+        FirmwareSpecPatch: {
+            /** @description Whether the router and its plugins update by themselves, at night. */
+            automatic?: boolean | null;
+            ring?: components["schemas"]["Ring"] | null;
         };
         /** @description What the box runs and could run, as its HAL tells it now. Only the appliance writes it. */
         FirmwareStatus: {
             /** @description The upgrade files on the USB sticks plugged in now, each taken or with why not. */
             files: components["schemas"]["UpgradeFile"][];
             other?: components["schemas"]["OtherSlot"] | null;
+            releases?: components["schemas"]["Releases"] | null;
             /**
              * @description Whether the running version is on trial: the box falls back to the other slot's version when
              *     it restarts before the trial keeps it.
@@ -2710,10 +2766,17 @@ export interface components {
              */
             version: string;
             /**
-             * @description The versions the box fell back from, or went back from: automatic upgrades will skip them
-             *     until a newer one exists.
+             * @description The versions the box fell back from, or went back from: automatic updates skip them until a
+             *     newer one exists.
              */
             withheld: string[];
+        };
+        /**
+         * @description A change to what the router updates to: the fields of its `spec` to change. Fields left out stay as
+         *     they are.
+         */
+        FirmwareUpdate: {
+            spec: components["schemas"]["FirmwareSpecPatch"];
         };
         /**
          * @description An access group: a named set of devices that share the same network rules. Every device is in
@@ -3615,6 +3678,10 @@ export interface components {
             id: string;
             /** @enum {string} */
             op: "remove_plugin";
+        } | {
+            /** @enum {string} */
+            op: "update_firmware";
+            spec: components["schemas"]["FirmwareSpecPatch"];
         };
         /** @description The other slot: the version it holds and what it is to the box. */
         OtherSlot: {
@@ -3959,7 +4026,7 @@ export interface components {
         };
         /**
          * @description How far a job has come: `done` of `total` steps. An install's are its phases; an upgrade's, the
-         *     percent of the new version written, of 100.
+         *     percent of the new version written, of 100, the first half fetching it when it is online.
          */
         Progress: {
             /** Format: int32 */
@@ -4008,6 +4075,38 @@ export interface components {
              *     and for a request from no device the appliance can tell.
              */
             open: boolean;
+        };
+        /** @description A release of Wrenway. */
+        Release: {
+            /** @description What it is to the version running. */
+            compared: components["schemas"]["Compared"];
+            /**
+             * @description Which it is, as `POST /system/firmware/upgrade` takes it, when it is `newer`.
+             * @example release:1.2.0
+             */
+            id: string;
+            /**
+             * Format: date-time
+             * @description When it was published.
+             */
+            published_at: string;
+            /** @example 1.2.0 */
+            version: string;
+        };
+        /**
+         * @description What the router knows of the project's releases, since it started: `POST /system/firmware/check` has it
+         *     look again.
+         */
+        Releases: {
+            /**
+             * Format: date-time
+             * @description When the router last got the list, in its time zone: null when it hasn't since it started.
+             * @example 2030-01-07T03:00:00-05:00
+             */
+            checked_at?: string | null;
+            newest?: components["schemas"]["Release"] | null;
+            /** @description Whether the list couldn't be fetched the last time: `newest` is as it was before. */
+            unreachable: boolean;
         };
         /** @description A configuration file to restore, and the password that opens it, as a form. */
         Restore: {
@@ -4122,6 +4221,11 @@ export interface components {
              */
             summary: string;
         };
+        /**
+         * @description Which of the project's releases a router follows.
+         * @enum {string}
+         */
+        Ring: "stable" | "nightly" | "canary";
         /**
          * @description What an account may do. This build has only the owner; the manager comes with identity (map 4).
          * @enum {string}
@@ -4460,7 +4564,7 @@ export interface components {
         /** @description Which upgrade file to upgrade from. */
         Upgrade: {
             /**
-             * @description The `id` of one of `GET /system/firmware`'s `files`.
+             * @description The `id` of one of `GET /system/firmware`'s `files`, or of `releases.newest`.
              * @example 1
              */
             file: string;
@@ -7343,6 +7447,57 @@ export interface operations {
             };
         };
     };
+    update_firmware: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FirmwareUpdate"];
+            };
+        };
+        responses: {
+            /** @description The box's version and its upgrades, as `GET` answers them */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Firmware"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     go_back: {
         parameters: {
             query?: never;
@@ -7387,6 +7542,34 @@ export interface operations {
                 };
             };
             /** @description The HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    check_firmware: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Firmware"];
+                };
+            };
+            /** @description The appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7446,7 +7629,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description No stick holds that file (`no_such_file`), the box doesn't take it (`file_refused`), the HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description No stick holds that file, or it isn't the newest release any more (`no_such_file`), the box doesn't take it (`file_refused`), the HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

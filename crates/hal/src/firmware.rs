@@ -14,6 +14,10 @@ pub struct Firmware {
     // The version the box runs (`0.2.0`), from its image; empty when it can't tell.
     #[serde(default)]
     pub version: String,
+    // What this box is called in the names of its upgrade files, after the version: `rpi5` in
+    // `wrenway-0.2.0-rpi5.img.zst`, `x86-64-debug`. Empty on a box that takes none.
+    #[serde(default)]
+    pub takes: String,
     // Whether the running version is on trial: the box falls back to the other slot's when it
     // restarts before the trial keeps it.
     #[serde(default)]

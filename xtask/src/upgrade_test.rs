@@ -1,4 +1,4 @@
-//! `cargo xtask upgrade-test [--pi] [--format] [--reuse]`: upgrades from a file on a USB stick, end to end, on
+//! `cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]`: upgrades from a file on a USB stick, end to end, on
 //! x86-64 in QEMU/KVM, or with `--pi` on the hands-on lab's emulated Raspberry Pi 5, with no network:
 //! both of the box's NICs have no backend, so nothing reaches the computer's network
 //! (docs/design/upgrades.md).
@@ -33,6 +33,11 @@
 //! With `--format`, for a change to the upgrade file or to how the box reads and writes it, it builds
 //! `base` and `second` alone, and after 1 (without the cancel) upgrades once, as in 3: `second`, from
 //! its stick into slot B, kept after its trial; then both slots and stores are checked.
+//!
+//! With `--fetched`, for a change to how the router fetches a release and hands it to the HAL, it builds
+//! `base` and `newer`, of a higher version, and after 1 (without the cancel) upgrades once, to `newer`
+//! as a release: its list and file are put in a folder on the box, which the core is told to take
+//! releases from.
 //!
 //! What it can't show, the hands-on lab does: the trial waiting for a routed connection after
 //! Activate, and keeping the version once one is.
@@ -72,6 +77,13 @@ const MACHINE: &str = "5b2e7c1a-93d4-4f60-8a2b-6c1d0e9f4a37";
 /// The variants built on top of `base`, and what each adds.
 const VARIANTS: [&str; 3] = ["second", "third", "broken"];
 
+/// The variant that is a release (`--fetched`), and its version: above any the tags make.
+const NEWER: &str = "newer";
+const NEWER_VERSION: &str = "99.0.0";
+
+/// Where the box finds that release.
+const RELEASES: &str = "/var/lib/wrenway-deployed/releases";
+
 /// The drop-in that breaks `broken` once it is installed: its core starts only on a `/var` in
 /// memory, as it is when the box runs live from the stick.
 const BROKEN: &str = "\
@@ -92,22 +104,33 @@ const STAGING: Duration = Duration::from_secs(300);
 /// How long one command on the console may take.
 const ANSWER: Duration = Duration::from_secs(30);
 
+/// How much of the test runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Extent {
+    Whole,
+    /// `--format`.
+    Format,
+    /// `--fetched`.
+    Fetched,
+}
+
 pub fn run(args: &[String]) -> ExitCode {
     let mut board = Board::X86;
     let mut reuse = false;
-    let mut format = false;
+    let mut extent = Extent::Whole;
     for arg in args {
         match arg.as_str() {
             "--pi" => board = Board::Pi,
             "--reuse" => reuse = true,
-            "--format" => format = true,
+            "--format" if extent == Extent::Whole => extent = Extent::Format,
+            "--fetched" if extent == Extent::Whole => extent = Extent::Fetched,
             _ => {
-                eprintln!("usage: cargo xtask upgrade-test [--pi] [--format] [--reuse]");
+                eprintln!("usage: cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]");
                 return ExitCode::from(2);
             }
         }
     }
-    match test(board, reuse, format) {
+    match test(board, reuse, extent) {
         Ok(work) => {
             println!("xtask: upgrade-test: PASS ({})", work.display());
             ExitCode::SUCCESS
@@ -187,9 +210,14 @@ struct Image {
     hash: String,
 }
 
-fn test(board: Board, reuse: bool, format: bool) -> Result<PathBuf, String> {
+fn test(board: Board, reuse: bool, extent: Extent) -> Result<PathBuf, String> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
-    let images = images(&root, board, reuse, if format { &VARIANTS[..1] } else { &VARIANTS })?;
+    let variants: &[&'static str] = match extent {
+        Extent::Whole => &VARIANTS,
+        Extent::Format => &VARIANTS[..1],
+        Extent::Fetched => &[NEWER],
+    };
+    let images = images(&root, board, reuse, variants)?;
     let base = images[0].clone();
 
     let work = tempdir(&root.join("target"))?;
@@ -216,10 +244,13 @@ fn test(board: Board, reuse: bool, format: bool) -> Result<PathBuf, String> {
     vm.core_active()?;
     vm.save_password()?;
 
-    if format {
-        // second into slot B, from its stick: kept.
+    if extent != Extent::Whole {
+        // second into slot B, from its stick, or newer, as a release: kept.
         let second = &images[1];
-        vm.upgrade(&sticks[0], second)?;
+        match extent {
+            Extent::Fetched => vm.upgrade_to_release(&sticks[0], second)?,
+            _ => vm.upgrade(&sticks[0], second)?,
+        }
         vm.settle_on(second, &[])?;
         vm.check(second, Slot::B)?;
         vm.passes_trial(second)?;
@@ -313,8 +344,11 @@ fn expect_other(firmware: &Value, state: &str) -> Result<(), String> {
 fn images(root: &Path, board: Board, reuse: bool, variants: &[&'static str]) -> Result<Vec<Image>, String> {
     let out = root.join("target/image");
     let version = crate::version::image_version(root)?;
-    let stem = wrenway_upgrade_file::file_name(&version, board.upgrade_platform(), wrenway_upgrade_file::DEBUG);
-    let stem = stem.strip_suffix(&format!(".{}", wrenway_upgrade_file::EXTENSION)).unwrap_or(&stem).to_owned();
+    let stem_of = |version: &str| {
+        let name = wrenway_upgrade_file::file_name(version, board.upgrade_platform(), wrenway_upgrade_file::DEBUG);
+        name.strip_suffix(&format!(".{}", wrenway_upgrade_file::EXTENSION)).unwrap_or(&name).to_owned()
+    };
+    let stem = stem_of(&version);
     let image = board.platform().image_name("debug");
     let base_path = out.join(format!("{image}.raw"));
     let base_file = out.join(format!("{stem}.{}", wrenway_upgrade_file::EXTENSION));
@@ -324,12 +358,14 @@ fn images(root: &Path, board: Board, reuse: bool, variants: &[&'static str]) -> 
     let mut built = vec![image_of(root, board, "base", base_path, base_file)?];
     for &name in variants {
         let path = out.join(format!("{image}-{name}.raw"));
+        let version = (name == NEWER).then_some(NEWER_VERSION);
+        let stem = version.map_or(stem.clone(), stem_of);
         let file = out.join(format!("{stem}-{name}.{}", wrenway_upgrade_file::EXTENSION));
         if !(reuse && path.exists() && file.exists()) {
             let tree = root.join("target/image-build/variants").join(name);
             image::remove(&tree)?;
             variant_tree(&tree, name)?;
-            image::build_variant(board.platform(), true, Some(Variant { name, tree: &tree }))?;
+            image::build_variant(board.platform(), true, Some(Variant { name, tree: &tree, version }))?;
         }
         built.push(image_of(root, board, name, path, file)?);
     }
@@ -989,6 +1025,50 @@ impl Vm {
             return Ok(());
         }
         self.unplug()
+    }
+
+    /// Publishes `image` as a release, in a folder on the box its core then takes releases from, and
+    /// upgrades to it through the API, as the Settings tab does: the core fetches the file, and hands the
+    /// HAL its own copy. The file comes from `stick`, since the box has no network.
+    fn upgrade_to_release(&mut self, stick: &Path, image: &Image) -> Result<(), String> {
+        say(&format!("upgrading to {}, as the release {NEWER_VERSION}", image.name));
+        let id = self.plug(stick, image)?;
+        let (device, file) = id.split_once('/').ok_or_else(|| format!("a file's id: {id:?}"))?;
+        let takes = wrenway_upgrade_file::box_name(self.board.upgrade_platform(), wrenway_upgrade_file::DEBUG);
+        let name = wrenway_upgrade_file::file_name_for(NEWER_VERSION, &takes);
+        let size = fs::metadata(&image.update).map_err(|e| format!("{}: {e}", image.update.display()))?.len();
+        let list = json!([{
+            "tag_name": format!("v{NEWER_VERSION}"),
+            "published_at": "2026-01-01T00:00:00Z",
+            "assets": [{"name": name, "size": size}],
+        }]);
+        let published = self.run(
+            &format!(
+                "mkdir -p {RELEASES} && MTOOLS_SKIP_CHECK=1 mcopy -n -i /dev/{device} '::/{file}' {RELEASES}/{name} && \
+                 echo '{list}' >{RELEASES}/releases.json && chmod -R a+rX /var/lib/wrenway-deployed && \
+                 echo 'WRENWAY_PLUGINS_FROM=--releases-from {RELEASES}' >/var/lib/wrenway-deployed/core.env && \
+                 systemctl restart wrenway-core && echo PUBLISHED"
+            ),
+            Duration::from_secs(180),
+        )?;
+        if !published.ends_with("PUBLISHED") {
+            return Err(format!("the release isn't published: {published} (see {})", self.log.display()));
+        }
+        self.unplug()?;
+        self.until(
+            "curl -ksS -o /dev/null -w '%{http_code}' https://127.0.0.1/api/v1/setup",
+            |code| code == "401" || code == "200",
+            Duration::from_secs(60),
+            "the core to answer",
+        )?;
+        let (code, answer) = self.api("POST", "/system/firmware/check", None)?;
+        let firmware: Value = serde_json::from_str(&answer).map_err(|e| format!("the check: {code} {e}: {answer}"))?;
+        let release = firmware["status"]["releases"]["newest"]["id"].as_str().ok_or(format!("no release: {answer}"))?;
+        let (code, answer) = self.api("POST", "/system/firmware/upgrade", Some(&json!({"file": release})))?;
+        if code != 202 {
+            return Err(format!("the upgrade wasn't accepted: {code} {answer} (see {})", self.log.display()));
+        }
+        self.restarted()
     }
 
     /// Starts upgrading to `image`, and cancels it once some of it is written: the job ends

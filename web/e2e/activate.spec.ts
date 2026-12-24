@@ -68,6 +68,12 @@ test('Activate on the Ready page needs no internet, leaves the wizard for the da
   await toReady(page)
   await expect(page.getByText('No internet yet')).toBeVisible()
   await expect(page.getByText('Admin password')).toBeVisible()
+  // On unless the owner turns it off (#399).
+  const automatic = page.getByRole('switch', { name: 'Automatic updates' })
+  await expect(automatic).toBeChecked()
+  await page.screenshot({ path: test.info().outputPath('ready.png') })
+  await automatic.click()
+  await expect.poll(() => page.evaluate(async () => (await (await fetch('/api/v1/system/firmware')).json()).spec.automatic)).toBe(false)
 
   await page.getByRole('button', { name: 'Activate', exact: true }).click()
 

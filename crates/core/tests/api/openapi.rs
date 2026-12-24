@@ -62,7 +62,8 @@ fn changesets_and_every_operation_they_carry_are_in_the_openapi_document() {
             "update_anomaly",
             "install_plugin",
             "update_plugin",
-            "remove_plugin"
+            "remove_plugin",
+            "update_firmware"
         ]
     );
 }

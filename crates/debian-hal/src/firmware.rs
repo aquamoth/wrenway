@@ -16,6 +16,8 @@
 //! ([`Request`], at [`REQUEST`]) and starts its unit ([`UNIT`]) through PID 1, as it starts the
 //! install's.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{OtherSlot, OtherState, UpgradeFile};
 
@@ -23,6 +25,9 @@ use crate::upgrade::{self, Partition};
 
 /// The upgrade record, on `/var`, outside both slots' state.
 pub const RECORD: &str = "/var/lib/wrenway-upgrade/record.json";
+/// Left by the trial (`wrenway-trial`) while the version on trial is healthy and no device has used
+/// the internet yet, as at night: a restart then falls back, through no fault of the version.
+pub const QUIET: &str = "/var/lib/wrenway-upgrade/quiet";
 /// What the upgrade program leaves for the HAL.
 pub const RUN: &str = "/run/wrenway-upgrade";
 /// The slots as the program last read them ([`Slots`]).
@@ -96,6 +101,10 @@ pub struct Record {
     /// The versions the box fell back from or the owner went back from.
     #[serde(default)]
     pub withheld: Vec<String>,
+    /// The version that fell back while the network was quiet ([`QUIET`]): its next fall back
+    /// withholds it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<String>,
 }
 
 /// How the box booted: from which slot, and whether on trial (the boot loader's one try).
@@ -110,7 +119,11 @@ impl Record {
     /// (its commit came before the record caught up); a trial whose slot didn't boot fell back, so
     /// that slot failed and an upgrade's version is withheld. A trial whose slot booted on trial is
     /// still under way.
-    pub fn reconciled(mut self, booted: Booted) -> Record {
+    ///
+    /// `quiet` says that the trial was healthy, and only waited for a device to use the internet
+    /// ([`QUIET`]): that says nothing against the version. The first time, its slot holds nothing, and
+    /// the version may be tried again.
+    pub fn reconciled(mut self, booted: Booted, quiet: bool) -> Record {
         let Some(trial) = self.trial.clone() else {
             return self;
         };
@@ -121,6 +134,11 @@ impl Record {
             return self;
         }
         self.trial = None;
+        if quiet && trial.kind == Kind::Upgrade && self.quiet.as_ref() != Some(&trial.version) {
+            self.quiet = Some(trial.version);
+            self.writing = Some(trial.slot);
+            return self;
+        }
         self.failed = Some(trial.slot);
         if self.left == Some(booted.slot) {
             self.left = None;
@@ -138,6 +156,7 @@ impl Record {
             return;
         };
         self.failed = None;
+        self.quiet = None;
         self.left = match trial.kind {
             Kind::Upgrade => None,
             Kind::Back => Some(trial.slot.other()),
@@ -202,6 +221,9 @@ impl Record {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slots {
     pub upgradeable: bool,
+    /// What the box is called in the names of its upgrade files.
+    #[serde(default)]
+    pub takes: String,
     pub version: String,
     pub trial: bool,
     pub other: Option<OtherSlot>,
@@ -235,11 +257,18 @@ pub fn parse_file_id(id: &str) -> Option<(&str, &str)> {
     (plain(device) && plain(name) && device.bytes().all(|b| b.is_ascii_alphanumeric())).then_some((device, name))
 }
 
+/// The path of the file the core fetched to the box's own disk, when `file` names one: an absolute
+/// path, which no [`file_id`] is.
+pub fn fetched(file: &str) -> Option<&Path> {
+    Some(Path::new(file)).filter(|path| path.is_absolute())
+}
+
 /// What the HAL asks the upgrade program to do.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "action")]
 pub enum Request {
-    /// Write the file `file` (a [`file_id`]) into the other slot, and restart into it on trial.
+    /// Write the file `file` (a [`file_id`], or one the core fetched, [`fetched`]) into the other slot,
+    /// and restart into it on trial.
     Upgrade { file: String },
     /// Go back to the previous version.
     Back,
@@ -272,6 +301,7 @@ pub fn view(slots: Option<Slots>, files: Option<Files>, present: impl Fn(&str) -
     let files = if slots.upgradeable { files.unwrap_or_default().files } else { vec![] };
     wrenway_hal::Firmware {
         upgradeable: slots.upgradeable,
+        takes: slots.takes,
         version: slots.version,
         trial: slots.trial,
         other: slots.other,
@@ -288,6 +318,10 @@ pub fn refuse_upgrade(firmware: &wrenway_hal::Firmware, file: &str) -> Option<St
     }
     if firmware.trial {
         return Some("on_trial: a version is on trial".into());
+    }
+    // One the core fetched: the program checks it before it writes anything.
+    if fetched(file).is_some() {
+        return None;
     }
     match firmware.files.iter().find(|f| f.id == file) {
         None => Some(format!("no_such_file: no upgrade file {file:?}")),
@@ -644,7 +678,7 @@ pub(crate) mod tests {
         record.written(Slot::B, "0.2.0");
         assert!(record.copies_state());
 
-        let on_trial = record.clone().reconciled(AB);
+        let on_trial = record.clone().reconciled(AB, false);
         assert_eq!(on_trial, record, "still under way");
         assert_eq!(
             on_trial.other(AB, Some("0.1.0")),
@@ -658,14 +692,14 @@ pub(crate) mod tests {
 
     #[test]
     fn a_commit_the_record_didnt_catch_up_with_is_kept_at_the_next_boot() {
-        let kept = on_trial_in_b().reconciled(Booted { slot: Slot::B, trial: false });
+        let kept = on_trial_in_b().reconciled(Booted { slot: Slot::B, trial: false }, false);
         assert_eq!(kept.trial, None);
         assert_eq!(kept.failed, None);
     }
 
     #[test]
     fn booting_the_other_slot_means_the_trial_fell_back_and_its_version_is_withheld() {
-        let fell_back = on_trial_in_b().reconciled(Booted { slot: Slot::A, trial: false });
+        let fell_back = on_trial_in_b().reconciled(Booted { slot: Slot::A, trial: false }, false);
         assert_eq!(fell_back.trial, None);
         assert_eq!(fell_back.failed, Some(Slot::B));
         assert_eq!(fell_back.withheld, ["0.2.0"]);
@@ -674,7 +708,30 @@ pub(crate) mod tests {
             Some(OtherSlot { version: "0.2.0".into(), state: OtherState::Failed })
         );
         // Once only, however many boots follow.
-        assert_eq!(fell_back.clone().reconciled(Booted { slot: Slot::A, trial: false }), fell_back);
+        assert_eq!(fell_back.clone().reconciled(Booted { slot: Slot::A, trial: false }, false), fell_back);
+    }
+
+    #[test]
+    fn a_trial_that_only_waited_for_a_device_is_tried_once_more() {
+        let a = Booted { slot: Slot::A, trial: false };
+        let fell_back = on_trial_in_b().reconciled(a, true);
+        assert_eq!((fell_back.failed, &fell_back.withheld[..]), (None, &[][..]));
+        assert_eq!(fell_back.other(a, Some("0.2.0")), None, "nothing to go back to, and nothing failed");
+        assert_eq!(fell_back.clone().reconciled(a, false), fell_back);
+
+        let mut again = fell_back.clone();
+        again.writing(Slot::B);
+        again.written(Slot::B, "0.2.0");
+        assert_eq!(again.clone().reconciled(a, true).withheld, ["0.2.0"], "the second time it is withheld");
+        assert_eq!(again.clone().reconciled(a, false).withheld, ["0.2.0"]);
+
+        let mut another = fell_back;
+        another.writing(Slot::B);
+        another.written(Slot::B, "0.3.0");
+        assert_eq!(another.reconciled(a, true).withheld, [""; 0], "another version has a try of its own");
+
+        again.kept();
+        assert_eq!(again, Record::default(), "kept, and nothing is left of it");
     }
 
     #[test]
@@ -683,7 +740,7 @@ pub(crate) mod tests {
         record.going_back(Slot::A, "0.1.0", "0.2.0");
         assert!(!record.copies_state(), "the old slot starts from its own configuration");
         assert_eq!(record.withheld, ["0.2.0"]);
-        let mut kept = record.reconciled(Booted { slot: Slot::A, trial: true });
+        let mut kept = record.reconciled(Booted { slot: Slot::A, trial: true }, false);
         kept.kept();
         assert_eq!(kept.left, Some(Slot::B));
         assert_eq!(
@@ -696,14 +753,14 @@ pub(crate) mod tests {
     fn going_back_that_fails_its_trial_leaves_the_box_on_the_newer_version_and_the_old_one_failed() {
         let mut record = Record::default();
         record.going_back(Slot::A, "0.1.0", "0.2.0");
-        let fell_back = record.reconciled(Booted { slot: Slot::B, trial: false });
+        let fell_back = record.reconciled(Booted { slot: Slot::B, trial: false }, false);
         assert_eq!(fell_back.failed, Some(Slot::A));
         assert_eq!(fell_back.withheld, ["0.2.0"], "the owner's choice to leave it stands");
     }
 
     #[test]
     fn writing_a_slot_forgets_what_it_held() {
-        let mut record = on_trial_in_b().reconciled(Booted { slot: Slot::A, trial: false });
+        let mut record = on_trial_in_b().reconciled(Booted { slot: Slot::A, trial: false }, false);
         record.writing(Slot::B);
         assert_eq!(record.failed, None);
         assert_eq!(record.withheld, ["0.2.0"], "the version stays withheld");

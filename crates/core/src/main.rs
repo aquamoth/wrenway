@@ -31,6 +31,7 @@ use wrenway_core::{
     hal_link,
     kept_password::{self, KeptPassword},
     plugins::{self, Source},
+    releases,
     snapshot::{self, Placed},
     snmp::SnmpReader,
     store::SqliteStore,
@@ -105,6 +106,13 @@ struct Cli {
     #[arg(long, value_name = "SOURCE", default_value = plugins::DEFAULT_SOURCE)]
     plugins_from: String,
 
+    /// Where new versions of Wrenway come from: the https:// address of the project's repository as
+    /// GitHub's API serves it, or a folder on this computer by its absolute path, such as the hardware
+    /// simulator's, which holds a list of the same form (releases.json), the upgrade files, and the public
+    /// keys that sign them (upgrade-keys/).
+    #[arg(long, value_name = "SOURCE", default_value = releases::DEFAULT_SOURCE)]
+    releases_from: String,
+
     /// Development only: how many seconds a plugin's new version is on trial, in place of a minute.
     #[arg(long, value_name = "SECONDS")]
     plugin_trial: Option<u64>,
@@ -148,17 +156,17 @@ fn default_db() -> PathBuf {
     state.unwrap_or_else(std::env::temp_dir).join("wrenway").join("store.sqlite")
 }
 
-/// Where plugin files are fetched to, a folder of its own that the core empties: in the cache directory
-/// systemd gives the core, or else in `store_dir`. The HAL reads them there, so it is told the folder
-/// itself, not the link systemd puts in its place.
-fn plugin_cache(store_dir: &Path) -> PathBuf {
+/// Where files are fetched to for the HAL (`what`: plugins, upgrade), a folder of its own that the core
+/// empties: in the cache directory systemd gives the core, or else in `store_dir`. The HAL reads them
+/// there, so it is told the folder itself, not the link systemd puts in its place.
+fn cache_of(what: &str, store_dir: &Path) -> PathBuf {
     let cache = match std::env::var_os("CACHE_DIRECTORY") {
-        Some(cache) => PathBuf::from(cache).join("plugins"),
-        None => store_dir.join("plugin-cache"),
+        Some(cache) => PathBuf::from(cache).join(what),
+        None => std::path::absolute(store_dir).unwrap_or(store_dir.into()).join(format!("{what}-cache")),
     };
     let made = std::fs::create_dir_all(&cache).and_then(|()| std::fs::canonicalize(&cache));
     made.unwrap_or_else(|e| {
-        tracing::error!("plugins can't be fetched to {}: {e}", cache.display());
+        tracing::error!("nothing can be fetched to {}: {e}", cache.display());
         cache
     })
 }
@@ -300,8 +308,12 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     }
     let source =
         Source::named(&cli.plugins_from, Trust::of_the_image()).map_err(|e| anyhow::anyhow!("--plugins-from: {e}"))?;
-    engine.plugins_from(source, plugin_cache(store_dir), timing);
+    engine.plugins_from(source, cache_of("plugins", store_dir), timing);
     tracing::info!("plugins: {}", cli.plugins_from);
+    let source = releases::Source::named(&cli.releases_from, Trust::of_the_image())
+        .map_err(|e| anyhow::anyhow!("--releases-from: {e}"))?;
+    engine.upgrades_from(source, cache_of("upgrade", store_dir), releases::Timing::REAL);
+    tracing::info!("releases: {}", cli.releases_from);
 
     let certificate = Certificate::load_or_create(store_dir)?;
     tracing::info!("certificate: {}", certificate.path().display());
@@ -364,6 +376,10 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     tokio::spawn({
         let engine = engine.clone();
         restarting("keeping the plugins", move || engine.clone().keep_plugins())
+    });
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("keeping the router up to date", move || engine.clone().keep_up_to_date())
     });
 
     let stop = tokio::select! {
