@@ -79,6 +79,7 @@ use wrenway_hal::{Alarm, Drift, Hal, HalError, InstallPhase as HalPhase, Observa
 mod accounts;
 mod adopting;
 mod changesets;
+mod counting;
 mod factory;
 mod firmware;
 mod following;
@@ -128,8 +129,9 @@ use crate::{
     resources::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, BuiltInRadio, ChangesetSpec,
         ConfirmWindow, Device, Firmware, FirmwareStatus, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId,
-        JobKind, JobState, JobStatus, Link, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE, RevertNotice,
-        RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, System, Via, Wan, WanId, Wifi,
+        JobKind, JobState, JobStatus, Link, PortsReading, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE,
+        RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, System,
+        TrafficReading, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
@@ -154,7 +156,7 @@ pub enum Error {
 }
 
 /// Something that changed, as live subscribers hear it: the resource as it is now.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Changed {
     Device(Device),
     /// Every device, as they are now: after one is gone, so that clients drop it (it answered as a
@@ -193,6 +195,10 @@ pub enum Changed {
     /// The revert notice as it is now: a confirm window reverted since nobody confirmed it in time, or
     /// `None` once someone dismissed it.
     RevertNotice(Option<RevertNotice>),
+    /// What everything sent and received since the reading before.
+    Traffic(TrafficReading),
+    /// What the ports of one item of infrastructure carried since the reading before.
+    PortTraffic(PortsReading),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};

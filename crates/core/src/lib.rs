@@ -86,6 +86,7 @@ pub mod state;
 pub mod store;
 pub mod traffic;
 pub mod uploads;
+pub mod usage;
 pub mod wan_pick;
 pub mod web;
 pub mod wiring;
