@@ -3,8 +3,9 @@
 //! by their own signatures, and the HAL checks a file's again.
 //!
 //! **A download** stays on HTTPS, redirects included, stops at the size it was said to have, and is
-//! given up once a while brings no more than a trickle ([`Timing::stalled`](super::Timing::stalled)),
-//! so that no server can hold up the plugins after it.
+//! given up once a while brings no more than a trickle ([`Timing::stalled`](super::Timing::stalled)), or
+//! once it has taken as long as its size does at the lowest rate that is of use ([`SLOWEST`]), so that no
+//! server can hold up the plugins after it.
 
 use std::{
     path::{Path, PathBuf},
@@ -24,6 +25,11 @@ pub const DEFAULT_SOURCE: &str = "https://github.com/aquamoth/wrenway/releases/d
 
 /// How much a download must bring in [`Timing::stalled`](super::Timing::stalled), unless less is left.
 const TRICKLE: u64 = 64 * 1024;
+
+/// How much a whole download must bring in each [`Timing::stalled`](super::Timing::stalled) on average,
+/// after a first one to spare: 4 MiB a minute, about half a megabit per second. So 30 MB may take 8
+/// minutes, and the largest index a minute and a half.
+const SLOWEST: u64 = 4 * 1024 * 1024;
 
 /// How many times a server may send the core on to another address.
 const MOST_REDIRECTS: usize = 5;
@@ -197,6 +203,7 @@ impl Source {
     /// Begins to read the file `name`, of which at most `most` bytes are taken.
     async fn read(&self, name: &str, most: u64, stalled: Duration) -> Result<Reading, Trouble> {
         let unreachable = |e: String| Trouble::Unreachable(format!("{name}: {e}"));
+        let until = Instant::now() + allowed(most, stalled);
         let from = match &self.from {
             From::Web { client, base } => {
                 let asked = tokio::time::timeout(stalled, client.get(format!("{base}{name}")).send()).await;
@@ -211,7 +218,7 @@ impl Source {
                 Pieces::File(file.map_err(|e| unreachable(e.to_string()))?)
             }
         };
-        Ok(Reading { name: name.into(), from, most, stalled, here: 0, since: Instant::now(), lately: 0 })
+        Ok(Reading { name: name.into(), from, most, until, stalled, here: 0, since: Instant::now(), lately: 0 })
     }
 }
 
@@ -221,6 +228,8 @@ struct Reading {
     from: Pieces,
     /// How large it may be.
     most: u64,
+    /// When it is given up, however it goes.
+    until: Instant,
     stalled: Duration,
     /// How much of it is here.
     here: u64,
@@ -233,10 +242,10 @@ struct Reading {
 impl Reading {
     /// The next piece of it, or `None` at its end.
     async fn next(&mut self) -> Result<Option<Vec<u8>>, Trouble> {
-        let Reading { name, from, most, stalled, here, since, lately } = self;
+        let Reading { name, from, most, until, stalled, here, since, lately } = self;
         let unreachable = |e: String| Trouble::Unreachable(format!("{name}: {e}"));
-        let piece = tokio::time::timeout_at(*since + *stalled, from.next()).await;
-        let piece = piece.map_err(|_| unreachable("it stalled".into()))?.map_err(unreachable)?;
+        let piece = tokio::time::timeout_at((*since + *stalled).min(*until), from.next()).await;
+        let piece = piece.map_err(|_| unreachable("it is too slow".into()))?.map_err(unreachable)?;
         let Some(piece) = piece else { return Ok(None) };
         *here += piece.len() as u64;
         *lately += piece.len() as u64;
@@ -268,6 +277,11 @@ impl Pieces {
             }
         }
     }
+}
+
+/// How long a download of `most` bytes may take in all.
+fn allowed(most: u64, stalled: Duration) -> Duration {
+    stalled + stalled.mul_f64(most as f64 / SLOWEST as f64)
 }
 
 /// The router's own disk failed at `at`.
@@ -310,8 +324,8 @@ mod tests {
         To(String),
         /// So many bytes of it, and then nothing more, without an end.
         Stalls(Vec<u8>, usize),
-        /// A byte now and then, for ever.
-        Trickles,
+        /// So many bytes, and a pause, for ever.
+        Drips(usize, Duration),
         Gone,
     }
 
@@ -349,7 +363,7 @@ mod tests {
                     let (head, body) = match &answer {
                         Answer::File(bytes) => (ok(bytes.len()), &bytes[..]),
                         Answer::Stalls(bytes, sent) => (ok(bytes.len()), &bytes[..*sent]),
-                        Answer::Trickles => (ok(1 << 30), &b""[..]),
+                        Answer::Drips(..) => (ok(1 << 30), &b""[..]),
                         Answer::To(to) => (
                             format!(
                                 "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: {to}\r\nContent-Length: 0\r\n\r\n"
@@ -364,9 +378,11 @@ mod tests {
                     let _ = stream.write_all(head.as_bytes()).await;
                     let _ = stream.write_all(body).await;
                     let _ = stream.flush().await;
-                    while matches!(answer, Answer::Trickles) && stream.write_all(b"x").await.is_ok() {
-                        let _ = stream.flush().await;
-                        tokio::time::sleep(SOON / 10).await;
+                    if let Answer::Drips(bytes, pause) = answer {
+                        while stream.write_all(&vec![b'x'; bytes]).await.is_ok() {
+                            let _ = stream.flush().await;
+                            tokio::time::sleep(pause).await;
+                        }
                     }
                     // It holds the connection open until the client goes.
                     let _ = stream.read(&mut [0; 1]).await;
@@ -468,8 +484,8 @@ mod tests {
         let mut plugin = published();
         let bytes = plugin.bytes();
         // As large as a trickle would take for ever to bring.
-        for answer in [Answer::Stalls(bytes.clone(), 100), Answer::Trickles, Answer::Gone] {
-            if matches!(answer, Answer::Trickles) {
+        for answer in [Answer::Stalls(bytes.clone(), 100), Answer::Drips(1, SOON / 10), Answer::Gone] {
+            if matches!(answer, Answer::Drips(..)) {
                 plugin.listed.size = 1 << 30;
             }
             let begun = Instant::now();
@@ -478,6 +494,27 @@ mod tests {
             assert!(clean, "nothing of it is left");
             assert!(begun.elapsed() < SOON * 10);
         }
+    }
+
+    #[tokio::test]
+    async fn a_download_that_never_stalls_but_would_take_for_ever_is_given_up_too() {
+        let mut plugin = published();
+        // Never a trickle, and still 25 times too slow for its size.
+        plugin.listed.size = 4 << 20;
+        let begun = Instant::now();
+
+        let (fetched, clean) = plugin.fetched(Answer::Drips(65 * 1024, SOON * 4 / 10)).await;
+
+        assert!(matches!(fetched, Err(Trouble::Unreachable(_))), "{fetched:?}");
+        assert!(clean, "nothing of it is left");
+        assert!(begun.elapsed() < SOON * 6, "{:?}", begun.elapsed());
+    }
+
+    #[test]
+    fn a_download_may_take_as_long_as_a_slow_connection_needs() {
+        let minute = Duration::from_secs(60);
+        assert_eq!(allowed(MOST_INDEX_FILE, minute), minute * 3 / 2);
+        assert_eq!(allowed(30 << 20, minute), minute * 17 / 2);
     }
 
     #[tokio::test]
