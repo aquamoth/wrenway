@@ -32,8 +32,8 @@ export class Recording {
   private lanes = new Map<string, Lane>()
   /** The slices that are over, which never change (`slice`). */
   private over = new Map<number, Speeds[]>()
-  /** The minutes that are over, by their middle (`minute`). */
-  private minutes = new Map<number, Speeds[]>()
+  /** The times around a moment that are over (`around`). */
+  private arounds = new Map<number, Speeds[]>()
 
   /** `byGroup`: the whole home's history, a lane for each access group. */
   constructor(history: Pick<Schemas['TrafficHistory'], 'starts' | 'seconds' | 'series'>, byGroup: boolean) {
@@ -132,19 +132,20 @@ export class Recording {
   }
 
   /**
-   * How fast each lane was in the minute around `middle`, or its part until `now`. Asked at the middles
-   * of slices, it never changes once it is over either, and goes evenly from one to the next.
+   * How fast each lane was in the `seconds` around `middle`, or their part until `now`. Asked at the
+   * middles of slices, it never changes once it is over either, and goes evenly from one to the next.
    */
-  minute(middle: number, now: number): Speeds[] {
-    const kept = this.minutes.get(middle)
+  around(middle: number, seconds: number, now: number): Speeds[] {
+    const key = middle * 1000 + seconds
+    const kept = this.arounds.get(key)
     if (kept) return kept
     const last = this.end ?? 0
-    const from = Math.max(middle - MINUTE / 2, this.start ?? 0)
-    const until = Math.min(middle + MINUTE / 2, now, last)
+    const from = Math.max(middle - seconds / 2, this.start ?? 0)
+    const until = Math.min(middle + seconds / 2, now, last)
     if (until <= from) return this.speeds(last)
     const [a, b] = this.within(from, until)
     const speeds = this.average(from, until, (l) => Math.max(0, ...l.highest.slice(a, b + 1)))
-    if (middle + MINUTE / 2 <= Math.min(now, last)) this.minutes.set(middle, speeds)
+    if (middle + seconds / 2 <= Math.min(now, last)) this.arounds.set(key, speeds)
     return speeds
   }
 
@@ -190,7 +191,7 @@ export class Recording {
     this.lanes.set(name, lane)
     // Every slice has a lane more from now on.
     this.over.clear()
-    this.minutes.clear()
+    this.arounds.clear()
     return lane
   }
 }
