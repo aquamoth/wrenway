@@ -1,0 +1,64 @@
+#!/bin/bash
+# Writes tailscale.txt beside it, the licences of all that is in tailscaled: Tailscale's own, Go's, and
+# those of the Go modules it was built with, which it names itself. Run it with a new version's tailscaled,
+# and commit what it writes:
+#
+#     plugins/tailscale/licences/render-licences path/to/tailscaled
+#
+# It needs curl, unzip and strings (binutils). The texts come from the projects' own repositories and from
+# Go's module proxy.
+set -euo pipefail
+
+program=$(realpath "$1")
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+
+strings -n 4 "$program" > strings
+modules=$(grep -aP '^dep\t' strings | sort -u | awk '{ print $2, $3 }')
+version=$(awk -F'\t' '$1 == "mod" { print $3; exit }' strings)
+go=$(grep -aoEm1 '^go1\.[0-9.]+$' strings)
+line=$(printf -- '-%.0s' {1..80})
+
+# Adds the licence $1 of what is named $2, once for all that have the same text. Files are named in the
+# order they come in.
+declare -A files=()
+add() {
+	local text; text=$(tr -d '\r' < "$1" | sha256sum)
+	if [ -z "${files[$text]:-}" ]; then
+		files[$text]=$(printf '%04d' ${#files[@]})
+		tr -d '\r' < "$1" > "${files[$text]}.text"
+	fi
+	echo "$2" >> "${files[$text]}.names"
+}
+
+fetch() { curl --fail --silent --show-error --location --max-time 60 --output "$1" "$2"; }
+
+fetch own "https://raw.githubusercontent.com/tailscale/tailscale/$version/LICENSE"
+fetch go "https://raw.githubusercontent.com/golang/go/$go/LICENSE"
+add go "The Go programming language, its runtime and standard library"
+while read -r module number; do
+	# The proxy writes a capital as an exclamation mark and the small letter.
+	fetch module.zip "https://proxy.golang.org/$(sed -E 's/([A-Z])/!\L\1/g' <<< "$module")/@v/$number.zip"
+	found=
+	while read -r file; do
+		unzip -p module.zip "$module@$number/$file" > licence
+		add licence "$module $number"
+		found=1
+	done < <(unzip -Z1 module.zip | while read -r file; do
+		[[ $file == "$module@$number/"* ]] && echo "${file#"$module@$number/"}"
+	done | grep -iE "^(LICEN[SC]E|COPYING|NOTICE|COPYRIGHT|UNLICENSE)[^/]*$")
+	[ -n "$found" ] || { echo "no licence in $module $number" >&2; exit 1; }
+done <<< "$modules"
+
+{
+	cat own
+	printf '\ntailscaled contains the following, each under the licence that follows its name.\n'
+	for text in *.text; do
+		printf '\n%s\n\n' "$line"
+		cat "${text%.text}.names"
+		echo
+		cat "$text"
+	done
+} > "$here/tailscale.txt"
