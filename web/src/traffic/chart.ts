@@ -11,6 +11,8 @@
 // own point as it widens. So a point only glides along as it ages, and nothing bounces.
 import { MINUTE, type Recording, type Speeds } from './recording'
 
+/** How wide a slice is, in pixels, when it opens into its halves. */
+const SPLIT = 3
 /**
  * How much longer than a slice the readings in it may be. Readings come 1, 3 or 10 seconds apart, a little
  * more or less, so none of those may be at the limit, or slices would open and close by chance: with 1.7
@@ -28,7 +30,7 @@ export const RANGES = { '10 min': 10 * MINUTE, Day: DAY, Year: 365 * DAY } as co
 export type Range = keyof typeof RANGES
 
 /**
- * How a chart goes, in seconds but for `split`:
+ * How a chart goes, in seconds:
  *
  * - `even`: how long ago its time scale turns from even to logarithmic.
  * - `around`: a slice shorter than this shows as much time around its middle; 0 for each to show its own.
@@ -37,13 +39,13 @@ export type Range = keyof typeof RANGES
  * - `past`: how far past the edge a slice may start.
  * - `ahead`: how far past it the scale goes on. A slice counts as wide as it is from the start, so it is
  *   open before the edge passes it, or its average until now would show, and move.
- * - `split`: how wide a slice is, in pixels, when it opens into its halves. A pixel of a year's first
- *   hours is some minutes, so slices there are open to within `around` only when they open sooner.
+ * - `fine`: how long ago slices still open sooner than at `SPLIT`, at the edge at a third of it. A pixel
+ *   of a year's first hours is some minutes: there, slices wouldn't be shorter than `around` otherwise.
  */
-type Pace = { even: number; around: number; late: number; past: number; ahead: number; split: number }
-const LIVE: Pace = { even: 5, around: 0, late: 0, past: 2, ahead: 3, split: 3 }
-const BY_MINUTE: Pace = { even: MINUTE, around: MINUTE, late: 48, past: 8, ahead: 54, split: 3 }
-const BY_FIVE: Pace = { even: 1.5 * HOUR, around: 5 * MINUTE, late: 7 * MINUTE, past: 130, ahead: 700, split: 1 }
+type Pace = { even: number; around: number; late: number; past: number; ahead: number; fine: number }
+const LIVE: Pace = { even: 5, around: 0, late: 0, past: 2, ahead: 3, fine: 0 }
+const BY_MINUTE: Pace = { even: MINUTE, around: MINUTE, late: 48, past: 8, ahead: 54, fine: 0 }
+const BY_FIVE: Pace = { even: 1.5 * HOUR, around: 5 * MINUTE, late: 7 * MINUTE, past: 130, ahead: 700, fine: 2 * HOUR }
 export const paceOf = (max: number): Pace => (max > DAY ? BY_FIVE : max === DAY ? BY_MINUTE : LIVE)
 
 /** Where the plot is in the drawing, in pixels. */
@@ -66,7 +68,7 @@ export function points(recording: Recording, now: number, x: (age: number) => nu
   const out: Point[] = []
   const first = recording.start
   if (first === undefined) return out
-  const { around, late, past, ahead, split } = paceOf(max)
+  const { around, late, past, ahead, fine } = paceOf(max)
   // Nearer now while next to nothing is counted, so there is something to see from the start.
   const edge = now - Math.min(late, Math.max(now - first, 0) / 2)
   const oldest = Math.max(edge - max * 1.1, first)
@@ -80,6 +82,7 @@ export function points(recording: Recording, now: number, x: (age: number) => nu
     const drawn = from ? own.map((s, lane) => between(from.drawn[lane], s, grown)) : own
     const point = { x: from ? mix(from.x, at, grown) : at, age: Math.max(edge - middle, 0), drawn, own }
     const wide = x(Math.max(edge - start - z, -ahead)) - x(edge - start)
+    const split = fine ? SPLIT * Math.min(1, (1 + (2 * Math.max(edge - middle, 0)) / fine) / 3) : SPLIT
     // What is known is finer the later it is, so its end says whether its halves have anything to add.
     if (k > 0 && wide >= split && recording.length(Math.min(start + z, now) - 1e-3) <= (z / 2) * OVER) {
       const open = Math.min(1, (wide - split) / split)

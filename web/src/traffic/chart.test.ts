@@ -160,17 +160,23 @@ describe("the live chart's points", () => {
     expect(bounce).toBeLessThan(1)
   })
 
-  it.each([260, 390, 700])('never change once they are at the edge of a year %i pixels wide, nor does the one after it', (width) => {
-    const recording = recorded(3000)
+  it.each([260, 390, 700])('are as they stay once at the edge of a year %i pixels wide, and so is the one after it', (width) => {
+    const [recording, over] = [recorded(3000), recorded(3000)]
     const x = timeScale(width, RANGES.Year)
-    const changed = new Set<number>()
-    for (let now = recording.end! - 1500; now < recording.end! - 600; now++) {
+    const { around } = paceOf(RANGES.Year)
+    // What each slice ends up as, once everything is recorded.
+    const end = recording.end!
+    const final = new Set<number>()
+    for (let k = 5; k <= 11; k++)
+      for (let i = Math.floor((end - 3000) / 2 ** k); (i + 1) * 2 ** k <= end; i++)
+        final.add((2 ** k < around ? over.around((i + 0.5) * 2 ** k, around, end) : over.slice(k, i, end))[0].received)
+    const unfinished: number[] = []
+    for (let now = end - 1800; now < end - 600; now++) {
       const all = points(recording, now, x, RANGES.Year)
-      const until = all.findIndex((p) => p.x > width - EDGE.right)
-      const later = new Set(points(recording, now + 600, x, RANGES.Year).map((p) => p.own[0].received))
-      for (const p of all.slice(until - 3, until + 1)) if (!later.has(p.own[0].received)) changed.add(now)
+      const past = all.findIndex((p) => p.x > width - EDGE.right)
+      for (const p of all.slice(past - 3, past + 1)) if (!final.has(p.own[0].received)) unfinished.push(now)
     }
-    expect([...changed]).toEqual([])
+    expect(unfinished).toEqual([])
   })
 
   it.each(['10 min', 'Day', 'Year'] as const)('reach the right edge of %s, though the last readings were far apart', (range) => {
