@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Plugin } from '../api/client'
-import { mainAction, noOffers, rowLine, ruledOutLine, sections, stateLine, versionLine } from './stage'
+import { isWithoutList, mainAction, noOffers, rowLine, ruledOutLine, sections, stateLine, versionLine } from './stage'
 
 type Status = Plugin['status']
 
@@ -22,6 +22,7 @@ const plugin = (status: Partial<Status> = {}, installed = true): Plugin => ({
     ruled_out: null,
     says: null,
     withdrawn: false,
+    version_withdrawn: false,
     successor: null,
     settings: [],
     ...status,
@@ -53,7 +54,7 @@ describe('stateLine', () => {
 
   it('says what it waits for in place of what it is at', () => {
     const waits = (waits_for: Status['waits_for'], stage: Status['stage'] = 'waiting') => stateLine(plugin({ stage, waits_for }))
-    expect(waits('internet')).toEqual({ tone: 'attention', text: 'Waiting for the internet' })
+    expect(waits('internet')).toEqual({ tone: 'attention', text: 'Waiting to be fetched' })
     expect(waits('room', 'updating')).toEqual({ tone: 'bad', text: 'The disk is full' })
     expect(waits('wrenway_trial').text).toBe("Waiting for Wrenway's trial to end")
     expect(waits('hardware', 'starting').text, 'the box itself is only starting').toBe('Starting…')
@@ -66,6 +67,7 @@ describe('versionLine', () => {
     expect(versionLine(plugin())).toEqual({ tone: 'plain', text: '1.1.0' })
     expect(versionLine(plugin({ failed: '1.2.0' }))).toEqual({ tone: 'attention', text: "1.2.0 didn't work. 1.1.0 runs." })
     expect(versionLine(plugin({ failed: '1.2.0', stage: 'not_working' })).text, 'it doesn’t run').toBe('1.1.0')
+    expect(versionLine(plugin({ version_withdrawn: true }))).toEqual({ tone: 'attention', text: '1.1.0 was withdrawn' })
     expect(versionLine(plugin({ withdrawn: true }))).toEqual({ tone: 'attention', text: '1.1.0, no longer updated' })
   })
 
@@ -92,6 +94,7 @@ describe('rowLine', () => {
   it('has trouble win over an update, and both over what a plugin that is well says', () => {
     expect(rowLine(plugin({ update: '1.2.0', stage: 'not_working' })).text).toBe('Not working')
     expect(rowLine(plugin({ update: '1.2.0' })).text).toBe('Update available')
+    expect(rowLine(plugin({ update: '1.2.0', version_withdrawn: true })).text).toBe('1.1.0 was withdrawn')
     expect(rowLine(plugin({ withdrawn: true })).text).toBe('No longer updated')
     expect(rowLine(says('well', 'Connected')).text).toBe('Connected')
   })
@@ -124,14 +127,16 @@ describe('the list', () => {
     expect(onOffer.map((p) => p.id)).toEqual(['d', 'c'])
   })
 
-  it('says why none is on offer, the same while the router tries again', () => {
-    expect(noOffers(undefined, false, false)?.text).toBe('Fetching the list…')
-    expect(noOffers('checking', false, false)?.text).toBe('Fetching the list…')
-    expect(noOffers('unreachable', true, false)?.text).toBe("The list couldn't be fetched")
-    expect(noOffers('checking', true, false)?.text).toBe("The list couldn't be fetched")
-    expect(noOffers('known', false, false)?.text).toBe('No plugins on offer.')
-    expect(noOffers('unreachable', true, true)?.text).toBe("The list couldn't be fetched")
-    expect(noOffers('known', false, true), 'the installed ones are all there is').toBeNull()
-    expect(noOffers('checking', false, true), 'they may be, and nothing moves').toBeNull()
+  it('says why none is on offer', () => {
+    expect(noOffers(undefined, false)?.text).toBe('Fetching the list…')
+    expect(noOffers('checking', false)?.text).toBe('Fetching the list…')
+    expect(noOffers('unreachable', false)?.text).toBe("The list couldn't be fetched")
+    expect(noOffers('unusable', false)?.text).toBe("The list couldn't be used")
+    expect(noOffers('needs_newer_wrenway', false)?.text).toBe('Needs a newer Wrenway')
+    expect(noOffers('known', false)?.text).toBe('No plugins on offer.')
+    expect(noOffers('unreachable', true)?.text).toBe("The list couldn't be fetched")
+    expect(noOffers('known', true), 'the installed ones are all there is').toBeNull()
+    expect(noOffers('checking', true), 'they may be, and nothing moves').toBeNull()
+    expect((['unasked', 'checking', 'known', undefined] as const).some(isWithoutList), 'none of these is trouble').toBe(false)
   })
 })

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
-use wrenway_hal::{PluginActivity, PluginRefusal};
+use wrenway_hal::{PluginActivity, PluginOnDisk, PluginRefusal};
 use wrenway_plugin::{Configuration, Health, Status};
 use wrenway_plugin_file::{
     Listed,
@@ -11,7 +11,7 @@ use wrenway_plugin_file::{
 };
 
 use crate::{
-    plugins::{Live, Offer, Trouble},
+    plugins::{Known, Live, Offer, Trouble},
     resources::{
         Plugin, PluginHealth, PluginLink, PluginSays, PluginSetting, PluginSpec, PluginStage, PluginStatus,
         PluginSuccessor, PluginUndone, PluginWait,
@@ -42,12 +42,10 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
     }
 
     let update = live.updates.get(id).filter(|_| set.is_some());
-    // The version that runs; while another is on trial, the one it is to take the place of.
     let version = live.preferred(id, kept);
     let running = live.running(id);
     let here = version.as_ref().or(running.as_ref());
-    let on_disk = live.on_disk(id);
-    let manifest = on_disk.iter().find(|(v, _)| Some(v) == here).map(|(_, manifest)| *manifest);
+    let manifest = manifest(kept, live, id);
 
     // While the version that runs is stopped for the one to run, neither its answer nor its stops are its successor's.
     let replaced = running.is_some() && running.as_ref() != here;
@@ -101,7 +99,7 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
         let listed = live.index.as_ref()?.plugin(id)?;
         Some(PluginSuccessor { id: id.clone(), name: listed.name.clone() })
     });
-    let words = |from_disk: fn(&wrenway_hal::PluginOnDisk) -> &String, from_index: fn(&Listed) -> &String| {
+    let words = |from_disk: fn(&PluginOnDisk) -> &String, from_index: fn(&Listed) -> &String| {
         manifest.map(from_disk).or(listed.map(from_index)).cloned()
     };
 
@@ -127,10 +125,23 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
             ruled_out: refused.err().map(|refusal| refusal.message().to_owned()),
             says: answer.filter(|_| stage == PluginStage::Running).and_then(|answer| answer.said.as_ref()).map(says),
             withdrawn,
+            version_withdrawn: set.is_some() && here.is_some_and(|here| live.is_withdrawn(id, here)),
             successor,
             settings: if set.is_some() { values(state, &declared, &set_now) } else { vec![] },
         },
     })
+}
+
+/// The manifest of the version of plugin `id` here: the one that runs, or, while another is on trial, the
+/// one it is to take the place of.
+fn manifest<'a>(kept: Option<&KeptPlugin>, live: &'a Live, id: &PluginId) -> Option<&'a PluginOnDisk> {
+    let here = live.preferred(id, kept).or(live.running(id))?;
+    live.on_disk(id).into_iter().find(|(version, _)| *version == here).map(|(_, manifest)| manifest)
+}
+
+/// The settings that the version of plugin `id` here declares; none while there is none here.
+pub fn declared_of(known: &Known, id: &PluginId) -> Vec<Setting> {
+    manifest(known.kept.get(id), &known.live, id).map(|m| declared(&m.settings)).unwrap_or_default()
 }
 
 /// What decides the stage of an installed plugin ([`stage`]).
@@ -481,6 +492,19 @@ mod tests {
     }
 
     #[test]
+    fn a_version_that_was_withdrawn_says_so_while_an_older_one_is_on_offer() {
+        let mut live = running("1.1.0");
+        let shown = |live: &Live| plugin(&state(json!({})), &BTreeMap::new(), live, &id("example")).unwrap().status;
+        assert!(!shown(&live).version_withdrawn);
+
+        let mut all = (*live.index.take().unwrap()).clone();
+        let gone = all.plugins[0].versions.pop().unwrap();
+        all.plugins[0].withdrawn.push(gone.file);
+        live.index = Some(std::sync::Arc::new(all));
+        assert_eq!((shown(&live).version_withdrawn, shown(&live).withdrawn, shown(&live).update), (true, false, None));
+    }
+
+    #[test]
     fn settings_are_shown_and_sent_as_this_version_knows_them() {
         let mut live = running("1.0.0");
         let mut states = live.told.take().unwrap();
@@ -500,7 +524,7 @@ mod tests {
         assert_eq!(now, [("greeting", &json!("Hello")), ("groups", &json!(["visitors"]))]);
         assert!(shown.spec.settings.contains_key("older"), "it stays, for the version that knows it");
 
-        let declared: Vec<Setting> = shown.status.settings.iter().map(PluginSetting::declared).collect();
+        let declared = declared_of(&Known { live, ..Known::default() }, &id("example"));
         let sent = plugin_configuration(&state, &declared, &state.plugins[&id("example")]);
         assert_eq!(sent.text("greeting"), "Hello");
         assert_eq!(sent.settings.len(), 1);

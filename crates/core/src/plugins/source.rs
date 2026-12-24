@@ -59,6 +59,9 @@ pub enum Trouble {
     /// What came isn't what it should be: another try would bring the same.
     #[error("{0}")]
     Refused(String),
+    /// The index is of a format this Wrenway doesn't know.
+    #[error("{0}")]
+    TooNew(String),
     /// The router failed at it: its disk.
     #[error("{0}")]
     Failed(String),
@@ -137,8 +140,13 @@ impl Source {
         while let Some(piece) = reading.next().await? {
             bytes.extend_from_slice(&piece);
         }
-        wrenway_plugin_file::read_index(&bytes[..], &self.trust())
-            .map_err(|e| Trouble::Refused(format!("{INDEX_FILE}: it {e}")))
+        wrenway_plugin_file::read_index(&bytes[..], &self.trust()).map_err(|e| {
+            let why = format!("{INDEX_FILE}: it {e}");
+            match e {
+                Refusal::AnotherFormat(_) => Trouble::TooNew(why),
+                _ => Trouble::Refused(why),
+            }
+        })
     }
 
     /// Fetches the file of `listed`, a version of plugin `id`, into the folder `cache`, checks it, and

@@ -147,7 +147,7 @@ pub enum Operation {
         spec: PluginSpecPatch,
     },
     /// Remove a plugin, as `DELETE /plugins/{id}` does: its data is erased once no confirm window is
-    /// open. Only the root account may.
+    /// open. One installed again in the same changeset keeps it. Only the root account may.
     RemovePlugin {
         #[schema(value_type = String, example = "example")]
         id: PluginId,
@@ -542,13 +542,15 @@ impl Operation {
             Operation::UpdatePlugin { id, spec: patch } => {
                 let current = state.plugins.get(id).ok_or_else(|| not_installed(state, context, id))?;
                 let known = derive_plugin(state, context, id).ok_or_else(|| no_plugin(id.as_str()))?;
-                let (plugin, changed) = crate::plugins::with_settings(state, current, &known, patch)?;
+                let declared = context.plugins.map(|known| derive::declared_of(known, id)).unwrap_or_default();
+                let name = &known.status.name;
+                let (plugin, changed) = crate::plugins::with_settings(state, current, name, &declared, patch)?;
                 if plugin == *current {
                     return Ok(None);
                 }
                 after.plugins.insert(id.clone(), plugin);
                 let labels: Vec<String> = changed.iter().map(|label| format!("\"{label}\"")).collect();
-                format!("Changed {} of plugin \"{}\"", listed(&labels), known.status.name)
+                format!("Changed {} of plugin \"{}\"", listed(&labels), name)
             }
             Operation::RemovePlugin { id } => {
                 if after.plugins.remove(id).is_none() {

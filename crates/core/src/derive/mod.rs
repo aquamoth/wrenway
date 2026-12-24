@@ -41,7 +41,7 @@ pub use infrastructure::{
 };
 pub use internet_off::internet_off;
 pub use networks::networks;
-pub use plugins::{declared as declared_settings, plugin, plugin_configuration, plugins};
+pub use plugins::{declared as declared_settings, declared_of, plugin, plugin_configuration, plugins};
 pub use radius::{doing_radius, radius};
 pub use rate_limits::rate_limits;
 pub use reachability::{activating, admitting, reachability};

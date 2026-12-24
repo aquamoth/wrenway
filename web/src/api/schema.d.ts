@@ -3201,7 +3201,7 @@ export interface components {
          * @description Whether the core has the plugin index.
          * @enum {string}
          */
-        Offers: "unasked" | "checking" | "known" | "unreachable";
+        Offers: "unasked" | "checking" | "known" | "unreachable" | "unusable" | "needs_newer_wrenway";
         /**
          * @description The router's old address, as the request asking sees it (#320): whether it came to the address the
          *     appliance holds in another DHCP server's range once that server is silenced, and how long that
@@ -3505,6 +3505,11 @@ export interface components {
              * @example 1.1.0
              */
             version: string | null;
+            /**
+             * @description Whether the version here was taken back by its makers: a newer one, once there is one, takes its
+             *     place. Told only from an index the router reached since it started.
+             */
+            version_withdrawn: boolean;
             waits_for: components["schemas"]["PluginWait"] | null;
             /**
              * @description Whether it is installed and no longer on offer: it runs on, but is no longer updated. Told only

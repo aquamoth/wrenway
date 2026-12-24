@@ -152,12 +152,12 @@ impl Published {
             *serial += 1;
             *serial
         };
-        self.publishes_as(serial, plugins)
+        self.publishes_index(&Index { format: FORMAT, serial, plugins })
     }
 
-    /// Publishes an index numbered `serial`, of `plugins`: an old one again, say.
-    fn publishes_as(&self, serial: u64, plugins: Vec<Listed>) -> io::Result<()> {
-        let index = write_index(&Index { format: FORMAT, serial, plugins }, &self.key, b"")?;
+    /// Publishes `index`: one of a later format, say.
+    pub fn publishes_index(&self, index: &Index) -> io::Result<()> {
+        let index = write_index(index, &self.key, b"")?;
         let new = self.folder.join("index.new");
         fs::write(&new, index)?;
         fs::rename(new, self.folder.join(INDEX_FILE))

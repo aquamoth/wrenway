@@ -76,6 +76,9 @@ pub struct PluginStatus {
     /// Whether it is installed and no longer on offer: it runs on, but is no longer updated. Told only
     /// from an index the router reached since it started.
     pub withdrawn: bool,
+    /// Whether the version here was taken back by its makers: a newer one, once there is one, takes its
+    /// place. Told only from an index the router reached since it started.
+    pub version_withdrawn: bool,
     /// The plugin that took its place, when it is no longer on offer and has one.
     #[schema(required = true)]
     pub successor: Option<PluginSuccessor>,
@@ -117,7 +120,8 @@ pub enum PluginStage {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PluginWait {
-    /// The internet: its file or the list couldn't be fetched. It is tried again by itself.
+    /// The internet, or whatever else keeps its file or the list from being fetched. It is tried again by
+    /// itself.
     Internet,
     /// Room on the disk.
     Room,
@@ -243,16 +247,5 @@ impl PluginSetting {
             default: setting.default.clone(),
             value,
         }
-    }
-    /// The setting it is, as the plugin's manifest declares it.
-    pub(crate) fn declared(&self) -> Setting {
-        let choice = |o: &PluginOption| Choice { value: o.value.clone(), label: o.label.clone() };
-        let kind = match self.kind {
-            PluginSettingKind::Switch => Kind::Switch,
-            PluginSettingKind::Text => Kind::Text,
-            PluginSettingKind::Choice => Kind::Choice { options: self.options.iter().map(choice).collect() },
-            PluginSettingKind::Groups => Kind::Groups,
-        };
-        Setting { name: self.name.clone(), label: self.label.clone(), kind, default: self.default.clone() }
     }
 }

@@ -105,7 +105,7 @@ async fn a_plugin_is_installed_set_up_updated_and_removed() {
             "summary": "Says hello, and counts how many times it has started.",
             "stage": "on_offer",
             "waits_for": null, "version": null, "to": null, "percent": null, "update": null, "failed": null,
-            "undone": null, "ruled_out": null, "says": null, "withdrawn": false, "successor": null, "settings": []
+            "undone": null, "ruled_out": null, "says": null, "withdrawn": false, "version_withdrawn": false, "successor": null, "settings": []
         }
     });
     assert_eq!(list, json!({ "items": [on_offer], "offers": "known" }));
@@ -347,6 +347,15 @@ async fn clients_hear_whether_the_list_is_there() {
     plugins.published.lists(&Listing::Unreachable).unwrap();
     core.post(CHECK, json!({})).await;
     assert_eq!((live.next().await, live.next().await), (offers("checking"), offers("unreachable")));
+
+    std::fs::write(plugins.published.folder().join("index.tar"), "not an index").unwrap();
+    core.post(CHECK, json!({})).await;
+    assert_eq!((live.next().await, live.next().await), (offers("checking"), offers("unusable")));
+
+    let later = wrenway_plugin_file::Index { format: 2, serial: 1, plugins: vec![] };
+    plugins.published.publishes_index(&later).unwrap();
+    core.post(CHECK, json!({})).await;
+    assert_eq!((live.next().await, live.next().await), (offers("checking"), offers("needs_newer_wrenway")));
 }
 
 #[tokio::test]
@@ -553,6 +562,22 @@ async fn a_plugin_that_stops_again_and_again_doesnt_work_and_comes_back_by_itsel
 
     plugins.host.behaves(&id(), None);
     runs(&core, "1.0.0").await;
+}
+
+#[tokio::test]
+async fn a_plugin_that_doesnt_answer_yet_is_starting_and_then_doesnt_work() {
+    let plugins = PluginBox::new();
+    let core = with_the_list(&plugins).await;
+    plugins.host.behaves(&id(), Some(Program::Hangs));
+    core.post(INSTALL, json!({})).await;
+    core.get_until(LIST, |_| plugins.host.states().plugins.iter().any(|p| p.running.is_some())).await;
+
+    // A call to it gives up after ten seconds.
+    tokio::time::pause();
+    tokio::time::sleep(Duration::from_secs(15)).await;
+    assert_eq!(core.get(EXAMPLE).await.1["status"]["stage"], "starting");
+    tokio::time::sleep(Duration::from_secs(40)).await;
+    assert_eq!(core.get(EXAMPLE).await.1["status"]["stage"], "not_working");
 }
 
 #[tokio::test]

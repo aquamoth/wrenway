@@ -551,13 +551,17 @@ impl Engine {
             let came = setup.source.index(setup.timing.stalled).await;
             // Whoever asked meanwhile is answered by this one too.
             self.live_plugins().index_asked = false;
-            if let Err(e) = came.map_err(|e| e.to_string()).and_then(|index| self.take_index(index, &setup.source)) {
-                tracing::warn!("the plugin index can't be used: {e}");
+            if let Err(e) = came.and_then(|index| self.take_index(index, &setup.source)) {
+                tracing::warn!("the plugin index can't be had: {e}");
                 let mut live = self.live_plugins();
                 let later =
                     Later::after(live.index_later.as_ref(), Trouble::Internet, Instant::now(), setup.timing.again);
                 live.index_later = Some(later);
-                live.offers = Offers::Unreachable;
+                live.offers = match e {
+                    source::Trouble::Unreachable(_) => Offers::Unreachable,
+                    source::Trouble::TooNew(_) => Offers::NeedsNewerWrenway,
+                    source::Trouble::Refused(_) | source::Trouble::Failed(_) => Offers::Unusable,
+                };
             }
             self.announce_plugins();
             self.plugins.checked.send_modify(|count| *count += 1);
@@ -582,15 +586,17 @@ impl Engine {
     /// Takes `index`, which came from `source`, unless it is older than one this router took from the web
     /// before: that one may offer again what was withdrawn since. A folder's isn't counted: its numbers
     /// are of its own, and the project's would be refused after them.
-    pub(super) fn take_index(&self, index: wrenway_plugin_file::Index, source: &Source) -> Result<(), String> {
+    pub(super) fn take_index(&self, index: wrenway_plugin_file::Index, source: &Source) -> Result<(), source::Trouble> {
+        let failed = |e: crate::store::StoreError| source::Trouble::Failed(e.to_string());
         let mut store = self.store();
         if source.is_web() {
-            let newest = store.plugin_index_serial().map_err(|e| e.to_string())?;
+            let newest = store.plugin_index_serial().map_err(failed)?;
             if index.serial < newest {
-                return Err(format!("it is number {}, and this router has seen number {newest}", index.serial));
+                let why = format!("it is number {}, and this router has seen number {newest}", index.serial);
+                return Err(source::Trouble::Refused(why));
             }
             if index.serial > newest {
-                store.save_plugin_index_serial(index.serial).map_err(|e| e.to_string())?;
+                store.save_plugin_index_serial(index.serial).map_err(failed)?;
             }
         }
         let mut live = self.live_plugins();
@@ -740,7 +746,7 @@ impl Engine {
         };
         live.fetches.remove(id);
         let trouble = match why {
-            source::Trouble::Refused(why) => {
+            source::Trouble::Refused(why) | source::Trouble::TooNew(why) => {
                 tracing::error!("plugin {id} {version} can't be used: {why}");
                 live.refused.insert(id.clone(), version.clone());
                 // Another file may be listed since: with a newer index it is tried again.
@@ -803,7 +809,11 @@ impl Engine {
                     let eager = now < asked.eagerly_until || self.live_plugins().updates.contains_key(&id);
                     let wait = if eager { setup.timing.ask_eagerly } else { setup.timing.ask_every };
                     asked.due = if asked.unsent.is_some() { now } else { now + wait };
-                    self.note_answer(&id, &asked.runs.version, said);
+                    // One that hasn't answered yet, and only just started, is starting still.
+                    let starts = said.is_err() && now < asked.eagerly_until;
+                    if !starts || self.live_plugins().answers.contains_key(&id) {
+                        self.note_answer(&id, &asked.runs.version, said);
+                    }
                 }
                 () = until(&mut changed, next.unwrap_or(now + FAR)) => {}
             }

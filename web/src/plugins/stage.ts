@@ -12,11 +12,12 @@ export type Line = { tone: Tone; text: string }
 
 const HEALTH: Record<Schemas['PluginHealth'], Tone> = { well: 'good', attention: 'attention', problem: 'bad' }
 
+const NEEDS_NEWER_WRENWAY: Line = { tone: 'attention', text: 'Needs a newer Wrenway' }
 const DISK_FULL: Line = { tone: 'bad', text: 'The disk is full' }
 
 /** What it waits for, in place of its stage; nothing for the box itself, which is only starting. */
 const WAITS: Record<Schemas['PluginWait'], Line | null> = {
-  internet: { tone: 'attention', text: 'Waiting for the internet' },
+  internet: { tone: 'attention', text: 'Waiting to be fetched' },
   room: DISK_FULL,
   wrenway_trial: { tone: 'busy', text: "Waiting for Wrenway's trial to end" },
   hardware: null,
@@ -43,7 +44,7 @@ export function stateLine({ status }: Plugin): Line {
     case 'withdrawn':
       return { tone: 'bad', text: 'No longer available' }
     case 'needs_newer_wrenway':
-      return { tone: 'attention', text: 'Needs a newer Wrenway' }
+      return NEEDS_NEWER_WRENWAY
     case 'refused':
       return { tone: 'bad', text: "The file couldn't be used" }
     case 'disk_full':
@@ -58,6 +59,9 @@ const UNDONE: Record<Schemas['PluginUndoneWhy'], (version: string) => string> = 
   not_usable: (version) => `${version} couldn't be used.`,
 }
 
+/** The makers took back the version here: the update, once there is one, is the way off it. */
+const withdrawn = (version: string): Line => ({ tone: 'attention', text: `${version} was withdrawn` })
+
 /** The version here, and what is wrong with it: the value of its Version row. */
 export function versionLine({ status }: Plugin): Line {
   const { version, failed, undone } = status
@@ -65,12 +69,13 @@ export function versionLine({ status }: Plugin): Line {
   if (status.withdrawn) return { tone: 'attention', text: `${version}, no longer updated` }
   if (undone && status.stage === 'running') return { tone: 'attention', text: `${UNDONE[undone.why](undone.version)} ${version} runs.` }
   if (failed && status.stage === 'running') return { tone: 'attention', text: `${failed} didn't work. ${version} runs.` }
+  if (status.version_withdrawn) return withdrawn(version)
   return { tone: 'plain', text: version }
 }
 
 /**
- * Its status line in the list: how it is; of one that is well, whether it is no longer updated or has an
- * update; and of one that isn't installed, what it does.
+ * Its status line in the list: how it is; of one that is well, whether it is no longer updated, its version
+ * was withdrawn or it has an update; and of one that isn't installed, what it does.
  */
 export function rowLine(plugin: Plugin): Line {
   const { status } = plugin
@@ -79,6 +84,7 @@ export function rowLine(plugin: Plugin): Line {
   if (state.tone === 'busy' && status.percent !== null) return { ...state, text: `${UNDERWAY[status.stage] ?? state.text} ${status.percent}%` }
   if (state.tone !== 'good') return state
   if (status.withdrawn) return { tone: 'attention', text: 'No longer updated' }
+  if (status.version_withdrawn && status.version) return withdrawn(status.version)
   if (status.update) return { tone: 'plain', text: 'Update available' }
   return state
 }
@@ -106,12 +112,23 @@ export function sections(plugins: Plugin[]): { installed: Plugin[]; onOffer: Plu
   return { installed: byName.filter((p) => p.spec.installed), onOffer: byName.filter((p) => !p.spec.installed) }
 }
 
+/** Why the router doesn't have the list; of the others, it has it or is on its way to it. */
+const NO_LIST: Partial<Record<Schemas['Offers'], Line>> = {
+  unreachable: { tone: 'attention', text: "The list couldn't be fetched" },
+  unusable: { tone: 'attention', text: "The list couldn't be used" },
+  needs_newer_wrenway: NEEDS_NEWER_WRENWAY,
+}
+
+/** Whether the router tried to get the list, and doesn't have it. */
+export const isWithoutList = (offers: Schemas['Offers'] | undefined): boolean => offers !== undefined && offers in NO_LIST
+
 /**
  * The line in place of the ones on offer, while there are none. Beside installed ones only a list that
- * can't be fetched has one: they may be all there is, and a line that comes and goes would move them.
+ * can't be had has one: they may be all there is, and a line that comes and goes would move them.
  */
-export function noOffers(offers: Schemas['Offers'] | undefined, wasUnreachable: boolean, anyInstalled: boolean): Line | null {
-  if (offers === 'known') return anyInstalled ? null : { tone: 'plain', text: 'No plugins on offer.' }
-  if (offers === 'unreachable' || wasUnreachable) return { tone: 'attention', text: "The list couldn't be fetched" }
-  return anyInstalled ? null : { tone: 'busy', text: 'Fetching the list…' }
+export function noOffers(offers: Schemas['Offers'] | undefined, anyInstalled: boolean): Line | null {
+  const trouble = offers && NO_LIST[offers]
+  if (trouble) return trouble
+  if (anyInstalled) return null
+  return offers === 'known' ? { tone: 'plain', text: 'No plugins on offer.' } : { tone: 'busy', text: 'Fetching the list…' }
 }

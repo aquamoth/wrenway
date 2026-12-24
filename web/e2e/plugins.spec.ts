@@ -378,7 +378,7 @@ test('without the internet the list waits, and comes by itself; and so does an i
   await testbed.restartSimulator()
   await testbed.sim('plugin-list', 'unreachable')
   await testbed.startCore()
-  await expect(value(page, 'State')).toHaveText('Waiting for the internet', { timeout: 15_000 })
+  await expect(value(page, 'State')).toHaveText('Waiting to be fetched', { timeout: 15_000 })
   await expect(foot(page)).toHaveText(['Remove'])
   await screenshot(page, 'waiting')
   await testbed.sim('plugin-list', '1.0.0')

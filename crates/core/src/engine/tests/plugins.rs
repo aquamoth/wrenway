@@ -69,7 +69,7 @@ pub(super) async fn only_the_webs_index_is_refused_once_a_newer_one_was_seen() {
     engine.take_index(numbered(900), &folder).unwrap();
     engine.take_index(numbered(5), &web).unwrap();
     engine.take_index(numbered(5), &web).unwrap();
-    assert!(engine.take_index(numbered(4), &web).unwrap_err().contains("has seen number 5"));
+    assert!(engine.take_index(numbered(4), &web).unwrap_err().to_string().contains("has seen number 5"));
     assert_eq!(engine.live_plugins().index.as_ref().unwrap().serial, 5, "what was on offer still is");
     engine.take_index(numbered(4), &folder).unwrap();
 }

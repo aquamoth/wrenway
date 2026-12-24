@@ -6,14 +6,14 @@ use serde::{Deserialize, Serialize};
 use wrenway_upgrade_file::{Reader, Trust, Writer};
 
 use crate::{
-    FORMAT, INDEX, INDEX_PURPOSE, INDEX_SIGNATURE, MOST_FILE, MOST_UNPACKED, Platform, PluginId, Refusal, Version,
+    INDEX, INDEX_PURPOSE, INDEX_SIGNATURE, MOST_FILE, MOST_UNPACKED, Platform, PluginId, Refusal, Version,
     check_sha256, check_words, file_name, parse, read_signed, write_signed,
 };
 
 /// The plugin index.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Index {
-    /// [`FORMAT`].
+    /// [`FORMAT`](crate::FORMAT): a router reads no other.
     pub format: u32,
     /// Higher in every index published: a router refuses one older than the newest it has seen.
     pub serial: u64,
@@ -104,9 +104,6 @@ impl Listed {
 /// empty one). An index that breaks the format's rules, or is larger than a router reads, isn't written.
 pub fn write_index(index: &Index, key: &[u8], signers: &[u8]) -> std::io::Result<Vec<u8>> {
     index.check().map_err(std::io::Error::other)?;
-    if index.format != FORMAT {
-        return Err(std::io::Error::other(format!("an index of format {}, not {FORMAT}", index.format)));
-    }
     let bytes = serde_json::to_vec_pretty(index).expect("an index always serializes");
     let mut writer = Writer::new(Vec::new());
     write_signed(&mut writer, [INDEX, INDEX_SIGNATURE], INDEX_PURPOSE, &bytes, key, signers)?;
@@ -129,7 +126,7 @@ mod tests {
     use wrenway_upgrade_file::{new_key, public_key};
 
     use super::*;
-    use crate::{MOST_DOCUMENT, SIGNERS, sign};
+    use crate::{FORMAT, MOST_DOCUMENT, SIGNERS, sign};
 
     fn version(version: &str, platform: Platform, interface: u32) -> ListedVersion {
         let version: Version = version.parse().unwrap();

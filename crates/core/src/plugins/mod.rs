@@ -17,7 +17,7 @@ use tokio::time::Instant;
 use wrenway_hal::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates, Plugins as Area};
 use wrenway_plugin::{INTERFACES, Status};
 use wrenway_plugin_file::{
-    Index, ListedVersion, Platform,
+    Index, ListedVersion, Platform, file_name,
     settings::{Kind, Setting},
 };
 
@@ -25,7 +25,7 @@ pub use source::{DEFAULT_SOURCE, Source};
 
 use crate::{
     refusal::Refusal,
-    resources::{PluginSetting, PluginUndoneWhy},
+    resources::PluginUndoneWhy,
     state::{Plugin, PluginId, PluginSpecPatch, PluginVersion, State},
     store::KeptPlugin,
 };
@@ -82,8 +82,12 @@ pub enum Offers {
     Checking,
     /// The router has it: what is on offer is as it said when it was last fetched.
     Known,
-    /// It couldn't be fetched, or read, the last time: what is on offer, if anything, is as before.
+    /// It couldn't be fetched the last time. What is on offer, if anything, is as before, here and below.
     Unreachable,
+    /// What came the last time isn't to be used: it isn't signed as it should be, say, or is an old one.
+    Unusable,
+    /// The list is of a format that only a newer Wrenway reads.
+    NeedsNewerWrenway,
 }
 
 /// What the core knows of plugins since it started.
@@ -235,6 +239,12 @@ impl Live {
                 .map_or(Offer::TooNew, Offer::Version),
             _ => Offer::Withdrawn,
         }
+    }
+
+    /// Whether the index says that `version` of plugin `id` was withdrawn, though another may be on offer.
+    pub fn is_withdrawn(&self, id: &PluginId, version: &PluginVersion) -> bool {
+        let listed = self.index.as_ref().and_then(|index| index.plugin(id));
+        listed.is_some_and(|listed| listed.withdrawn.contains(&file_name(id, version, Platform::here())))
     }
 
     /// What the HAL last told of plugin `id`.
@@ -431,22 +441,23 @@ impl Known {
     }
 }
 
-/// `current`, a plugin in `state` that clients see as `known`, with the settings `patch` changes, and the
-/// label of each one changed. Only the settings its version here declares can be set, each to a value of
-/// its kind; what another version declared stays as it is.
+/// `current`, the plugin `named` so in `state`, with the settings `patch` changes, and the label of each one
+/// changed. Only the settings its version here has `declared` can be set, each to a value of its kind; what
+/// another version declared stays as it is.
 pub fn with_settings(
     state: &State,
     current: &Plugin,
-    known: &crate::resources::Plugin,
+    named: &str,
+    declared: &[Setting],
     patch: &PluginSpecPatch,
 ) -> Result<(Plugin, Vec<String>), Refusal> {
-    let declared: Vec<Setting> = known.status.settings.iter().map(PluginSetting::declared).collect();
     let mut plugin = current.clone();
     let mut changed = Vec::new();
     for (name, value) in &patch.settings {
-        let setting = declared.iter().find(|setting| setting.name == *name).ok_or_else(|| {
-            Refusal::invalid("no_such_setting", format!("\"{}\" has no setting {name}.", known.status.name))
-        })?;
+        let setting = declared
+            .iter()
+            .find(|setting| setting.name == *name)
+            .ok_or_else(|| Refusal::invalid("no_such_setting", format!("\"{named}\" has no setting {name}.")))?;
         let Some(value) = value else {
             if plugin.settings.remove(name).is_some() {
                 changed.push(setting.label.clone());
@@ -472,7 +483,7 @@ pub fn with_settings(
 
 #[cfg(test)]
 pub(crate) mod tests {
-    use wrenway_plugin_file::{Listed, file_name};
+    use wrenway_plugin_file::Listed;
 
     use super::*;
 

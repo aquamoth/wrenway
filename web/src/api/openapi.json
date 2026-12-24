@@ -7365,7 +7365,9 @@
           "unasked",
           "checking",
           "known",
-          "unreachable"
+          "unreachable",
+          "unusable",
+          "needs_newer_wrenway"
         ]
       },
       "OldAddress": {
@@ -7791,7 +7793,7 @@
           },
           {
             "type": "object",
-            "description": "Remove a plugin, as `DELETE /plugins/{id}` does: its data is erased once no confirm window is\nopen. Only the root account may.",
+            "description": "Remove a plugin, as `DELETE /plugins/{id}` does: its data is erased once no confirm window is\nopen. One installed again in the same changeset keeps it. Only the root account may.",
             "required": [
               "id",
               "op"
@@ -8094,6 +8096,7 @@
           "ruled_out",
           "says",
           "withdrawn",
+          "version_withdrawn",
           "successor",
           "settings"
         ],
@@ -8197,6 +8200,10 @@
             ],
             "description": "The version that runs, or that will once it can; null while the router has none.",
             "example": "1.1.0"
+          },
+          "version_withdrawn": {
+            "type": "boolean",
+            "description": "Whether the version here was taken back by its makers: a newer one, once there is one, takes its\nplace. Told only from an index the router reached since it started."
           },
           "waits_for": {
             "oneOf": [
