@@ -7,6 +7,8 @@
 // - **"Upgrade to 1.2.0"**, one per upgrade file on a USB stick that the router takes: it opens the
 //   upgrade's sheet.
 //
+// A new release isn't here: the Settings tab offers it.
+//
 // The router doesn't say when a stick comes or goes, so the tab asks every few seconds
 // (system/firmware.ts).
 import { useState } from 'react'
@@ -27,7 +29,7 @@ function seen(): string | null {
 }
 
 export function FirmwareCards() {
-  const firmware = useFirmware()
+  const { firmware } = useFirmware()
   const openSheet = useOpenSheet()
   const [dismissed, setDismissed] = useState(seen)
   if (!firmware?.upgradeable) return null

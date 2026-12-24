@@ -13,9 +13,10 @@ path = "src/main.rs"
 [dependencies]
 wrenway-hal.workspace = true
 wrenway-plugin-file.workspace = true
+wrenway-upgrade-file.workspace = true
 wrenway-snmp = { workspace = true, features = ["agent"] }
 wrenway-varlink.workspace = true
-# A factory GS1900 to adopt (`gs1900`), and the plugins it publishes and runs.
+# A factory GS1900 to adopt (`gs1900`), and the plugins and releases it publishes.
 wrenway-fakes.workspace = true
 async-trait.workspace = true
 clap.workspace = true

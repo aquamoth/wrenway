@@ -32,6 +32,7 @@ mod sessions;
 mod setup;
 mod system;
 mod traffic;
+mod updates;
 mod uploaded_icons;
 mod usage;
 mod wans;

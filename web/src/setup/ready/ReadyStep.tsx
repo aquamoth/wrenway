@@ -5,6 +5,8 @@
 // the page says only what to do once Activate has put the household's Wi-Fi in its place, in one
 // line. The page confirms by itself once it reaches the router again (confirm/confirm.ts).
 //
+// Under what was set is Automatic updates (#399), on unless the owner turns it off here.
+//
 // Activate needs only the admin password: internet is not required, since a router may run in a
 // lab without it, and neither is a WAN. But while another router hands out addresses on the LAN, the
 // appliance refuses it (#318): the button is disabled, and an orange warning card at the top of the
@@ -19,6 +21,8 @@ import { api, isUnreachable } from '../../api/client'
 import { useLive } from '../../api/live'
 import { IN_PLACE, write } from '../../api/write'
 import { ROUTER } from '../../pages/network/tree'
+import { AutomaticUpdates } from '../../system/AutomaticUpdates'
+import { useFirmware } from '../../system/firmware'
 import { useOnePort } from '../onePort'
 import { StepActions, type StepProps } from '../step'
 
@@ -27,6 +31,7 @@ export function ReadyStep({ setup, refresh }: StepProps) {
   // The Wi-Fi, once there is one to configure: the wizard then has its step too.
   const wifi = useLive('wifi')?.[0]
   const onePort = useOnePort()
+  const { firmware, spec, save } = useFirmware()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
   // Activate needs only the admin password.
@@ -57,6 +62,11 @@ export function ReadyStep({ setup, refresh }: StepProps) {
         <Line done={canActivate}>Admin password</Line>
         {wifi && <Line done>{`Wi-Fi ${wifi.spec.name}`}</Line>}
       </ul>
+      {firmware?.upgradeable && spec && (
+        <div className="flex min-h-14 items-center gap-3 border-t border-slate-200">
+          <AutomaticUpdates spec={spec} save={save} />
+        </div>
+      )}
       {wifi && onePort && <p className="my-3 text-sm text-slate-600">After Activate, join the Wi-Fi {wifi.spec.name}, then come back to this page.</p>}
       {wifi && !onePort && <p className="my-3 text-sm text-slate-600">After activation, you can change your Wi-Fi in <strong>Home → Wi-Fi</strong>.</p>}
       {wifi?.status.access_points.includes(ROUTER) && !onePort && <p className="my-3 text-sm text-slate-600">If you joined the router’s setup Wi-Fi, switch to {wifi.spec.name} after Activate and reopen Wrenway. Unless a signed-in device reaches Wrenway within 6½ minutes, setup Wi-Fi returns. A wired device can stay connected.</p>}

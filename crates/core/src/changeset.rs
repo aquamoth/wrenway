@@ -6,8 +6,8 @@
 //!
 //! The writes people make every day are each an [`Operation`]: a change to a device, an access group
 //! created, changed or deleted, a change to the WAN, a schedule created, changed or deleted, an
-//! override of one of its blocks, a change to a switch, an access point or the Wi-Fi, and a plugin
-//! installed, changed or removed. A single
+//! override of one of its blocks, a change to a switch, an access point or the Wi-Fi, a plugin
+//! installed, changed or removed, and a change to what the router updates to. A single
 //! write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is worked out by
 //! the same [`Operation::apply`]; a changeset (`POST /changesets`) makes several in order, all
 //! or none ([`apply_all`]), and they are saved as one revision. So there is one definition of what
@@ -29,10 +29,10 @@ use crate::{
     refusal::Refusal,
     resources::{AnomalySpecPatch, Difference, RevisionId, Wan, WanId},
     state::{
-        AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId,
-        InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, Plugin, PluginId,
-        PluginSpecPatch, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec, WifiSpecPatch,
-        no_plugin,
+        AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, FirmwareSpecPatch, GroupId, GroupSpecPatch,
+        InfrastructureId, InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, Plugin,
+        PluginId, PluginSpecPatch, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec,
+        WifiSpecPatch, no_plugin,
     },
 };
 
@@ -152,6 +152,9 @@ pub enum Operation {
         #[schema(value_type = String, example = "example")]
         id: PluginId,
     },
+    /// Change which releases the router follows and whether it updates itself, as `PATCH
+    /// /system/firmware` does: only the root account may.
+    UpdateFirmware { spec: FirmwareSpecPatch },
 }
 
 /// What an operation reads besides the state: what the appliance observes, and the time.
@@ -558,6 +561,15 @@ impl Operation {
                 }
                 format!("Removed plugin \"{}\"", plugin_name(state, context, id))
             }
+            Operation::UpdateFirmware { spec: patch } => {
+                let spec = patch.apply_to(&state.firmware);
+                if spec == state.firmware {
+                    return Ok(None);
+                }
+                let summary = spec.summary_since(&state.firmware);
+                after.firmware = spec;
+                summary
+            }
         };
         // Whichever operation names an uploaded image, the store must keep it.
         crate::state::icons::check_kept(state, &after, context.icons)?;
@@ -586,7 +598,7 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// anomaly, that differs from `before` to `after`, as clients would see it then: what people set, and what the
 /// appliance works out from it at `context.now`, with what it observes (`online`) as it is now. In the
 /// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
-/// Wi-Fi, the links, the anomalies, the plugins.
+/// Wi-Fi, the links, the anomalies, the plugins, what the router updates to.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now, infrastructure, checks, readings, handed_over, catalog, .. } = *context;
     let empty = crate::adoption::Catalog::empty();
@@ -643,6 +655,9 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
         let plugins = |state| derive::plugins(state, &known.kept, &known.live);
         let plugins = come_and_go(plugins(before), plugins(after), |plugin| &plugin.id);
         diff.extend(plugins.map(|(id, before, after)| Difference::Plugins { id, before, after }));
+    }
+    if before.firmware != after.firmware {
+        diff.push(Difference::Firmware { before: before.firmware.clone(), after: after.firmware.clone() });
     }
     diff
 }
@@ -730,6 +745,8 @@ enum Touched {
     /// The anomalies the owner accepted.
     Anomalies,
     Plugin(PluginId),
+    /// Which releases the router follows, and whether it updates itself.
+    Firmware,
 }
 
 impl Operation {
@@ -754,6 +771,7 @@ impl Operation {
             Operation::InstallPlugin { id } | Operation::UpdatePlugin { id, .. } | Operation::RemovePlugin { id } => {
                 Touched::Plugin(id.clone())
             }
+            Operation::UpdateFirmware { .. } => Touched::Firmware,
         };
         vec![touched]
     }
@@ -784,6 +802,7 @@ impl Touched {
             Touched::Wifi => a.wifi == b.wifi,
             Touched::Anomalies => a.accepted_anomalies == b.accepted_anomalies,
             Touched::Plugin(id) => a.plugins.get(id) == b.plugins.get(id),
+            Touched::Firmware => a.firmware == b.firmware,
         }
     }
 
@@ -800,6 +819,7 @@ impl Touched {
             Touched::Wifi => "the Wi-Fi".into(),
             Touched::Anomalies => "the anomalies".into(),
             Touched::Plugin(id) => format!("plugin {id}"),
+            Touched::Firmware => "the router's updates".into(),
         }
     }
 }

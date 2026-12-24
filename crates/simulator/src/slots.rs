@@ -2,7 +2,9 @@
 //! what the HAL's `Firmware` tells, and how an upgrade, going back, a trial's end and a restart
 //! change them. Pure: the world holds one, and restarts the box when it says so.
 
+use wrenway_fakes::releases::Published;
 use wrenway_hal::{FileRefusal, Firmware, OtherSlot, OtherState, UpgradeFile};
+use wrenway_upgrade_file::compare;
 
 /// The slots, as the box's upgrade record would hold them.
 #[derive(Debug, Clone)]
@@ -64,6 +66,7 @@ impl Slots {
         Firmware {
             upgradeable: !live,
             version: self.version.clone(),
+            takes: Published::takes(),
             trial: self.trial.is_some(),
             other: self.other.clone(),
             files,
@@ -93,9 +96,9 @@ impl Slots {
         self.files.clear();
     }
 
-    /// An upgrade from the file `file` starts: refused as the HAL refuses it, otherwise the version
-    /// it writes.
-    pub fn start_upgrade(&mut self, file: &str, live: bool) -> Result<String, String> {
+    /// An upgrade starts, from the stick's file `file`, or from a file the core fetched, which holds
+    /// the version `fetched`: refused as the HAL refuses it, otherwise the version it writes.
+    pub fn start_upgrade(&mut self, file: &str, fetched: Option<String>, live: bool) -> Result<String, String> {
         if live {
             return Err("not_upgradeable: the box runs live".into());
         }
@@ -105,12 +108,18 @@ impl Slots {
         if self.writing.is_some() {
             return Err("upgrading: an upgrade is being written".into());
         }
-        let found = self.files.iter().find(|f| f.id == file).ok_or(format!("no_such_file: no stick holds {file}"))?;
-        if let Some(why) = self.refusal(found) {
+        let found = match fetched {
+            Some(version) => UpgradeFile { id: file.into(), name: file.into(), version, refused: None },
+            None => {
+                let on_a_stick = self.files.iter().find(|f| f.id == file);
+                on_a_stick.cloned().ok_or(format!("no_such_file: no stick holds {file}"))?
+            }
+        };
+        if let Some(why) = self.refusal(&found) {
             return Err(format!("refused: the box doesn't take {} ({why:?})", found.name));
         }
         self.writing = Some(found.version.clone());
-        Ok(found.version.clone())
+        Ok(found.version)
     }
 
     /// The upgrade being written is cancelled: the box runs on as it was. Refused while none is.
@@ -198,16 +207,6 @@ impl Slots {
     }
 }
 
-/// Two versions in order, number by number (`1.10.0` after `1.9.0`), and as text where they aren't
-/// numbers.
-fn compare(a: &str, b: &str) -> std::cmp::Ordering {
-    let numbers = |v: &str| v.split('.').map(|n| n.parse::<u64>().ok()).collect::<Option<Vec<_>>>();
-    match (numbers(a), numbers(b)) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        _ => a.cmp(b),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -220,7 +219,7 @@ mod tests {
     fn on_trial() -> Slots {
         let mut slots = Slots::running("1.1.0");
         slots.plug("1.2.0", None, None);
-        assert_eq!(slots.start_upgrade("1", false), Ok("1.2.0".into()));
+        assert_eq!(slots.start_upgrade("1", None, false), Ok("1.2.0".into()));
         slots.written();
         slots.boot();
         slots
@@ -245,7 +244,7 @@ mod tests {
                 ("wrenway-1.1.0-sim.img.zst".into(), Some(FileRefusal::Running)),
             ]
         );
-        assert_eq!(slots.start_upgrade("2", false).map_err(|e| e.starts_with("refused:")), Err(true));
+        assert_eq!(slots.start_upgrade("2", None, false).map_err(|e| e.starts_with("refused:")), Err(true));
         assert!(!slots.firmware(true).upgradeable, "a live box takes none");
     }
 
@@ -253,7 +252,7 @@ mod tests {
     fn an_upgrade_boots_the_new_version_on_trial_and_a_pass_keeps_it() {
         let mut slots = on_trial();
         let trial = slots.firmware(false);
-        assert_eq!(slots.start_upgrade("1", false).map_err(|e| e.starts_with("trial:")), Err(true));
+        assert_eq!(slots.start_upgrade("1", None, false).map_err(|e| e.starts_with("trial:")), Err(true));
 
         assert_eq!(slots.end_trial(true), Ok(false));
 
@@ -306,8 +305,13 @@ mod tests {
     }
 
     #[test]
-    fn versions_compare_number_by_number() {
-        assert_eq!(compare("1.10.0", "1.9.0"), std::cmp::Ordering::Greater);
-        assert_eq!(compare("0.2.0", "0.2.0"), std::cmp::Ordering::Equal);
+    fn a_fetched_file_is_taken_by_the_version_it_holds() {
+        let mut slots = Slots::running("1.1.0-nightly.3");
+
+        let older = slots.start_upgrade("/cache/older", Some("1.1.0-nightly.2".into()), false);
+        let newer = slots.start_upgrade("/cache/newer", Some("1.1.0-nightly.10".into()), false);
+
+        assert_eq!(older.map_err(|e| e.starts_with("refused:")), Err(true));
+        assert_eq!(newer, Ok("1.1.0-nightly.10".into()));
     }
 }

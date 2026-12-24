@@ -3086,7 +3086,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Read the box's system version and its upgrades: the version it runs and whether it is on trial,\nwhat its other slot holds (the previous version, one that failed its trial, or one the owner went\nback from), the upgrade files on the USB sticks plugged in now, each taken or with why not, and\nthe upgrade running, as its job. The HAL doesn't say when a stick comes or goes: a page asks again\nevery few seconds.",
+        "summary": "Read the box's system version and its upgrades: which releases it follows and whether it updates\nitself, the version it runs and whether it is on trial, what its other slot holds (the previous\nversion, one that failed its trial, or one the owner went back from), the newest release as it last\nheard, the upgrade files on the USB sticks plugged in now, each taken or with why not, and\nthe upgrade running, as its job. The HAL doesn't say when a stick comes or goes: a page asks again\nevery few seconds.",
         "operationId": "get_firmware",
         "responses": {
           "200": {
@@ -3094,6 +3094,65 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Firmware"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Change which releases the router follows (`ring`), and whether it and its plugins update by themselves\nat night (`automatic`). The router never goes to an older version by itself: following releases that\nare behind the version running, it waits for a newer one. From Activate on it is a revision. Only the\nroot account may.",
+        "operationId": "update_firmware",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FirmwareUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The box's version and its upgrades, as `GET` answers them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Firmware"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
                 }
               }
             }
@@ -3165,12 +3224,42 @@
         }
       }
     },
+    "/api/v1/system/firmware/check": {
+      "post": {
+        "tags": [
+          "system"
+        ],
+        "summary": "Look for a new release now, as the web UI does when Settings opens. It answers once the router has the\nlist of releases or couldn't get it, or after 5 seconds, as `GET /system/firmware` does: `releases`\nsays which it was. A list a minute old isn't fetched again.",
+        "operationId": "check_firmware",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Firmware"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/system/firmware/upgrade": {
       "post": {
         "tags": [
           "system"
         ],
-        "summary": "Upgrade the box from an upgrade file on a USB stick: it writes the file's version into its other\nslot, checking it as it writes, then restarts into it on trial, keeping it once the trial passes\nand falling back to the version it runs now otherwise. It is a job (`kind: upgrade`, `version`\nthe file's): it answers once writing has started, and `progress` counts the percent written, of\n100, on the `jobs` topic. At 100 the job is done and the box restarts: every client loses the\nappliance until it is back. A failure fails the job, and the box runs on as it was. Only the root\naccount may. It is no revision.",
+        "summary": "Upgrade the box, from an upgrade file on a USB stick or to the newest release, whose file it fetches\nfirst: it writes the version into its other slot, checking it as it writes, then restarts into it on trial, keeping it once the trial passes\nand falling back to the version it runs now otherwise. It is a job (`kind: upgrade`, `version`\nthe file's): it answers once fetching or writing has started, and `progress` counts the percent, of\n100, on the `jobs` topic. At 100 the job is done and the box restarts: every client loses the\nappliance until it is back. A failure fails the job, and the box runs on as it was. Only the root\naccount may. It is no revision.",
         "operationId": "upgrade",
         "requestBody": {
           "content": {
@@ -3224,7 +3313,7 @@
             }
           },
           "422": {
-            "description": "No stick holds that file (`no_such_file`), the box doesn't take it (`file_refused`), the HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "description": "No stick holds that file, or it isn't the newest release any more (`no_such_file`), the box doesn't take it (`file_refused`), the HAL said no otherwise (`hal_failed`), or the appliance can't reach its hardware right now (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3239,7 +3328,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Cancel the upgrade being written: the router stops writing soon after, and its job ends\n`cancelled`; the box runs on as it was, the other slot empty. Once the new version is written\nwhole the box restarts into it, and it is too late. Only the root account may.",
+        "summary": "Cancel the upgrade being fetched or written: the router stops soon after, and its job ends\n`cancelled`; the box runs on as it was, the other slot empty. Once the new version is written\nwhole the box restarts into it, and it is too late. Only the root account may.",
         "operationId": "cancel_upgrade",
         "responses": {
           "202": {
@@ -6027,6 +6116,15 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "Compared": {
+        "type": "string",
+        "description": "What a release is to the version running.",
+        "enum": [
+          "newer",
+          "running",
+          "older"
+        ]
+      },
       "ConfigurationFile": {
         "type": "string",
         "format": "binary",
@@ -6802,6 +6900,29 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Which releases the router follows, and whether it updates itself.",
+            "required": [
+              "before",
+              "after",
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "$ref": "#/components/schemas/FirmwareSpec"
+              },
+              "before": {
+                "$ref": "#/components/schemas/FirmwareSpec"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "firmware"
+                ]
+              }
+            }
           }
         ],
         "description": "One item a changeset would change, before and after."
@@ -6849,15 +6970,58 @@
       },
       "Firmware": {
         "type": "object",
-        "description": "The box's system version and its upgrades (`docs/design/upgrades.md`): what each of its two\nslots holds, and the upgrade files on the USB sticks plugged in. There is one and nobody sets\nanything on it, so it has only its `status`, at its own path.",
+        "description": "The box's system version and its upgrades (`docs/design/upgrades.md`): which releases it follows\nand whether it updates itself, what each of its two slots holds, the newest release, and the\nupgrade files on the USB sticks plugged in. There is one, so it has no id, at its own path.",
         "required": [
+          "spec",
           "status"
         ],
         "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/FirmwareSpec"
+          },
           "status": {
             "$ref": "#/components/schemas/FirmwareStatus"
           }
         }
+      },
+      "FirmwareSpec": {
+        "type": "object",
+        "description": "What people set for the router's versions: which releases it follows, and whether it updates itself.",
+        "properties": {
+          "automatic": {
+            "type": "boolean",
+            "description": "Whether the router and its plugins update by themselves, at night. On until the owner turns it\noff."
+          },
+          "ring": {
+            "$ref": "#/components/schemas/Ring",
+            "description": "Which releases the router follows."
+          }
+        }
+      },
+      "FirmwareSpecPatch": {
+        "type": "object",
+        "description": "A change to it, as a client writes it. A field left out stays as it is.",
+        "properties": {
+          "automatic": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the router and its plugins update by themselves, at night."
+          },
+          "ring": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Ring",
+                "description": "Which releases the router follows."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "FirmwareStatus": {
         "type": "object",
@@ -6882,6 +7046,17 @@
               {
                 "$ref": "#/components/schemas/OtherSlot",
                 "description": "What the other slot holds: null while it holds no version."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "releases": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Releases",
+                "description": "What the router knows of the project's releases: null on a box that takes no upgrades."
               },
               {
                 "type": "null"
@@ -6917,9 +7092,22 @@
             "items": {
               "type": "string"
             },
-            "description": "The versions the box fell back from, or went back from: automatic upgrades will skip them\nuntil a newer one exists."
+            "description": "The versions the box fell back from, or went back from: automatic updates skip them until a\nnewer one exists."
           }
         }
+      },
+      "FirmwareUpdate": {
+        "type": "object",
+        "description": "A change to what the router updates to: the fields of its `spec` to change. Fields left out stay as\nthey are.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/FirmwareSpecPatch"
+          }
+        },
+        "additionalProperties": false
       },
       "Group": {
         "type": "object",
@@ -7837,7 +8025,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/Author",
-                "description": "Who started it; null when nobody was signed in."
+                "description": "Who started it; null when nobody was signed in, or the router did by itself."
               },
               {
                 "type": "null"
@@ -8653,6 +8841,25 @@
                 ]
               }
             }
+          },
+          {
+            "type": "object",
+            "description": "Change which releases the router follows and whether it updates itself, as `PATCH\n/system/firmware` does: only the root account may.",
+            "required": [
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "op": {
+                "type": "string",
+                "enum": [
+                  "update_firmware"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/FirmwareSpecPatch"
+              }
+            }
           }
         ],
         "description": "One change in a changeset: what one single write does, with what it names (the path's id) and\nwhat it sends (its body)."
@@ -9413,7 +9620,7 @@
       },
       "Progress": {
         "type": "object",
-        "description": "How far a job has come: `done` of `total` steps. An install's are its phases; an upgrade's, the\npercent of the new version written, of 100.",
+        "description": "How far a job has come: `done` of `total` steps. An install's are its phases; an upgrade's, the\npercent of the new version written, of 100, the first half fetching it when it is online.",
         "required": [
           "done",
           "total"
@@ -9509,6 +9716,69 @@
           "open": {
             "type": "boolean",
             "description": "Whether the device asking is alone with the router, soon after it started: the router booted\nless than 10 minutes ago, and for a minute at least it has heard this device on one of its\nports and nothing else (no other device, no switch talking, no router upstream); or, on a\nrouter with one port that started with nothing in it, on the setup Wi-Fi it brought back.\nWhile it is, signing in on it moves it into Home whatever its access group, and it may factory\nreset the router without the admin password. Always `false` before the admin password exists,\nand for a request from no device the appliance can tell."
+          }
+        }
+      },
+      "Release": {
+        "type": "object",
+        "description": "A release of Wrenway.",
+        "required": [
+          "id",
+          "version",
+          "published_at",
+          "compared"
+        ],
+        "properties": {
+          "compared": {
+            "$ref": "#/components/schemas/Compared",
+            "description": "What it is to the version running."
+          },
+          "id": {
+            "type": "string",
+            "description": "Which it is, as `POST /system/firmware/upgrade` takes it, when it is `newer`.",
+            "example": "release:1.2.0"
+          },
+          "published_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it was published."
+          },
+          "version": {
+            "type": "string",
+            "example": "1.2.0"
+          }
+        }
+      },
+      "Releases": {
+        "type": "object",
+        "description": "What the router knows of the project's releases, since it started: `POST /system/firmware/check` has it\nlook again.",
+        "required": [
+          "unreachable"
+        ],
+        "properties": {
+          "checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the router last got the list, in its time zone: null when it hasn't since it started.",
+            "example": "2030-01-07T03:00:00-05:00"
+          },
+          "newest": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Release",
+                "description": "The newest of those the router follows (`spec.ring`) that is for this router: null when there is\nnone, or the router hasn't got the list yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unreachable": {
+            "type": "boolean",
+            "description": "Whether the list couldn't be fetched the last time: `newest` is as it was before."
           }
         }
       },
@@ -9688,6 +9958,15 @@
             "example": "Activated"
           }
         }
+      },
+      "Ring": {
+        "type": "string",
+        "description": "Which of the project's releases a router follows.",
+        "enum": [
+          "stable",
+          "nightly",
+          "canary"
+        ]
       },
       "Role": {
         "type": "string",
@@ -10686,7 +10965,7 @@
         "properties": {
           "file": {
             "type": "string",
-            "description": "The `id` of one of `GET /system/firmware`'s `files`.",
+            "description": "The `id` of one of `GET /system/firmware`'s `files`, or of `releases.newest`.",
             "example": "1"
           }
         },

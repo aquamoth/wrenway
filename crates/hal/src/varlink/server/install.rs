@@ -56,7 +56,7 @@ impl InstallInterface {
         Ok(self.0.firmware().await?)
     }
 
-    /// Writes the upgrade file `file` into the other slot and restarts into it on trial. Call it with
+    /// Writes the upgrade file `file`, one plugged in or one at an absolute path, into the other slot and restarts into it on trial. Call it with
     /// `more`: it streams how much is written, and ends as the box restarts, or with an error.
     #[zlink(more)]
     async fn upgrade(

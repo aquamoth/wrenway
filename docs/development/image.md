@@ -101,12 +101,14 @@ cargo xtask upgrade-test            # builds the four images and their upgrade f
 cargo xtask upgrade-test --reuse    # keeps those already built
 cargo xtask upgrade-test --pi       # the same on an emulated Raspberry Pi 5
 cargo xtask upgrade-test --format [--pi]   # one upgrade, of two images
+cargo xtask upgrade-test --fetched [--pi]  # one upgrade, to a release the box fetches
 ```
 
 Which to run:
 
 - **The full run**, on both platforms, for a change to the trial, the fallback, going back, the boot entries or the Pi's selector, the upgrade record, or the stores' copies: what happens after the new slot is written.
 - **`--format`**, on both platforms, for a change to the upgrade file, or to how the box finds, checks, reads or writes it: it builds the debug image and `second` alone, installs (or flashes) the first, upgrades once to `second` from its stick, into slot B, and checks that it is kept after its trial, then both slots and both stores. That shows the box takes the file, writes the slot in the right order and boots it.
+- **`--fetched`**, for a change to how the router fetches a release, or to how the HAL takes a file from the core: as `--format`, but to `newer`, a variant with a version of its own, from a folder on the box that its core takes releases from (`--releases-from`).
 
 It builds the debug image and three variants of it, each a build with a verity hash of its own: `second`, `third`, and `broken`, whose core starts only when the box runs live, so it runs from its stick but never once installed. In QEMU/KVM, on an empty disk, it installs the debug image from its stick, saves the admin password, then plugs in sticks holding the variants' upgrade files, through QMP, and upgrades through the API, as the Settings tab does: `broken` into slot B, which fails its trial, and the box starts the first image again by itself; `second`, kept; going back to the first image, kept, with its own configuration as before; `third`, kept; and `second` into slot A, restarted during its trial, which falls back to `third`. Each boot checks the running image, the boot entries, the slot's store and what `GET /system/firmware` says; at the end SQLite checks both stores, read from the disk's `/var`. The box isn't activated, so its trials pass on health alone; the hands-on lab shows a trial waiting for a routed connection.
 

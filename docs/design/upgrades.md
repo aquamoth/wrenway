@@ -4,10 +4,10 @@ How a box takes a new system version and falls back from a bad one, on every pla
 
 ## The owner's view
 
-- **An upgrade is a file.** The owner copies `wrenway-1.2.0-rpi5.img.zst`, the same file that installs one, onto any USB stick formatted FAT (FAT32, as sticks come; other files beside it are fine), plugs it into the running box, and presses **Upgrade to 1.2.0** on the Settings tab. Nothing is booted from the stick and nothing is flashed but the box's own other slot. Later the same file comes from a browser upload (for disaster recovery) and from the official release location, fetched by the box itself; all three end in the same steps below.
+- **An upgrade is a file.** The owner copies `wrenway-1.2.0-rpi5.img.zst`, the same file that installs one, onto any USB stick formatted FAT (FAT32, as sticks come; other files beside it are fine), plugs it into the running box, and presses **Upgrade to 1.2.0** on the Settings tab. Nothing is booted from the stick and nothing is flashed but the box's own other slot. The box also fetches the same file itself, from the project's releases ("Releases and automatic updates", below); later it comes from a browser upload too (for disaster recovery). All three end in the same steps below.
 - **The box restarts into the new version on trial.** It keeps it once the trial passes, without asking anyone. It falls back to the version it ran before, with the configuration that version had, when a check fails or when it restarts for any reason before the trial passed.
 - **Going back is one step.** From the Settings tab the owner can go back to the version the box ran before, at any time until the next upgrade overwrites it, with that version's configuration as it was then. Changes made since are lost, and the confirmation says so.
-- **A version the box fell back from or went back from is withheld** from automatic upgrades until a newer one exists or the owner upgrades to it again by hand. Automatic upgrades don't exist yet; the record they will read does (below).
+- **A version the box fell back from or went back from is withheld** from automatic upgrades until a newer one exists or the owner upgrades to it again by hand.
 - **The firmware and the configuration go back separately.** A fallback or going back changes both: the other slot holds the version and its configuration as they were. A rollback of the configuration (History, the confirm window) never changes the version. Rolling the configuration back to a revision made before the upgrade is out of scope for now.
 
 What the Settings tab shows, one line per state, and Home as cards, first on the tab (#315, the owner's call, after the first real board):
@@ -16,11 +16,36 @@ What the Settings tab shows, one line per state, and Home as cards, first on the
 | --- | --- | --- |
 | A stick holds a newer file the box takes | **Upgrade to 1.2.0** | the same, a card |
 | A stick holds a file the box refuses | "wrenway-1.2.0-x86-64.img.zst is for another router" (or "isn't signed", "is older than this version", "needs the card written again") | nothing |
+| A newer release of the ring the owner follows | **Upgrade to 1.2.0** | nothing |
+| No newer release | "Up to date", "The newest stable version is 1.1.0" when that is older, or "No stable version yet" | nothing |
+| The releases can't be had | "Couldn't look for new versions since" and when it last could | nothing |
 | On trial | "1.2.0 is on trial" and **Go back to 1.1.0** | "1.2.0 is on trial", amber, opening Go back |
 | Kept, the previous version still there | **Go back to 1.1.0**, confirmed by "Settings changed since the upgrade are lost." | nothing |
 | Fell back | "1.2.0 didn't pass its trial", red | the same, red, "The router went back to 1.1.0.", until **OK** on that browser |
 
 **While it writes, the upgrade takes the whole screen** of every signed-in page, whichever started it, so nobody changes the router meanwhile: "Upgrading to 1.2.0", the percent, and **Cancel**. Then "Restarting…", and, on a box with a Wi-Fi of its own, "If this device leaves the Wi-Fi Copper Den, join it again.", until the router answers again: the page then loads afresh onto Home. A failure says "1.2.0 couldn't be written" and why, with **Back**. **Cancel** (`DELETE /api/v1/system/firmware/upgrade`) stops the writing at its next mebibyte, as any failure would stop it, and the job ends `cancelled`: the box runs on as it was, the file offered again. Once the slot is written whole it is too late (409 `not_writing`). The HAL signals the program (SIGUSR1) rather than stopping its unit, which refuses a manual stop: a stop could cut `sgdisk` short in the disk's partition table.
+
+## Releases and automatic updates
+
+Built in [#399](https://github.com/aquamoth/wrenway/issues/399). Two settings, on the Settings tab under the version, both in the configuration, so a change is a revision, and the root account's alone:
+
+- **Releases: Stable, Nightly or Canary** ([the rings](../development/release.md)), Stable unless changed. The router follows that ring alone. A release candidate is in none of them. Changing the ring never takes the router to an older version: following one that is behind, it waits for a newer version there, and the tab says where that ring is.
+- **Automatic updates**, on from the start and shown on setup's last page: one switch for the router and its plugins.
+
+**Finding a release.** The router fetches the list of releases when an owner opens the Settings tab, and at night when it updates itself; never on its own otherwise. The list is GitHub's own and isn't signed: it only says what to fetch. What makes a file good is what makes one on a stick good, plus that it holds the version it was listed as and is for this box (`Firmware.takes`).
+
+**Fetching.** The core streams the file into its cache on `/var`, a gigabyte at most, when there is room, checks its length, its SHA-256 and its manifest's signature, and hands the HAL its path; the HAL checks it all again as it does a stick's. The upgrade is one job, whose first half is the fetching. A download that breaks off, or is cancelled, leaves nothing and changes nothing.
+
+**By itself**, between 03:00 and 05:00 at home, once the router is activated:
+
+1. **The plugins first**, one at a time, each with its own trial ([`plugins.md`](plugins.md)).
+2. **Then Wrenway**, if its ring has a newer version that isn't withheld. A stable release waits three days after it was published, so that a bad one can be withdrawn; the owner may take it at once by hand.
+
+Nothing begins while a confirm window is open, a job runs, or a plugin or Wrenway is on trial. What couldn't be fetched is tried again that night, ever less often, and the next night. An upgrade an owner cancels isn't tried again that night.
+
+**A quiet night.** An upgrade at 03:00 may find nobody using the internet for hours, so its trial goes on until somebody does (step 3 below). A restart meanwhile, by a power cut, falls back, which says nothing against the version. So the trial leaves a mark (`/var/lib/wrenway-upgrade/quiet`) while the version has been healthy for its three minutes and only waits for a device: the first fallback with that mark withholds nothing, and the version is tried again the next night. The second one withholds it.
+
+The core's side is `crates/core/src/releases.rs` (the list, which release, when) and `crates/core/src/engine/releases.rs` (the doing).
 
 ## The trial
 
@@ -46,7 +71,8 @@ The trial is `wrenway-trial.service`: a long-running service (`Type=exec`), not 
 - **The upgrade record** is the one thing both slots share about upgrades, in `/var/lib/wrenway-upgrade/`, outside both slots' state, since a fallback brings back the old slot's whole store. `wrenway-upgrade` writes it; `wrenway-copy-state` reads whether the trial is going back. It holds:
   - the trial under way, if any: which slot, which version, and whether it is an upgrade or going back (which decides whether its state is copied);
   - each slot's version and what it is: running, on trial, previous (the box may go back to it), failed (it fell back from it), went back from, or empty;
-  - the versions the box fell back from or went back from, which automatic upgrades will withhold. The record states facts; the rule is the core's.
+  - the versions the box fell back from or went back from, which automatic updates skip. The record states facts; the rule is the core's;
+  - the version that fell back in a quiet night, once.
 
   At each boot `wrenway-upgrade boot` (before the core) compares the record with how the box booted: the slot on trial is running and committed, so it is kept and the other becomes previous; or the box booted the other slot, so the trial fell back, that slot is failed and its version joins the withheld ones. It leaves the slots in `/run/wrenway-upgrade/`, where the HAL reads them for the core, which shows them. Each slot's version is its `/usr` partition's label (`wrenway_1.2.0`).
 
@@ -71,7 +97,7 @@ Zstandard, at level 19: the image comes out as small as xz makes it, and unpacks
 ## The steps, on any platform
 
 1. **Find.** A udev rule restarts `wrenway-upgrade-scan.service` whenever a FAT file system on a USB disk comes or goes (and it runs at boot): it lists each `*.img.zst` at the top with mtools, in its sandboxed process, so the kernel never mounts a stick's file system, and reads each file's manifest and signature, unpacking only the image's first mebibyte. The HAL reports each file to the core, as taken or with why not, dropping those on a stick pulled out since.
-2. **Stage.** On the owner's **Upgrade to …** (root account only), the HAL starts `wrenway-upgrade.service` with the file's id, and follows how much it has written. The program streams the file off the stick with mtools again, checks it again, marks the other slot as being written in the record, makes it unbootable first (no boot entry or boot partition may name a half-written slot), then writes each payload, in the image's order, hashing as it writes, synced every 8 MiB, and reading it back past the page cache (the percent counts both, so it follows the disk, not the page cache), sets the partition UUIDs and labels (`sgdisk`, in the disk's table; the kernel's view stays until the restart), and makes the boot part bootable last: a boot partition's first block, held back while the rest was written, or the kernel image's name in the EFI system partition, written under one that can't boot. Any mismatch stops it with the slot left unbootable and the running slot as it was.
+2. **Stage.** On the owner's **Upgrade to …** (root account only), or at night, the HAL starts `wrenway-upgrade.service` with the file's id, or the path of the one the core fetched, and follows how much it has written. The program streams the file off the stick with mtools again, or from `/var`, checks it again, marks the other slot as being written in the record, makes it unbootable first (no boot entry or boot partition may name a half-written slot), then writes each payload, in the image's order, hashing as it writes, synced every 8 MiB, and reading it back past the page cache (the percent counts both, so it follows the disk, not the page cache), sets the partition UUIDs and labels (`sgdisk`, in the disk's table; the kernel's view stays until the restart), and makes the boot part bootable last: a boot partition's first block, held back while the rest was written, or the kernel image's name in the EFI system partition, written under one that can't boot. Any mismatch stops it with the slot left unbootable and the running slot as it was.
 3. **Try.** It records the trial (slot, version, upgrade) and restarts the box into one trial boot of the other slot.
 4. **Trial**, above, and the commit.
 

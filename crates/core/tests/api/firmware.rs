@@ -17,6 +17,7 @@ fn kept() -> Firmware {
     Firmware {
         upgradeable: true,
         version: "1.1.0".into(),
+        takes: "rpi5".into(),
         trial: false,
         other: Some(OtherSlot { version: "1.0.0".into(), state: OtherState::Previous }),
         files: vec![
@@ -56,11 +57,13 @@ async fn the_firmware_is_what_the_hal_tells_with_no_upgrade_running() {
     assert_eq!(status, 200);
     assert_eq!(
         firmware,
-        json!({ "status": {
+        json!({ "spec": { "ring": "stable", "automatic": true }, "status": {
             "upgradeable": true,
             "version": "1.1.0",
             "trial": false,
             "other": { "version": "1.0.0", "state": "previous" },
+            // This core was told of no releases (`updates.rs` has those).
+            "releases": null,
             "files": [
                 { "id": "1", "name": "wrenway-1.2.0-rpi5.img.zst", "version": "1.2.0", "refused": null },
                 { "id": "2", "name": "wrenway-1.2.0-x86-64.img.zst", "version": "1.2.0", "refused": "another_platform" },

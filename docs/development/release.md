@@ -15,6 +15,8 @@ Every official build comes from a commit on `main`, built by CI, and is publishe
 
 Canary, nightly and rc builds are GitHub prereleases, never its *Latest*. Each release holds, for both platforms, the image compressed with Zstandard (`wrenway-0.1.9-x86-64.img.zst`, `wrenway-0.1.9-rpi5.img.zst`), which installs a box and upgrades one, and `SHA256SUMS`. Official builds are of the shipped profile only.
 
+**Routers follow a ring** (stable unless the owner changes it) and take its newest version by themselves at night ([`design/upgrades.md`](../design/upgrades.md#releases-and-automatic-updates)), reading GitHub's list of releases: the tag, when it was published, and the image with its digest. A stable release is taken three days after it was published, so a bad one can be withdrawn meanwhile: delete the GitHub release. A nightly or canary build is taken the next night. No ring offers a release candidate.
+
 ## How a build is published
 
 1. **Canary**, on every push to `main`: `build.yml` builds both platforms' official images (`cargo xtask image [--pi] --official`), and once CI has passed on the commit (`ci-passed.yml`), `publish.yml` publishes them and deletes the older canary builds with their tags. A newer merge cancels an older run.

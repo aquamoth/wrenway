@@ -1,5 +1,6 @@
 //! Upgrades (`docs/design/upgrades.md`): the version the box runs and what its other slot holds, the
-//! upgrade files on its USB sticks, upgrading from one and going back. The HAL does both and checks
+//! upgrade files on its USB sticks, upgrading from one and going back. The project's releases are
+//! [`super::releases`]'s, upgrades to which run as these do once they are fetched. The HAL does both and checks
 //! them again; the core says who may, runs an upgrade as a job, and says no in the API's words.
 //!
 //! **The HAL's refusals** carry a code at the start of their text (`code: why`, as the contract's
@@ -31,7 +32,9 @@ impl Engine {
     pub async fn firmware(&self) -> Result<Firmware, Error> {
         let told = self.told_firmware("it can't tell its version").await?;
         let upgrade = self.held_jobs().list.iter().rev().find(|j| running_upgrade(j)).cloned();
-        Ok(Firmware { status: FirmwareStatus::of(told, upgrade) })
+        let spec = self.store().state()?.firmware;
+        let releases = self.releases_for(&told, &spec);
+        Ok(Firmware { spec, status: FirmwareStatus::of(told, releases, upgrade) })
     }
 
     /// The version the box runs, as the HAL tells it; `None` while no HAL is connected, or it tells
@@ -43,23 +46,26 @@ impl Engine {
 
     /// What the connected HAL tells of the box's firmware now; `what` says what can't be done
     /// without it, for the refusal.
-    async fn told_firmware(&self, what: &str) -> Result<Told, Error> {
+    pub(super) async fn told_firmware(&self, what: &str) -> Result<Told, Error> {
         let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal(what))?;
         hal.firmware().await.map_err(|e| refused_by_hal(e, what))
     }
 
-    /// Upgrades the box from the upgrade file `file` (an id of [`Engine::firmware`]'s files): the HAL
-    /// writes it into the other slot and restarts the box into it, on trial. It is a job of kind
+    /// Upgrades the box from the upgrade file `file` (an id of [`Engine::firmware`]'s files, or of its
+    /// newest release, which is fetched first, in the same job): the HAL writes it into the other slot and restarts the box into it, on trial. It is a job of kind
     /// `upgrade`: it answers once the HAL has started writing, and clients follow `progress`, the
     /// percent written, on the `jobs` topic. At 100 the job is done and the box restarts; a failure
     /// fails it, and the box runs on as it was. Only the root account may (401 `not_signed_in`, 403
     /// `root_only`). Refused on a box that takes no upgrades (409 `not_upgradeable`), while a version
     /// is on trial (409 `on_trial`), while an upgrade runs (409 `upgrading`), for a file no stick
-    /// holds (422 `no_such_file`) and one the box doesn't take (422 `file_refused`). It is no
+    /// nor the newest release holds (422 `no_such_file`) and one the box doesn't take (422 `file_refused`). It is no
     /// revision: the configuration is the same before and after.
     pub async fn upgrade(self: &Arc<Self>, file: &str, by: Option<Author>) -> Result<Job, Error> {
         let by = the_root(by, "upgrade the router")?;
         let told = self.told_firmware("it can't upgrade").await?;
+        if let Some(newest) = self.release_named(&told, file)? {
+            return self.upgrade_to_release(newest, &told, Some(by)).await;
+        }
         let version = taken(&told, file)?.version.clone();
         if self.upgrading.swap(true, std::sync::atomic::Ordering::SeqCst) {
             return Err(upgrading().into());
@@ -86,36 +92,37 @@ impl Engine {
             (hal, at.ok_or_else(|| no_hal("it can't upgrade"))?.timestamp())
         };
         self.upgrade_cancelled.store(false, std::sync::atomic::Ordering::SeqCst);
-        let mut written = hal.upgrade(file).await.map_err(|e| refused_by_hal(e, "it can't upgrade"))?;
-        // A HAL refuses over its socket in the stream's first reply: before a job, so it is the
-        // answer's.
-        let percent = match tokio::time::timeout(FIRST_REPLY_WITHIN, written.next()).await {
-            Ok(Some(Ok(progress))) => progress.percent.min(100),
-            Ok(Some(Err(e))) => return Err(refused_by_hal(e, "it can't upgrade")),
-            Ok(None) => return Err(no_hal("it can't upgrade").into()),
-            Err(_) => 0,
-        };
+        let (written, percent) =
+            begins_writing(&*hal, file).await.map_err(|e| refused_by_hal(e, "it can't upgrade"))?;
         tracing::warn!("upgrading from {running} to {version}, from the upgrade file {file}, as {} asked", by.account);
+        let job = self.upgrade_job(version, Some(by), at, percent);
+        tokio::spawn(self.clone().run_upgrade(job.id.clone(), written, percent, 0));
+        Ok(job)
+    }
+
+    /// The job of an upgrade to `version`, `percent` done, which clients hear of.
+    pub(super) fn upgrade_job(&self, version: &str, by: Option<Author>, at: jiff::Timestamp, percent: u32) -> Job {
         let job = {
             let mut jobs = self.held_jobs();
-            let job = jobs.start(JobKind::Upgrade, 100, Some(by), at);
+            let job = jobs.start(JobKind::Upgrade, 100, by, at);
             let held = jobs.list.iter_mut().find(|j| j.id == job.id).expect("just started");
             held.status.version = Some(version.to_owned());
             held.status.progress.done = percent;
             held.clone()
         };
         self.announce(Changed::Job(job.clone()));
-        tokio::spawn(self.clone().run_upgrade(job.id.clone(), written, percent));
-        Ok(job)
+        job
     }
 
     /// Follows the upgrade of job `id`, percent by percent: done once the new version is written
-    /// whole (100), as the box restarts into it, failed otherwise.
-    async fn run_upgrade(
+    /// whole (100), as the box restarts into it, failed otherwise. What came before the writing took
+    /// `before` percent of the job.
+    pub(super) async fn run_upgrade(
         self: Arc<Self>,
         id: JobId,
         mut written: BoxStream<'static, Result<UpgradeProgress, HalError>>,
         mut percent: u32,
+        before: u32,
     ) {
         let mut failed = None;
         while percent < 100 {
@@ -123,9 +130,8 @@ impl Engine {
                 Some(Ok(progress)) => {
                     percent = progress.percent.min(100);
                     self.change_job(&id, |status| {
-                        let changed = status.progress.done != percent;
-                        status.progress.done = percent;
-                        changed
+                        let done = before + percent * (100 - before) / 100;
+                        std::mem::replace(&mut status.progress.done, done) != done
                     });
                 }
                 Some(Err(e)) => {
@@ -138,26 +144,35 @@ impl Engine {
                 }
             }
         }
-        // A stop after Cancel is the cancel: the HAL stops writing as it is told to.
-        let cancelled = failed.is_some() && self.upgrade_cancelled.load(std::sync::atomic::Ordering::SeqCst);
-        match &failed {
-            Some(_) if cancelled => tracing::warn!("the upgrade is cancelled: the box runs on as it was"),
-            Some(why) => tracing::error!("{why}"),
-            None => tracing::warn!("the upgrade is written: the box restarts into it, on trial"),
-        }
-        self.upgrading.store(false, std::sync::atomic::Ordering::SeqCst);
-        self.change_job(&id, |status| {
-            status.state = match (&failed, cancelled) {
-                (None, _) => JobState::Done,
-                (Some(_), true) => JobState::Cancelled,
-                (Some(_), false) => JobState::Failed,
-            };
-            status.error = failed.filter(|_| !cancelled);
-            true
-        });
+        let ended = match failed {
+            None => {
+                tracing::warn!("the upgrade is written: the box restarts into it, on trial");
+                Ok(JobState::Done)
+            }
+            // A stop after Cancel is the cancel: the HAL stops writing as it is told to.
+            Some(_) if self.upgrade_cancelled.load(std::sync::atomic::Ordering::SeqCst) => Ok(JobState::Cancelled),
+            Some(why) => Err(why),
+        };
+        self.end_upgrade(&id, ended);
     }
 
-    /// Cancels the upgrade being written: the HAL stops writing soon after, and its job ends
+    /// Ends the upgrade of job `id`: done, cancelled, or failed for why.
+    pub(super) fn end_upgrade(&self, id: &JobId, ended: Result<JobState, String>) {
+        match &ended {
+            Ok(JobState::Cancelled) => tracing::warn!("the upgrade is cancelled: the box runs on as it was"),
+            Ok(_) => {}
+            Err(why) => tracing::error!("{why}"),
+        }
+        self.upgrading.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.change_job(id, |status| {
+            status.state = *ended.as_ref().unwrap_or(&JobState::Failed);
+            status.error = ended.err();
+            true
+        });
+        self.updates_changed();
+    }
+
+    /// Cancels the upgrade being fetched or written: the HAL stops writing soon after, and its job ends
     /// `cancelled`, the box running on as it was. Only the root account may (401 `not_signed_in`,
     /// 403 `root_only`). Refused while no upgrade is written (409 `not_writing`), which includes once
     /// it is written whole, as the box restarts into it.
@@ -165,6 +180,10 @@ impl Engine {
         let by = the_root(by, "cancel an upgrade")?;
         if !self.upgrading.load(std::sync::atomic::Ordering::SeqCst) {
             return Err(not_writing().into());
+        }
+        if self.stop_fetching() {
+            tracing::warn!("cancelling the upgrade, as {} asked", by.account);
+            return Ok(());
         }
         let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("it can't cancel the upgrade"))?;
         self.upgrade_cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -196,6 +215,22 @@ impl Engine {
     }
 }
 
+/// Has `hal` begin to write `file`, and gives how much is written, as it goes on, and the percent it began
+/// with. A HAL refuses over its socket in the stream's first reply, so that is waited for.
+pub(super) async fn begins_writing(
+    hal: &dyn Hal,
+    file: &str,
+) -> Result<(BoxStream<'static, Result<UpgradeProgress, HalError>>, u32), HalError> {
+    let mut written = hal.upgrade(file).await?;
+    let percent = match tokio::time::timeout(FIRST_REPLY_WITHIN, written.next()).await {
+        Ok(Some(Ok(progress))) => progress.percent.min(100),
+        Ok(Some(Err(e))) => return Err(e),
+        Ok(None) => return Err(HalError::Unreachable("it went away".into())),
+        Err(_) => 0,
+    };
+    Ok((written, percent))
+}
+
 /// Whether `job` is an upgrade that runs now.
 fn running_upgrade(job: &Job) -> bool {
     job.status.kind == JobKind::Upgrade && job.status.state == JobState::Running
@@ -213,16 +248,20 @@ pub(super) fn the_root(by: Option<Author>, what: &str) -> Result<Author, Refusal
 
 /// The upgrade file `file` among what the HAL `told`, when the box takes it; why not otherwise.
 fn taken<'a>(told: &'a Told, file: &str) -> Result<&'a wrenway_hal::UpgradeFile, Refusal> {
-    if !told.upgradeable {
-        return Err(not_upgradeable());
-    }
-    if told.trial {
-        return Err(on_trial());
-    }
+    may_upgrade(told)?;
     let found = told.files.iter().find(|f| f.id == file).ok_or_else(|| no_such_file(file))?;
     match found.refused {
         Some(why) => Err(Refusal::invalid("file_refused", format!("{} {}.", found.name, refused_because(why)))),
         None => Ok(found),
+    }
+}
+
+/// Refused on a box that takes no upgrades, or runs a version on trial, as it `told`.
+pub(super) fn may_upgrade(told: &Told) -> Result<(), Refusal> {
+    match (told.upgradeable, told.trial) {
+        (false, _) => Err(not_upgradeable()),
+        (true, true) => Err(on_trial()),
+        (true, false) => Ok(()),
     }
 }
 
@@ -247,7 +286,7 @@ fn on_trial() -> Refusal {
     Refusal::conflict("on_trial", "The version running is on trial: wait until it is kept, or go back.")
 }
 
-fn upgrading() -> Refusal {
+pub(super) fn upgrading() -> Refusal {
     Refusal::conflict("upgrading", "The router is upgrading already.")
 }
 
@@ -259,13 +298,13 @@ fn no_previous() -> Refusal {
     Refusal::conflict("no_previous", "There is no previous version to go back to.")
 }
 
-fn no_such_file(file: &str) -> Refusal {
+pub(super) fn no_such_file(file: &str) -> Refusal {
     Refusal::invalid("no_such_file", format!("No USB stick holds the upgrade file {file:?}: plug it in again."))
 }
 
 /// The HAL's error `e`, as the API says it (the module's table); `what` says what can't be done
 /// while the HAL can't be reached.
-fn refused_by_hal(e: HalError, what: &str) -> Error {
+pub(super) fn refused_by_hal(e: HalError, what: &str) -> Error {
     let message = match e {
         HalError::Unreachable(_) => return no_hal(what).into(),
         HalError::Failed(message) => message,

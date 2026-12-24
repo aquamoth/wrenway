@@ -21,7 +21,8 @@
 //! resource at a time), `changesets`, `window` (rollback, the confirm window and the revert
 //! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
 //! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
-//! install's), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
+//! install's), `firmware` (upgrades), `releases` (the versions online, and the router updating itself
+//! at night), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
 //! `readings` (reading the switches and access points over SNMP), `counting` (what everything sent and
 //! received) and `hal` (the HAL
 //! connecting, going away, and what it observes). This file keeps the engine's fields and locks,
@@ -57,6 +58,8 @@
 //!   beside the store included, never with another;
 //! - `tally` (a plain lock) guards what everything sent and received ([`Tally`]), its file beside the
 //!   store included, held only for quick, blocking calls, never with another;
+//! - `releases` holds two plain locks (what is known of the releases, and what stops the download
+//!   running), held only to read or change them, never with another;
 //! - `plugins` holds two plain locks (what is known of the plugins, and what clients last heard of them),
 //!   held only to read or change them, never with another but `store`, which is taken first.
 //!
@@ -96,6 +99,7 @@ mod locating;
 mod log;
 mod plugins;
 mod readings;
+mod releases;
 mod resources;
 mod setup;
 mod system;
@@ -315,6 +319,8 @@ pub struct Engine {
     upgrading: std::sync::atomic::AtomicBool,
     /// Whether the upgrade running was cancelled: its job then ends `cancelled`, not failed.
     upgrade_cancelled: std::sync::atomic::AtomicBool,
+    /// The project's releases of Wrenway (`releases`).
+    releases: releases::Releases,
     /// The latest revert nobody dismissed yet, as kept next to the store ([`crate::revert_notice`]),
     /// read from there once the core names its files.
     revert_notice: Mutex<Option<RevertNotice>>,
@@ -467,6 +473,7 @@ impl Engine {
             installing: std::sync::atomic::AtomicBool::new(false),
             upgrading: std::sync::atomic::AtomicBool::new(false),
             upgrade_cancelled: std::sync::atomic::AtomicBool::new(false),
+            releases: releases::Releases::default(),
             revert_notice: Mutex::new(None),
             handoffs: Mutex::new(BTreeMap::new()),
             adoptions: Mutex::new(Adoptions::default()),

@@ -12,6 +12,7 @@ pub mod firmware;
 pub mod install;
 pub mod plugins;
 pub mod ports;
+pub mod releases;
 pub mod snmp;
 
 use std::sync::Arc;
@@ -31,6 +32,7 @@ pub struct Control {
     install: install::InstallInterface,
     firmware: firmware::FirmwareInterface,
     plugins: plugins::PluginsInterface,
+    releases: releases::ReleasesInterface,
 }
 
 impl Control {
@@ -43,7 +45,8 @@ impl Control {
             snmp: snmp::SnmpInterface(world.clone()),
             install: install::InstallInterface(world.clone()),
             firmware: firmware::FirmwareInterface(world.clone()),
-            plugins: plugins::PluginsInterface(world),
+            plugins: plugins::PluginsInterface(world.clone()),
+            releases: releases::ReleasesInterface(world),
         }
     }
 }

@@ -180,6 +180,15 @@ impl Engine {
         let state = self.store().state()?;
         if let Some(version) = self.known_plugins()?.may_update(&state, id)? {
             tracing::info!("plugin {id} is updated to {version}, as {} asked", by.account);
+            self.start_plugin_update(id, version);
+        }
+        self.plugins_changed();
+        self.plugin_in(&state, id)
+    }
+
+    /// Has the task update plugin `id` to `version`, which it may ([`Known::may_update`]).
+    pub(super) fn start_plugin_update(&self, id: &PluginId, version: PluginVersion) {
+        {
             let mut live = self.live_plugins();
             live.later.remove(id);
             live.refused.remove(id);
@@ -187,7 +196,6 @@ impl Engine {
             live.updates.insert(id.clone(), Update::to(version));
         }
         self.plugins_changed();
-        self.plugin_in(&state, id)
     }
 
     /// Refuses `operations` that only the root account may make, made by another.
@@ -196,6 +204,7 @@ impl Engine {
             match operation {
                 Operation::InstallPlugin { .. } => the_root(by.cloned(), "install plugins")?,
                 Operation::RemovePlugin { .. } => the_root(by.cloned(), "remove plugins")?,
+                Operation::UpdateFirmware { .. } => the_root(by.cloned(), "change how the router updates")?,
                 _ => continue,
             };
         }
@@ -952,7 +961,7 @@ async fn call(
 }
 
 /// Waits until something changed, or it is `next`.
-async fn until(changed: &mut watch::Receiver<u64>, next: Instant) {
+pub(super) async fn until(changed: &mut watch::Receiver<u64>, next: Instant) {
     tokio::select! {
         // The engine holds the sender, so it never ends.
         _ = changed.changed() => {}
@@ -962,7 +971,7 @@ async fn until(changed: &mut watch::Receiver<u64>, next: Instant) {
 
 /// Makes `folder` when it isn't there, and empties it: what was being fetched when the core stopped is
 /// fetched again.
-fn emptied(folder: &std::path::Path) -> std::io::Result<()> {
+pub(super) fn emptied(folder: &std::path::Path) -> std::io::Result<()> {
     std::fs::create_dir_all(folder)?;
     for entry in std::fs::read_dir(folder)? {
         let entry = entry?;

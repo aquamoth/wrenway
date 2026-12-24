@@ -22,7 +22,7 @@ A new system version reaches a box as one signed file per platform, `wrenway-<ve
 
 ## Consequences
 
-- The HAL keeps one thing across boots: the upgrade record, beside both slots' state, since a fallback brings back the old slot's store. It reports what each slot holds; the core decides what to show and, later, what to withhold.
+- The HAL keeps one thing across boots: the upgrade record, beside both slots' state, since a fallback brings back the old slot's store. It reports what each slot holds; the core decides what to show, and what automatic updates skip.
 - The HAL's sandbox gains write access to its own disk's boot and other-slot partitions (ADR 0002).
 - A release needs a signing key and someone who holds it, settled with release metadata (map 4); until then builds are signed with a development key.
 - A Pi card flashed before this must be flashed again, settings included.

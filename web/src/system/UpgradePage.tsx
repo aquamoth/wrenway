@@ -4,7 +4,7 @@
 // topic):
 //
 // - **Writing**: "Upgrading to 1.2.0", the percent written and read back, and Cancel, which stops the
-//   writing (`DELETE /api/v1/system/firmware/upgrade`): the job ends cancelled, and the daily view is
+//   writing, and the fetching of a release before it (`DELETE /api/v1/system/firmware/upgrade`): the job ends cancelled, and the daily view is
 //   back as it was.
 // - **Restarting**: once it is written whole the box restarts into it, on trial. The page says
 //   "Restarting…" and, on a router with a Wi-Fi, to join that Wi-Fi again should the device leave it
@@ -94,7 +94,7 @@ function Writing({ percent }: { percent: number }) {
         <div className="h-full rounded-full bg-blue-600 transition-[width] motion-reduce:transition-none" style={{ width: `${percent}%` }} />
       </div>
       <p className="mt-2 text-center text-lg font-semibold">{percent}%</p>
-      <p className="mt-8 text-slate-600">Leave the router and its USB stick as they are until it restarts.</p>
+      <p className="mt-8 text-slate-600">Leave the router and any USB stick as they are until it restarts.</p>
       <div className="mt-auto pb-6">
         <ActionBar actions={[{ label: cancelling ? 'Cancelling…' : 'Cancel', pending: cancelling, onClick: cancel }]} />
       </div>

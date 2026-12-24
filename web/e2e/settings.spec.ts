@@ -29,7 +29,7 @@ test('one page that scrolls as a whole: the everyday rows first, the danger zone
   const page = await settingsTab(testbed)
 
   const rows = page.getByRole('main').getByRole('button')
-  await expect(rows).toHaveText([/Download configuration/, /Restart/, /Plugins/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
+  await expect(rows).toHaveText(['Stable', 'Nightly', 'Canary', /Download configuration/, /Restart/, /Plugins/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
   const zone = page.getByRole('region', { name: 'Danger zone' })
   await expect(zone.getByRole('button')).toHaveText([/Restore a configuration/, /Factory reset/])
   await expect(page.getByRole('main').getByRole('link'), 'the licences, under it all').toHaveText(['Open-source licences'])
@@ -52,7 +52,7 @@ test('a router too small for plugins has no Plugins row', async ({ testbed }) =>
   const page = await settingsTab(testbed)
 
   const rows = page.getByRole('main').getByRole('button')
-  await expect(rows).toHaveText([/Download configuration/, /Restart/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
+  await expect(rows).toHaveText(['Stable', 'Nightly', 'Canary', /Download configuration/, /Restart/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
   await screenshot(page, 'settings-no-plugins')
 })
 

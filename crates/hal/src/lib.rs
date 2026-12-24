@@ -106,7 +106,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 52;
+pub const CONTRACT_VERSION: u32 = 53;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -361,8 +361,10 @@ pub trait Hal: Send + Sync {
         Ok(Firmware::default())
     }
 
-    /// Writes the upgrade file `file` (an [`UpgradeFile::id`] from [`Hal::firmware`]) into the other
-    /// slot, checked as it is written, and restarts the box into it once, on trial (`docs/design/upgrades.md`).
+    /// Writes the upgrade file `file` into the other slot, checked as it is written, and restarts the
+    /// box into it once, on trial (`docs/design/upgrades.md`). `file` is an [`UpgradeFile::id`] from
+    /// [`Hal::firmware`], or the absolute path of a file the core fetched to the box's disk, which the
+    /// HAL checks as one on a stick, and leaves to the core to delete.
     /// It streams how much is written, and ends as the box restarts. A failure ends the stream with an
     /// error and leaves the box running as it was, the other slot empty. Refused for a file the box
     /// doesn't take, while the box runs a trial, and on a box that isn't upgradeable.

@@ -512,6 +512,7 @@ impl Engine {
         // new address may not have, by the new one (#197).
         let before = state.as_ref().ok().and_then(|state| self.shown_in(state).ok());
         let earlier = self.clock().replace(reading).map(|r| r.now);
+        self.updates_changed();
         let state = state?;
         log::blocks(&state, earlier.as_ref(), self.now().as_ref());
         let mut changed = differences((&state, earlier.as_ref()), (&state, self.now().as_ref()));

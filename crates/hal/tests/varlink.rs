@@ -892,6 +892,7 @@ fn two_slots() -> Firmware {
     Firmware {
         upgradeable: true,
         version: "0.2.0".into(),
+        takes: "rpi5".into(),
         trial: false,
         other: Some(OtherSlot { version: "0.1.0".into(), state: OtherState::Previous }),
         files: vec![

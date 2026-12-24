@@ -44,8 +44,8 @@ pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionSt
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
 pub use system::{
-    CardProblem, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
-    OtherState, Recovery, RecoveryStatus, System, SystemStatus, UpgradeFile,
+    CardProblem, Compared, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
+    OtherState, Recovery, RecoveryStatus, Release, Releases, System, SystemStatus, UpgradeFile,
 };
 pub use traffic::{
     Amount, DeviceBytes, GroupBytes, PortBytes, PortsReading, TrafficHistory, TrafficReading, TrafficSeries, Usage,
