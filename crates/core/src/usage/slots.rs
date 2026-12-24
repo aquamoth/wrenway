@@ -4,7 +4,7 @@ use crate::resources::Amount;
 
 /// A slot of the lately kept tier, in seconds: 5 minutes.
 pub(super) const FIVE_MINUTES: i64 = 300;
-/// A slot of the tier kept for ever, in seconds.
+/// A slot of the tier kept for ever, or for a year on a small disk ([`super::room`]), in seconds.
 pub(super) const HOUR: i64 = 3600;
 pub(super) const DAY: i64 = 86_400;
 

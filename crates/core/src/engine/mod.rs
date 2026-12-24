@@ -362,9 +362,9 @@ pub struct Engine {
     count_soon: tokio::sync::Notify,
     /// Which device has each hardware address, as last worked out, and which change it goes by
     /// ([`Engine::whose_addresses`]).
-    addresses: Mutex<Option<(u64, Arc<counting::Addresses>)>>,
+    addresses: Mutex<Option<(usize, Arc<counting::Addresses>)>>,
     /// How many times clients were told of a change to the devices or the access groups.
-    devices_changed: std::sync::atomic::AtomicU64,
+    devices_changed: std::sync::atomic::AtomicUsize,
     /// The plugins (`plugins`).
     plugins: plugins::Plugins,
 }
@@ -480,7 +480,7 @@ impl Engine {
             traffic_watched: Mutex::new(None),
             count_soon: tokio::sync::Notify::new(),
             addresses: Mutex::new(None),
-            devices_changed: std::sync::atomic::AtomicU64::new(0),
+            devices_changed: std::sync::atomic::AtomicUsize::new(0),
             plugins: plugins::Plugins::default(),
         })
     }
