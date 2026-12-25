@@ -672,6 +672,123 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
     assert!(adoption_of(&engine, &id).unwrap().radio.is_none(), "its Wi-Fi is set no more");
 }
 
+/// The same access point, whose Wi-Fi puts each device on its group's VLAN by the list the router
+/// hands it (#434), as an OpenWrt with its factory packages does: every Wi-Fi it was set to, and
+/// whether a hand changed it since the last.
+struct ListApDriver {
+    ap: SshApDriver,
+    set_to: Mutex<Vec<adoption::HouseholdWifi>>,
+    by_hand: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl Driver for ListApDriver {
+    fn manifest(&self) -> DriverManifest {
+        let mut manifest = self.ap.manifest();
+        manifest.models[0].wifi = Some(WifiCapabilities {
+            group_vlans: FeatureSupport::Supported,
+            fast_handover: FeatureSupport::Supported,
+            restores_hand_edits: true,
+            reads_clients: false,
+        });
+        manifest
+    }
+
+    async fn recognise(&self, reach: &adoption::Reach) -> Result<Recognised, String> {
+        self.ap.recognise(reach).await
+    }
+
+    async fn read(&self, reach: &adoption::Reach, creds: &Credentials) -> DriverRead {
+        self.ap.read(reach, creds).await
+    }
+
+    async fn check(&self, reach: &adoption::Reach, creds: &Credentials) -> Result<(), DriverCheckFailure> {
+        self.ap.check(reach, creds).await
+    }
+
+    async fn session(&self, reach: &adoption::Reach) -> Box<dyn Session> {
+        self.ap.session(reach).await
+    }
+
+    async fn configure_wifi(
+        &self,
+        _reach: &adoption::Reach,
+        _password: &str,
+        house: &adoption::HouseholdWifi,
+    ) -> Result<Option<adoption::WifiApplied>, Failure> {
+        let mut set_to = self.set_to.lock().unwrap();
+        let house = adoption::HouseholdWifi { moved_stations: vec![], ..house.clone() };
+        let changed = self.by_hand.swap(false, std::sync::atomic::Ordering::SeqCst) || set_to.last() != Some(&house);
+        if changed {
+            set_to.push(house);
+        }
+        Ok(Some(adoption::WifiApplied { changed, group_vlans: true, fast_handover: true }))
+    }
+}
+
+#[tokio::test]
+pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_moves_and_only_a_hand_edit_is_restored() {
+    let ap = Arc::new(SshApState {
+        host_key: Mutex::new("ssh-ed25519-sha256:aaa".into()),
+        password: Mutex::new(SSH_AP_FACTORY_PW.into()),
+        steps_run: Mutex::new(Vec::new()),
+        engine: OnceLock::new(),
+    });
+    let driver =
+        Arc::new(ListApDriver { ap: SshApDriver(ap.clone()), set_to: Mutex::default(), by_hand: Default::default() });
+    let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
+    engine
+        .adopts_with(Arc::new(Registry::new().with_driver(driver.clone()).with_reached_within(Duration::from_secs(2))));
+    let _ = ap.engine.set(Arc::downgrade(&engine));
+    engine.connected(MockHal::new(), BOX.to_vec()).await.unwrap();
+    engine.save_password(PASSWORD, None, None).await.unwrap();
+    engine.observed(online_at(SSH_AP_MAC, &SSH_AP_IP.to_string())).await.unwrap();
+    engine.asked_all().await;
+    engine.observed(super::wiring::heard(&[(SSH_AP_MAC, 2)])).await.unwrap();
+    engine.read_infrastructure().await.unwrap();
+    let id = found_items(&engine)[0].id.clone();
+    let job = engine.adopt(&id, None, false).await.unwrap();
+    assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
+    engine.activate(root()).await.unwrap();
+    engine.observed(lease(TABLET, "tablet")).await.unwrap();
+    let vlan = |id: GroupId| engine.store().state().unwrap().groups[&id].vlan.unwrap();
+    let (home, untrusted) = (vlan(GroupId::home()), vlan(GroupId::untrusted()));
+    {
+        let mut store = engine.store();
+        let mut state = store.state().unwrap();
+        state.wifi = Some(WifiSpec {
+            name: "Example Home".into(),
+            password: "long enough password".into(),
+            country: None,
+            on_screen: true,
+        });
+        store.save_state(&state).unwrap();
+    }
+    let tablets =
+        |house: &adoption::HouseholdWifi| house.stations.iter().find(|s| s.hardware_address == TABLET).map(|s| s.vlan);
+    let radio = || adoption_of(&engine, &id).unwrap().radio.unwrap();
+
+    engine.sync_wifi().await.unwrap();
+    let first = driver.set_to.lock().unwrap().last().cloned().unwrap();
+    assert_eq!((tablets(&first), first.default_vlan), (Some(untrusted), Some(untrusted)));
+    assert_eq!((radio().current, radio().group_vlans), (true, Some(true)));
+
+    let tablet = engine.devices().unwrap().into_iter().find(|d| d.spec.name == "tablet").unwrap().id;
+    engine.update_device(&tablet, &move_to(GroupId::home()), root(), None).await.unwrap();
+    engine.sync_wifi().await.unwrap();
+    assert_eq!(tablets(driver.set_to.lock().unwrap().last().unwrap()), Some(home));
+    assert!(!radio().restored, "the router's own change");
+
+    driver.by_hand.store(true, std::sync::atomic::Ordering::SeqCst);
+    engine.sync_wifi().await.unwrap();
+    assert!(radio().restored, "somebody else's");
+
+    // A device that connects on it is no evidence against it: it never asks RADIUS.
+    let at = "2030-01-01T00:00:00Z".parse().unwrap();
+    engine.store().record_connected_unasked(&id, at).unwrap();
+    assert!(engine.anomalies().unwrap().is_empty());
+}
+
 /// An adopted access point that shows another host key at a reading (#314), as one reset to another
 /// key or replaced: never signed in to with the password kept for it, which stays in the state, it is
 /// read as one never adopted, offered again, and adopted again under its new key.

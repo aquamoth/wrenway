@@ -24,7 +24,7 @@ use crate::{
     adoption::{
         AdoptionPlan, Adoptions, Catalog, Driver, DriverManifest, FactoryProbe, Failure, ManagedOn, ModelSpec, Reach,
         ReadAuth, Registry, Resumed, Retry, Running, Session, StepPhase, StepSpec, WifiCapabilities, Work,
-        household_wifi, http::Connector,
+        http::Connector,
     },
     resources::{AdoptionState, JobStep},
 };
@@ -827,8 +827,9 @@ impl Engine {
     ) -> Result<(), Failure> {
         let state =
             self.store().state().map_err(|e| Failure::new(format!("the router's settings couldn't be read: {e}")))?;
-        let (Some(spec), Some(house)) =
-            (state.wifi.as_ref().map(crate::state::WifiSpec::for_access_points), household_wifi(&state, Vec::new()))
+        let house =
+            self.household_wifi(&state).map_err(|e| Failure::new(format!("the devices couldn't be read: {e}")))?;
+        let (Some(spec), Some(house)) = (state.wifi.as_ref().map(crate::state::WifiSpec::for_access_points), house)
         else {
             return Ok(());
         };
@@ -841,8 +842,10 @@ impl Engine {
                 Ok(Ok(None)) => Err(Failure::new("it didn't answer")),
                 Ok(Ok(Some(applied))) => Ok(applied),
             }?;
-        let status = super::wifi::radio_status(caps, None, &spec, Ok(&applied));
-        self.adoptions().radios.insert(id.clone(), (spec, status));
+        let status = super::wifi::radio_status(caps, None, &spec, false, Ok(&applied));
+        let mut live = self.adoptions();
+        live.radios.insert(id.clone(), (spec, status));
+        live.wifi_set.insert(id.clone(), house);
         Ok(())
     }
 
