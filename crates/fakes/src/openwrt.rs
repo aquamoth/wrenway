@@ -8,7 +8,11 @@
 //!   don't grant root, each change staged in the session
 //!   that made it. `apply` with rollback
 //!   applies them, and puts them all back unless `confirm` comes within its timeout, as OpenWrt does.
-//! - **The board** (`system board`): OpenWrt 25.12.6.
+//! - **The board** (`system board`): OpenWrt 25.12.6, until upgraded.
+//! - **An upgrade** (#416), as LuCI makes one and OpenWrt 25.12 was seen to in a virtual machine: the
+//!   image goes up through `cgi-upload`, is checked (`validate_firmware_image`, `sysupgrade --test`)
+//!   and installed (`sysupgrade`), which keeps the settings, the password and the certificate, and
+//!   leaves the packages the image has.
 //!
 //! Its first boot is a four-port switch's, as OpenWrt's switch build (the `realtek` target) makes it:
 //! the VLAN-aware bridge `switch`, `lan1` to `lan4` untagged on its one bridge VLAN, VLAN 1
@@ -18,7 +22,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde_json::{Map, Value, json};
@@ -61,6 +65,14 @@ pub enum Fault {
     Save,
     /// Its package manager can't reach OpenWrt's feed: `update` fails (#214).
     NoFeed,
+    /// It has no `rpc-sys packagelist` (#416) until `luci-app-attendedsysupgrade` is installed.
+    NoPackageList,
+    /// It finds every image invalid.
+    RefusesImage,
+    /// An upgrade fails: it starts again on the version it had.
+    KeepsOldFirmware,
+    /// An upgrade breaks it: it never answers again.
+    BrokenByUpgrade,
 }
 
 /// A UCI section: its type, whether it is anonymous, its options.
@@ -123,6 +135,13 @@ struct Inner {
     packages: BTreeSet<String>,
     /// What its forwarding table learned beyond its own addresses: each hardware address's port.
     learned: BTreeMap<String, u32>,
+    /// Its release and revision, as its board tells them.
+    version: (String, String),
+    /// The image put on it, until it is installed or it starts again.
+    uploaded: Option<Vec<u8>>,
+    /// How long a restart for an upgrade takes, and until when it is down for one: answering nothing.
+    restart_takes: Duration,
+    down_until: Option<Instant>,
 }
 
 /// A fake OpenWrt. A clone is the same device.
@@ -201,6 +220,10 @@ impl OpenWrt {
                 to_arm: None,
                 packages: BTreeSet::new(),
                 learned: BTreeMap::new(),
+                version: (VERSION.into(), REVISION.into()),
+                uploaded: None,
+                restart_takes: Duration::from_millis(300),
+                down_until: None,
             })),
         }
     }
@@ -211,6 +234,11 @@ impl OpenWrt {
 
     pub fn fail_at(&self, fault: Fault) {
         self.inner().faults.insert(fault);
+    }
+
+    /// It no longer fails at `fault`.
+    pub fn heal(&self, fault: Fault) {
+        self.inner().faults.remove(&fault);
     }
 
     /// Its rollback runs out by itself, after the time its apply gave, as a real one's does: for the
@@ -338,12 +366,78 @@ impl OpenWrt {
         self.power_cycle();
     }
 
+    /// It runs `version`, as one that came with it, or was upgraded by hand.
+    pub fn set_version(&self, version: &str) {
+        self.inner().version = (version.into(), "r1-abc".into());
+    }
+
+    /// The version it runs.
+    pub fn version(&self) -> String {
+        self.inner().version.0.clone()
+    }
+
+    /// Every restart for an upgrade takes `takes` from now on.
+    pub fn restarts_in(&self, takes: Duration) {
+        self.inner().restart_takes = takes;
+    }
+
+    /// Installs the image put on it, as `sysupgrade` does: it goes down, and is back on it.
+    fn sysupgrade(&self, image: &[u8]) {
+        let Some(image) = crate::makers::read_image(image, "openwrt") else { return };
+        {
+            let mut inner = self.inner();
+            inner.log.push(format!("sysupgrade {}", image.version));
+            let broken = inner.faults.contains(&Fault::BrokenByUpgrade);
+            let takes = if broken { Duration::from_secs(1 << 30) } else { inner.restart_takes };
+            inner.down_until = Some(Instant::now() + takes);
+            if !inner.faults.contains(&Fault::KeepsOldFirmware) {
+                inner.version = (image.version, "r2-def".into());
+                inner.packages = image.packages.into_iter().collect();
+            }
+        }
+        self.power_cycle();
+    }
+
+    fn down(&self) -> bool {
+        self.inner().down_until.is_some_and(|until| Instant::now() < until)
+    }
+
+    /// LuCI's upload (`cgi-io`): the file of a signed-in session, kept at the path it names.
+    fn upload(&self, body: &[u8]) -> String {
+        let reply = |status: &str, body: Value| {
+            let body = body.to_string();
+            format!("HTTP/1.0 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len())
+        };
+        let field = |name: &str| {
+            let head = format!("name=\"{name}\"");
+            let at = body.windows(head.len()).position(|w| w == head.as_bytes())?;
+            let start = at + body[at..].windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+            let end = start + body[start..].windows(4).position(|w| w == b"\r\n--")?;
+            Some(body[start..end].to_vec())
+        };
+        let mut inner = self.inner();
+        let session = field("sessionid").map(|s| String::from_utf8_lossy(&s).into_owned()).unwrap_or_default();
+        if !inner.sessions.contains_key(&session) || field("filename").as_deref() != Some(b"/tmp/firmware.bin") {
+            return reply("403 Forbidden", json!({ "message": "Upload failed", "failure": [1, "Forbidden"] }));
+        }
+        let Some(file) = field("filedata") else {
+            return reply("400 Bad Request", json!({ "message": "Upload failed", "failure": [22, "Invalid"] }));
+        };
+        let mut sha256 = wrenway_upgrade_file::Sha256::default();
+        sha256.update(&file);
+        let told = json!({ "size": file.len(), "checksum": "0", "sha256sum": sha256.finish() });
+        inner.log.push("cgi-upload".into());
+        inner.uploaded = Some(file);
+        reply("200 OK", told)
+    }
+
     /// It loses power and starts again on what it last saved (confirmed): at its first boot, its
     /// root password none again, while nothing was saved.
     pub fn power_cycle(&self) {
         {
             let mut inner = self.inner();
             inner.pending = None;
+            inner.uploaded = None;
             inner.sessions.clear();
             match inner.saved.clone() {
                 Some(saved) => inner.running = saved,
@@ -480,6 +574,16 @@ impl OpenWrt {
 
     async fn connection(&self, mut stream: impl AsyncRead + AsyncWrite + Unpin) {
         let Some((head, body)) = read_request(&mut stream).await else { return };
+        if self.down() {
+            return;
+        }
+        if head.starts_with("POST /cgi-bin/cgi-upload ") {
+            let answer = self.upload(&body);
+            let _ = stream.write_all(answer.as_bytes()).await;
+            let _ = stream.shutdown().await;
+            return;
+        }
+        let body = String::from_utf8_lossy(&body).into_owned();
         let unreached = {
             let mut inner = self.inner();
             // The request came in on its uplink; a busy port's device sent meanwhile too.
@@ -512,6 +616,13 @@ impl OpenWrt {
             Err(_) => json!({ "jsonrpc": "2.0", "id": null, "error": { "code": -32700, "message": "Parse error" } }),
         };
         self.tell_moved();
+        // Its answer to the call that installs it was sent off before it goes down.
+        if answer["result"] == json!([7]) {
+            let image = self.inner().uploaded.take();
+            if let Some(image) = image {
+                self.sysupgrade(&image);
+            }
+        }
         let to_arm = self.inner().to_arm.take();
         if let Some(after) = to_arm {
             self.arm_rollback(after);
@@ -531,8 +642,8 @@ impl OpenWrt {
 
     /// LuCI at `target` (#214), as its ucode dispatcher answers: its sign-in form at `/cgi-bin/luci/`,
     /// which sets the session's cookie, and luci-app-commands' `admin/system/commands/run/<id>`,
-    /// which runs the command kept in `luci` for a signed-in session. Only `bridge -j fdb show` runs:
-    /// the bridge's own addresses and what it learned.
+    /// which runs the command kept in `luci` for a signed-in session. Only `bridge -j fdb show`
+    /// runs, with the bridge's own addresses and what it learned, and `iperf3 -s`, which serves nothing.
     fn luci(&self, head: &str, target: &str, body: &str) -> String {
         let reply = |status: &str, headers: &str, body: &str| {
             format!("HTTP/1.0 {status}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
@@ -584,7 +695,12 @@ impl OpenWrt {
             .and_then(|(_, s)| s.options.get("command").and_then(Value::as_str).map(str::to_string));
         let Some(command) = command else { return reply("404 No such command", "", "") };
         inner.log.push(format!("luci command {id}"));
-        let (exitcode, stdout, stderr) = if command != "/usr/sbin/bridge -j fdb show" {
+        let (exitcode, stdout, stderr) = if command.starts_with("/usr/bin/iperf3 -s ") {
+            match inner.packages.contains("iperf3") {
+                true => (0, String::new(), String::new()),
+                false => (127, String::new(), "/usr/bin/iperf3: not found".into()),
+            }
+        } else if command != "/usr/sbin/bridge -j fdb show" {
             (127, String::new(), format!("{command}: not found"))
         } else if !inner.packages.contains("ip-bridge") {
             (127, String::new(), "/usr/sbin/bridge: not found".into())
@@ -701,6 +817,7 @@ impl OpenWrt {
             ("file", "stat") => {
                 let installed = match arg("path").as_str() {
                     "/usr/sbin/bridge" => inner.packages.contains("ip-bridge"),
+                    "/usr/bin/iperf3" => inner.packages.contains("iperf3"),
                     "/usr/share/ucode/luci/controller/commands.uc" => inner.packages.contains("luci-app-commands"),
                     "/etc/modules.d/nft-bridge" => inner.packages.contains("kmod-nft-bridge"),
                     _ => false,
@@ -743,21 +860,58 @@ impl OpenWrt {
                 }
                 Called::Result(0, Some(inner.devices()))
             }
-            ("system", "board") => Called::Result(
-                0,
-                Some(json!({
-                    "hostname": "OpenWrt",
-                    "model": "Example 4-port switch",
-                    "board_name": "example,switch-4",
-                    "release": {
-                        "distribution": "OpenWrt",
-                        "version": VERSION,
-                        "revision": REVISION,
-                        "target": "x86/64",
-                        "description": format!("OpenWrt {VERSION} {REVISION}"),
-                    },
-                })),
-            ),
+            ("system", "board") => {
+                let (version, revision) = &inner.version;
+                Called::Result(
+                    0,
+                    Some(json!({
+                        "hostname": "OpenWrt",
+                        "model": "Example 4-port switch",
+                        "board_name": "example,switch-4",
+                        "rootfs_type": "squashfs",
+                        "release": {
+                            "distribution": "OpenWrt",
+                            "version": version,
+                            "revision": revision,
+                            "target": "x86/64",
+                            "description": format!("OpenWrt {version} {revision}"),
+                        },
+                    })),
+                )
+            }
+            ("rpc-sys", "packagelist")
+                if inner.faults.contains(&Fault::NoPackageList)
+                    && !inner.packages.contains("luci-app-attendedsysupgrade") =>
+            {
+                Called::Denied
+            }
+            ("rpc-sys", "packagelist") => {
+                let first = ["base-files", "luci-base", "rpcd-mod-rpcsys"].map(str::to_string);
+                let all = first.into_iter().chain(inner.packages.iter().cloned());
+                let packages: Map<String, Value> = all.map(|name| (name, json!("1.0-r1"))).collect();
+                Called::Result(0, Some(json!({ "packages": packages })))
+            }
+            ("system", "validate_firmware_image") => {
+                let valid = inner.takes_uploaded(&arg("path"));
+                Called::Result(
+                    0,
+                    Some(json!({ "tests": { "fwtool_device_match": valid }, "valid": valid, "forceable": false,
+                        "allow_backup": true })),
+                )
+            }
+            ("file", "exec") if arg("command") == "/sbin/sysupgrade" => {
+                let params: Vec<&str> =
+                    args["params"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+                match params.as_slice() {
+                    ["--test", path] => {
+                        let code = if inner.takes_uploaded(path) { 0 } else { 1 };
+                        Called::Result(0, Some(json!({ "code": code, "stderr": "" })))
+                    }
+                    // It goes down before the command ends: rpcd answers a timeout.
+                    [path] if inner.takes_uploaded(path) => Called::Result(7, None),
+                    _ => Called::Result(0, Some(json!({ "code": 1, "stderr": "Image check failed." }))),
+                }
+            }
             ("luci", "setPassword") => {
                 inner.log.push("setPassword".into());
                 if arg("username") != "root" {
@@ -770,6 +924,14 @@ impl OpenWrt {
                     return Called::Lost;
                 }
                 Called::Result(0, Some(json!({ "result": true })))
+            }
+            // One with a radio (`lay_out_as_an_access_point`) has full wpad, and its radio is up as soon as
+            // it is configured.
+            ("luci", "getFeatures") if inner.running.contains_key("wireless") => {
+                Called::Result(0, Some(json!({ "hostapd": { "eap": true, "11r": true, "acs": true } })))
+            }
+            ("luci-rpc", "getWirelessDevices") if inner.running.contains_key("wireless") => {
+                Called::Result(0, Some(inner.radios()))
             }
             ("uci", method) => inner.uci(session, method, args),
             _ => Called::Denied,
@@ -813,6 +975,13 @@ enum Called {
 }
 
 impl Inner {
+    /// Whether the image put on it at `path` is one it takes.
+    fn takes_uploaded(&self, path: &str) -> bool {
+        path == "/tmp/firmware.bin"
+            && !self.faults.contains(&Fault::RefusesImage)
+            && self.uploaded.as_ref().is_some_and(|image| crate::makers::read_image(image, "openwrt").is_some())
+    }
+
     /// `network.device status`, as netifd answers it: each front port, its link and speed (`1000F`)
     /// and its received-packet count, and the bridge with its VLAN device.
     fn devices(&self) -> Value {
@@ -855,6 +1024,28 @@ impl Inner {
         );
         all.insert("switch.1".into(), json!({ "type": "VLAN", "up": true, "carrier": true }));
         Value::Object(all)
+    }
+
+    /// Each radio, with the networks it serves, as LuCI tells them.
+    fn radios(&self) -> Value {
+        let wireless = self.running.get("wireless").into_iter().flatten();
+        let (radios, serves): (Vec<_>, Vec<_>) = wireless.partition(|(_, s)| s.kind == "wifi-device");
+        let on = |s: &Section| s.options.get("disabled").and_then(Value::as_str) != Some("1");
+        let told = radios.into_iter().map(|(radio, device)| {
+            let interfaces: Vec<Value> = serves
+                .iter()
+                .filter(|(_, s)| s.kind == "wifi-iface" && s.options.get("device") == Some(&json!(radio)) && on(s))
+                .map(|(_, s)| {
+                    json!({
+                        "ifname": format!("{radio}-ap0"),
+                        "config": s.options,
+                        "iwinfo": { "ssid": s.options.get("ssid"), "channel": 6 },
+                    })
+                })
+                .collect();
+            (radio.clone(), json!({ "up": on(device), "interfaces": interfaces }))
+        });
+        Value::Object(told.collect())
     }
 
     fn uci(&mut self, session: &str, method: &str, args: &Value) -> Called {
@@ -1045,7 +1236,7 @@ impl OpenWrt {
 }
 
 /// The head and the body of the one HTTP request on `stream`.
-async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<(String, String)> {
+async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<(String, Vec<u8>)> {
     let mut bytes = Vec::new();
     let mut buffer = [0u8; 4096];
     let head_end = loop {
@@ -1071,10 +1262,7 @@ async fn read_request(stream: &mut (impl AsyncRead + Unpin)) -> Option<(String, 
         }
         bytes.extend_from_slice(&buffer[..n]);
     }
-    Some((
-        String::from_utf8_lossy(&bytes[..head_end]).into_owned(),
-        String::from_utf8_lossy(&bytes[head_end..]).into_owned(),
-    ))
+    Some((String::from_utf8_lossy(&bytes[..head_end]).into_owned(), bytes[head_end..].to_vec()))
 }
 
 /// The VLAN its management is on by `configs`, off the LAN: its interface `lan` on its bridge's VLAN

@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          pattern: package-*
+          pattern: package-${{ inputs.version }}-*
           path: dist
           merge-multiple: true
       - name: Checksums

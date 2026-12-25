@@ -12,7 +12,7 @@ use wrenway_fakes::zyxel_nwa::{Fault, Lockout, ZyxelNwa as Fake};
 use crate::{
     MODEL, NO_LOGIN_ADDRESS, ZyxelNwa,
     cli::{self, Config, Mode},
-    ssh, wifi,
+    speed, ssh, wifi,
 };
 
 macro_rules! transcript {
@@ -887,4 +887,102 @@ fn on_v7_12_its_factory_settings_and_an_adopted_unit_read_as_on_v7_10() {
     assert_eq!(crate::settled(&running), Ok(()));
     assert_eq!(running.block("wlan-ssid-profile wrenway").unwrap().value("data-forward"), Some("localbridge"));
     assert!(running.slots().iter().all(|(_, slot)| slot.has("activate") && slot.has("ssid profile 1 wrenway")));
+}
+
+// --- Newer firmware (#416) ----------------------------------------------------------------------
+
+/// Zyxel's zip with the image of `holds`, in a folder of its own.
+fn zyxels_file(holds: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let folder = tempfile::tempdir().unwrap();
+    let makers = wrenway_fakes::makers::Makers::in_folder(&folder.path().join("makers")).unwrap();
+    makers.zyxel_holding(MODEL, "V7.12(ACGE.1)", "October 22, 2026", holds).unwrap();
+    let published = folder.path().join("makers/download.zyxel.com/NWA50AX_PRO/firmware");
+    let zip = std::fs::read_dir(published).unwrap().next().unwrap().unwrap().path();
+    let file = folder.path().join("firmware");
+    std::fs::rename(zip, &file).unwrap();
+    (folder, file)
+}
+
+/// Reads it until it answers: it, back from its restart.
+async fn back(driver: &ZyxelNwa, reach: &Reach) -> wrenway_adoption::DriverRead {
+    for _ in 0..200 {
+        let read = driver.read(reach, &creds(Some(PASSWORD))).await;
+        if read.reading.is_some() {
+            return read;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("it never came back");
+}
+
+#[tokio::test]
+async fn an_adopted_unit_takes_zyxels_image_over_ftp_with_tls_and_keeps_its_password() {
+    let (fake, driver, reach) = adopted().await;
+    let (_folder, file) = zyxels_file("V7.12(ACGE.1)");
+    driver.install_firmware(&reach, &creds(Some(PASSWORD)), &file).await.unwrap();
+    let read = back(&driver, &reach).await;
+    assert_eq!(read.reading.unwrap().firmware.as_deref(), Some("V7.12(ACGE.1)"));
+    assert!(!fake.ftp_on(), "its restart turned the server off again");
+}
+
+#[tokio::test]
+async fn an_image_the_unit_refuses_leaves_it_as_it_was_with_its_ftp_server_off() {
+    let (fake, driver, reach) = adopted().await;
+    let before = fake.version();
+    let (_folder, file) = zyxels_file("V7.12(ACGE.1)");
+    fake.fail_at(Fault::RefusesImage);
+    let refused = driver.install_firmware(&reach, &creds(Some(PASSWORD)), &file).await.unwrap_err();
+    assert!(refused.0.contains("refused the image"), "{refused}");
+    assert!(!fake.ftp_on(), "turned off again");
+    assert_eq!(fake.version(), before);
+
+    std::fs::write(&file, b"<html>not a zip</html>").unwrap();
+    let refused = driver.install_firmware(&reach, &creds(Some(PASSWORD)), &file).await.unwrap_err();
+    assert!(refused.0.contains("couldn't be unpacked"), "{refused}");
+    let wrong = driver.install_firmware(&reach, &creds(Some("not-its-password")), &file).await;
+    assert!(wrong.is_err());
+}
+
+// --- Speed tests (#417) -------------------------------------------------------------------------
+
+#[test]
+fn its_iperf_server_says_what_the_driver_waits_for() {
+    let captured = transcript_v712!("iperf.txt");
+    let started = captured.find(&format!("Router# {}", speed::SERVER)).unwrap();
+    let (stands, ran) = (captured.find(speed::STANDS).unwrap(), captured.find(speed::RAN).unwrap());
+    let run = captured.find("0.00-4.00").unwrap();
+    assert!(started < stands && stands < run && run < ran, "it stands, runs, then takes the next");
+    assert!(captured[ran..].contains(speed::TAKEN));
+    assert!(captured.contains("Router(config)# iperf server\n% (after 'terminal'): Parse error"), "not there");
+}
+
+#[tokio::test]
+async fn an_adopted_unit_serves_each_direction_of_a_speed_test_in_a_session_of_its_own() {
+    let (fake, driver, reach) = adopted().await;
+    let manifest = driver.manifest();
+    let measured: Vec<_> = manifest.models.iter().filter(|m| m.speed_test).collect();
+    assert!(measured.len() == 1 && measured[0].matches(MODEL), "only the model that was measured");
+
+    assert_eq!(driver.serve_speed_test(&reach, PASSWORD).await.unwrap(), 5201);
+    assert!(fake.iperf_stands());
+    // The second waits for the first one's run to end, and its session with it.
+    assert_eq!(driver.serve_speed_test(&reach, PASSWORD).await.unwrap(), 5201);
+    assert_eq!(fake.iperf_starts(), 2);
+    for _ in 0..200 {
+        if !fake.iperf_stands() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!fake.iperf_stands(), "gone once its run is over");
+    assert!(fake.saved(), "nothing on it changed");
+}
+
+#[tokio::test]
+async fn a_unit_that_cant_serve_a_speed_test_says_why() {
+    let (fake, driver, reach) = adopted().await;
+    fake.fail_at(Fault::Refuse("iperf".into()));
+    let refused = driver.serve_speed_test(&reach, PASSWORD).await.unwrap_err();
+    assert!(refused.0.contains("`iperf server` didn't start: % (after 'iperf'): Parse error"), "{refused}");
+    assert!(driver.serve_speed_test(&reach, "not-its-password").await.is_err());
 }

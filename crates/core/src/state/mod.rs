@@ -146,6 +146,13 @@ pub struct State {
     /// found back at its factory settings. Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub retries: std::collections::BTreeMap<String, AdoptionRetry>,
+    /// The last upgrade of each adopted switch or access point that failed (#416), by hardware address
+    /// (lowercase): kept from just before the device begins to install it, so a restart of the router in
+    /// the middle of it tells too, until one works. As `retries`, it tells the device as it is now, so a
+    /// rollback, a revert or a restore keeps the one there is now. Left out of the document while there
+    /// are none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub failed_upgrades: std::collections::BTreeMap<String, FailedUpgrade>,
     /// The anomalies the owner accepted as the household's proper configuration, which closes them
     /// (see [`AnomalyKey`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -321,6 +328,23 @@ pub struct AdoptionRetry {
     /// What the router last saw of it while it waited for it on the Infrastructure network.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_seen: Option<String>,
+}
+
+/// An upgrade of an adopted switch or access point that didn't work (#416).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedUpgrade {
+    /// The version it was to run.
+    pub version: String,
+    /// Why it failed; `None` for one the router restarted in the middle of.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub why: Option<String>,
+}
+
+impl FailedUpgrade {
+    /// Why it failed, for people.
+    pub fn why(&self) -> &str {
+        self.why.as_deref().unwrap_or("the router restarted meanwhile")
+    }
 }
 
 /// Where an adoption reached a device: at `address`, through the HAL's relay to its factory address

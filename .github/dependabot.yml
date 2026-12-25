@@ -1,0 +1,24 @@
+# Dependabot's security updates alone: a pull request for each language when a crate or a web package
+# has an advisory that a newer version fixes, all of them in one. No updates for their own sake
+# (open-pull-requests-limit: 0). security.yml merges a green one by itself
+# (docs/development/release.md, "Rebuilds with security fixes").
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 0
+    groups:
+      crates:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: npm
+    directory: /web
+    schedule:
+      interval: daily
+    open-pull-requests-limit: 0
+    groups:
+      web:
+        applies-to: security-updates
+        patterns: ["*"]

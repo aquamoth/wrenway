@@ -12,7 +12,8 @@ use wrenway_hal::{
     FileRefusal, Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
     InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PluginActivity, PluginOnDisk, PluginRefusal,
     PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest,
-    RateLimits, Reachability, Relay, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
+    RateLimits, Reachability, Relay, SpeedPhase, SpeedProgress, Time, UpgradeFile, UpgradeProgress, Upstream,
+    UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -1276,4 +1277,45 @@ async fn each_devices_byte_counts_cross_the_socket_with_its_group() {
 
     assert_eq!(served.client().device_counters().await.unwrap(), devices);
     assert_eq!(mock.calls(), vec![Call::DeviceCounters]);
+}
+
+#[tokio::test]
+async fn a_speed_test_streams_how_fast_it_runs_and_what_each_phase_measured() {
+    let mock = MockHal::new();
+    mock.set_internet_speed(Ok((12_000, 500_000_000, 90_000_000)));
+    mock.set_node_speed("192.0.2.30", Ok((940_000_000, 910_000_000)));
+    let served = Served::start(mock.clone());
+    let client = served.client();
+    let measured = |items: Vec<Result<SpeedProgress, HalError>>| {
+        items.into_iter().map(Result::unwrap).filter(|p| p.done).collect::<Vec<_>>()
+    };
+
+    let internet: Vec<_> = client.internet_speed().await.unwrap().collect().await;
+    let up: Vec<_> = client.node_speed("192.0.2.30", 5201, true).await.unwrap().collect().await;
+    let nobody: Vec<_> = client.node_speed("192.0.2.31", 5201, false).await.unwrap().collect().await;
+
+    let expected = [
+        SpeedProgress::delay(12_000),
+        SpeedProgress::measured(SpeedPhase::Download, 500_000_000),
+        SpeedProgress::measured(SpeedPhase::Upload, 90_000_000),
+    ];
+    assert_eq!(measured(internet), expected);
+    assert_eq!(measured(up), [SpeedProgress::measured(SpeedPhase::Upload, 910_000_000)]);
+    assert!(matches!(nobody.last(), Some(Err(HalError::Failed(why))) if why.contains("no_answer:")), "{nobody:?}");
+    let asked = |upload, address: &str| Call::NodeSpeed { address: address.into(), port: 5201, upload };
+    assert_eq!(mock.calls(), [Call::InternetSpeed, asked(true, "192.0.2.30"), asked(false, "192.0.2.31")]);
+}
+
+#[tokio::test]
+async fn a_speed_test_stops_as_the_core_drops_its_stream() {
+    let mock = MockHal::new();
+    mock.let_speed_tests_finish(false);
+    let served = Served::start(mock.clone());
+
+    let mut stream = served.client().internet_speed().await.unwrap();
+    stream.next().await.unwrap().unwrap();
+    assert_eq!(mock.speed_tests_running(), 1);
+    drop(stream);
+
+    eventually("the test stopped", || mock.speed_tests_running() == 0).await;
 }

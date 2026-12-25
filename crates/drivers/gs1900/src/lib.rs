@@ -25,6 +25,7 @@
 //! and its management VLAN read back over SNMP and from the IP page; the save, a GET that saves
 //! once, neither reads back nor is sent again.
 
+mod firmware;
 mod ports;
 pub mod web;
 
@@ -32,13 +33,15 @@ use std::{
     collections::BTreeMap,
     future::Future,
     net::{Ipv4Addr, SocketAddr},
+    path::Path,
     time::Duration,
 };
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverManifest, DriverRead, Factory, Failure,
-    MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach,
-    ReadAuth, Resumed, Session, StepOutcome, StepSpec, Timing, WebPorts, http::Web, snmp,
+    FirmwareFile, FirmwareNews, FirmwareTrouble, Internet, MacAuthSupport, ModelPattern, ModelSpec, PortRole,
+    PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach, ReadAuth, Resumed, Session, StepOutcome, StepSpec,
+    Timing, WebPorts, http::Web, snmp,
 };
 use wrenway_snmp::{Answer, Client, Oid, PUBLIC, Value, mib};
 
@@ -123,7 +126,10 @@ impl Driver for Gs1900 {
 
     async fn read(&self, reach: &Reach, creds: &Credentials) -> DriverRead {
         let wait = self.timing.answer.min(SNMP_WAIT);
-        let (reading, auth) = snmp::read(reach.at, self.snmp_port, wait, creds).await;
+        let (mut reading, auth) = snmp::read(reach.at, self.snmp_port, wait, creds).await;
+        if let (Some(reading), ReadAuth::Own, Some(own)) = (&mut reading, &auth, creds.snmp_community.as_deref()) {
+            reading.firmware = snmp::text(reach.at, self.snmp_port, wait, own, mib::ZYXEL_SYS_SW_VERSION_STRING).await;
+        }
         let survey = if auth == ReadAuth::Factory && creds.trusted {
             snmp::survey_factory(reach.at, self.snmp_port, wait, &FACTORY, Some(mib::ZYXEL_SYS_SW_VERSION_STRING)).await
         } else {
@@ -152,6 +158,49 @@ impl Driver for Gs1900 {
         plan: &PortsPlan,
     ) -> Result<Option<PortsApplied>, Failure> {
         ports::configure(self.snmp_port, self.web, self.timing, reach, creds, plan).await
+    }
+
+    async fn firmware_news(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        model: &str,
+        running: Option<&str>,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareNews, FirmwareTrouble> {
+        let newer = match running {
+            Some(running) => Some(wrenway_zyxel_downloads::newer(model, running, true, internet).await?),
+            None => None,
+        };
+        Ok(FirmwareNews { running: running.map(str::to_string), newer })
+    }
+
+    async fn firmware_file(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        model: &str,
+        version: &str,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareFile, FirmwareTrouble> {
+        wrenway_zyxel_downloads::file(model, version, internet).await
+    }
+
+    /// By its web UI ([`firmware`]).
+    async fn install_firmware(&self, reach: &Reach, creds: &Credentials, file: &Path) -> Result<(), Failure> {
+        let password =
+            creds.admin_password.as_deref().ok_or_else(|| Failure::new("no admin password is kept for it"))?;
+        let (image, name) = wrenway_zyxel_downloads::image_in(file, "bix").await?;
+        let web = Web::https_only(self.web, self.timing.answer).through(reach.connector.clone());
+        let mut ui = web::Ui { web: web.pinned_to(reach.pin.clone()) };
+        if !ui.login(reach.at, password, self.timing.read_back).await? {
+            return Err(Failure::refused("its web UI refused the admin password the router gave it"));
+        }
+        let installed = firmware::install(&mut ui, reach.at, &image, &name, self.timing.poll * 20).await;
+        if installed.is_err() {
+            ui.logout(reach.at).await;
+        }
+        installed
     }
 
     async fn session(&self, reach: &Reach) -> Box<dyn Session> {
@@ -508,9 +557,7 @@ impl Session for Gs1900Session {
             if self.login(at).await.is_err() {
                 continue;
             }
-            let Ok((page, _)) = self.ui.page(at, 5888).await else { continue };
-            let Ok(form) = web::form_on(&page, 5888, 5889) else { continue };
-            if self.ui.submit(at, 5888, &form, &[], web::pressed(&form)).await.is_ok() {
+            if firmware::restart(&mut self.ui, at).await.is_ok() {
                 tracing::info!("adoption: the switch at {at} was restarted by its web UI");
                 return true;
             }

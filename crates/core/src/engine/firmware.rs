@@ -62,6 +62,10 @@ impl Engine {
     /// revision: the configuration is the same before and after.
     pub async fn upgrade(self: &Arc<Self>, file: &str, by: Option<Author>) -> Result<Job, Error> {
         let by = the_root(by, "upgrade the router")?;
+        let running = self.adoptions().running.clone().filter(|r| r.what == crate::adoption::Work::Upgrades);
+        if let Some(running) = running {
+            return Err(self.at_work(&running)?.into());
+        }
         let told = self.told_firmware("it can't upgrade").await?;
         if let Some(newest) = self.release_named(&told, file)? {
             return self.upgrade_to_release(newest, &told, Some(by)).await;

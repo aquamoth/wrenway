@@ -3,13 +3,19 @@ name: Build
 # The images of one version, for both platforms (docs/development/release.md): `cargo xtask image
 # --official`, signed with the release key, for a published build; otherwise a dev build, signed
 # with the development key, to try the build on a pull request. Each platform's image, compressed
-# with zstd, is the file that installs a box and the one that upgrades it; it is left as the
-# artifact `package-<platform>`. Called by canary.yml, nightly.yml and release.yml.
+# with zstd, is the file that installs a box and the one that upgrades it; it is left, with the
+# list of the packages in it (`.manifest`), as the artifact `package-<version>-<platform>`. The
+# x86-64 one is then started, as a box runs it from its stick. Called by canary.yml, nightly.yml,
+# release.yml and rebuild.yml, which builds an older commit, with security fixes put into it.
 on:
   workflow_call:
     inputs:
       version: { type: string, required: true }
       official: { type: boolean, required: true }
+      # The commit, when it isn't the run's own.
+      ref: { type: string, default: "" }
+      # The folder of the artifact `security` whose changes.patch goes into it.
+      fixes: { type: string, default: "" }
     secrets:
       WRENWAY_RELEASE_KEY: { required: false }
       WRENWAY_RELEASE_PASSWORD: { required: false }
@@ -25,12 +31,23 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { platform: x86-64, flag: "" }
-          - { platform: rpi5, flag: "--pi" }
+          - { platform: x86-64, flag: "", image: wrenway-shipped }
+          - { platform: rpi5, flag: "--pi", image: wrenway-pi-shipped }
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ inputs.ref }}
           fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        if: inputs.fixes != ''
+        with:
+          name: security
+          path: ${{ runner.temp }}/security
+      - name: Fixes
+        if: inputs.fixes != ''
+        env:
+          PATCH: ${{ runner.temp }}/security/${{ inputs.fixes }}/changes.patch
+        run: test ! -s "$PATCH" || git apply --verbose "$PATCH"
       - uses: ./.github/actions/setup
         with:
           images: "true"
@@ -48,13 +65,41 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           PLATFORM: ${{ matrix.platform }}
+          IMAGE: ${{ matrix.image }}
         run: |
           version=${VERSION%%+*}
           mkdir dist
           mv "target/image/wrenway-$version-$PLATFORM.img.zst" dist/
+          mv "target/image/$IMAGE.manifest" "dist/wrenway-$version-$PLATFORM.manifest"
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
-          name: package-${{ matrix.platform }}
+          name: package-${{ inputs.version }}-${{ matrix.platform }}
           path: dist/
           retention-days: 7
+
+  # What is published was started once: the file itself, not another build of it.
+  start:
+    name: Start (x86-64)
+    needs: image
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-${{ inputs.version }}-x86-64
+          path: dist
+      - name: QEMU
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q qemu-system-x86 ovmf
+          # The runner's processor virtualizes, but the device is root's.
+          sudo chmod 666 /dev/kvm
+      - run: cargo xtask boot-test dist/*-x86-64.img.zst
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: start-results-${{ inputs.version }}
+          path: target/boot-test/console.log

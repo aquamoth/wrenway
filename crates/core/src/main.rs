@@ -26,7 +26,11 @@ use std::{
 use clap::{Parser, Subcommand};
 use wrenway_core::{
     api,
-    engine::{COUNT_EVERY, COUNT_WATCHED_EVERY, Engine, READ_EVERY, WATCH_EVERY, WATCH_LASTS, WIFI_EVERY},
+    device_firmware::Makers,
+    engine::{
+        COUNT_EVERY, COUNT_WATCHED_EVERY, DeviceFirmwareTiming, Engine, READ_EVERY, WATCH_EVERY, WATCH_LASTS,
+        WIFI_EVERY,
+    },
     factory_reset::{self, Files},
     hal_link,
     kept_password::{self, KeptPassword},
@@ -113,6 +117,12 @@ struct Cli {
     #[arg(long, value_name = "SOURCE", default_value = releases::DEFAULT_SOURCE)]
     releases_from: String,
 
+    /// Development only: a folder on this computer, by its absolute path, that stands in for the sites
+    /// the makers of switches and access points publish their firmware on, such as the hardware
+    /// simulator's: the file of an address is at its host and path.
+    #[arg(long, value_name = "FOLDER")]
+    device_firmware_from: Option<PathBuf>,
+
     /// Development only: how many seconds a plugin's new version is on trial, in place of a minute.
     #[arg(long, value_name = "SECONDS")]
     plugin_trial: Option<u64>,
@@ -156,7 +166,7 @@ fn default_db() -> PathBuf {
     state.unwrap_or_else(std::env::temp_dir).join("wrenway").join("store.sqlite")
 }
 
-/// Where files are fetched to for the HAL (`what`: plugins, upgrade), a folder of its own that the core
+/// Where files are fetched to for the HAL (`what`: plugins, upgrade), or for a device it upgrades, a folder of its own that the core
 /// empties: in the cache directory systemd gives the core, or else in `store_dir`. The HAL reads them
 /// there, so it is told the folder itself, not the link systemd puts in its place.
 fn cache_of(what: &str, store_dir: &Path) -> PathBuf {
@@ -315,6 +325,13 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
         .map_err(|e| anyhow::anyhow!("--releases-from: {e}"))?;
     engine.upgrades_from(source, cache_of("upgrade", store_dir), releases::Timing::REAL);
     tracing::info!("releases: {}", cli.releases_from);
+
+    let makers = match &cli.device_firmware_from {
+        Some(folder) => Makers::in_folder(folder, releases::Timing::REAL.stalled),
+        None => Makers::on_the_web(releases::Timing::REAL.stalled),
+    };
+    let makers = makers.map_err(|e| anyhow::anyhow!("--device-firmware-from: {e}"))?;
+    engine.device_firmware_from(makers, cache_of("device-firmware", store_dir), DeviceFirmwareTiming::REAL);
 
     let certificate = Certificate::load_or_create(store_dir)?;
     tracing::info!("certificate: {}", certificate.path().display());

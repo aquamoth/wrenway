@@ -28,6 +28,12 @@
 //! `cargo xtask board deploy <host>` and `board console <host>` work with a Raspberry Pi 5 on the
 //! physical lab (see `board.rs`).
 //!
+//! `cargo xtask security look <folder>` says which published releases miss a security fix, and leaves what to
+//! rebuild them with in the folder (see `security.rs`).
+//!
+//! `cargo xtask boot-test <image.img.zst>` starts an x86-64 image in QEMU, the file as it is published, and
+//! passes once a device on its LAN port is offered an address (see `boot_test.rs`).
+//!
 //! `cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]` installs the debug image in QEMU (or
 //! flashes the Pi's card) and upgrades it from upgrade files on USB sticks, a broken release among
 //! them, back and forth between its two slots, and goes back; with `--format`, it upgrades once
@@ -35,6 +41,8 @@
 
 #[cfg(unix)]
 mod board;
+#[cfg(unix)]
+mod boot_test;
 mod fat;
 mod image;
 #[cfg(unix)]
@@ -44,6 +52,7 @@ mod notices;
 mod openwrt;
 mod plugin;
 mod release;
+mod security;
 mod upgrade_file;
 #[cfg(unix)]
 mod upgrade_test;
@@ -221,11 +230,14 @@ fn main() -> ExitCode {
         Some("image") => image::run(&args[1..]),
         Some("plugin") => plugin::run(&args[1..]),
         Some("release") => release::run(&args[1..]),
+        Some("security") => security::run(&args[1..]),
         Some("version") => version::run(&args[1..]),
         #[cfg(unix)]
         Some("lab") => lab::run(&args[1..]),
         #[cfg(unix)]
         Some("board") => board::run(&args[1..]),
+        #[cfg(unix)]
+        Some("boot-test") => boot_test::run(&args[1..]),
         #[cfg(unix)]
         Some("upgrade-test") => upgrade_test::run(&args[1..]),
         // Run by the `pi` suite.
@@ -233,7 +245,7 @@ fn main() -> ExitCode {
         Some("pi-smoke") if args.len() == 1 => lab::smoke(),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi | --ea7500] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi | --ea7500] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask security look <folder> | settled <folder>\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask boot-test <image.img.zst>\n       cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = match (s.heavy, s.alone) {

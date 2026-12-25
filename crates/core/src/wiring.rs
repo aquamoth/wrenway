@@ -1626,6 +1626,7 @@ mod tests {
     fn reading(ports: u32, learned: &[(&str, u32)], neighbours: &[(u32, &str, u32)]) -> ItemReading {
         use crate::readings::{Learned, Neighbour, ReadPort};
         ItemReading {
+            firmware: None,
             ports: (1..=ports)
                 .map(|port| ReadPort { port, speed_mbps: Some(1000), both_can_mbps: None, wifi: false })
                 .collect(),

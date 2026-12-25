@@ -729,6 +729,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/infrastructure/{id}/firmware/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look up whether an adopted switch or access point has newer firmware (#416), as its sheet opens: at
+         *     its maker's site, unless that was read a moment ago. It answers with the item, what was found in
+         *     `status.adoption.upgrade`, within 5 seconds; what takes longer live subscribers hear once it came.
+         *     One that isn't adopted, or is offline, is answered as it is.
+         */
+        post: operations["check_device_firmware"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/infrastructure/{id}/ports/{port}/traffic": {
         parameters: {
             query?: never;
@@ -744,6 +766,32 @@ export interface paths {
         get: operations["port_traffic"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/infrastructure/{id}/upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upgrade the firmware of an adopted switch or access point (#416): the router fetches the version from
+         *     its maker, checks that it is the file the maker names, and has the device install it. The device
+         *     restarts, and what is connected to it is offline meanwhile; it keeps its settings and the admin
+         *     password the router gave it.
+         * @description It runs on by itself as a job (`kind` `upgrade_device`, followed on the `jobs` topic), step by step
+         *     (`status.steps`), and is done once the device is back on that version and passed its check. One that
+         *     fails says why (`status.error`, and `status.adoption.upgrade.failure` on the item), and may be tried
+         *     again.
+         */
+        post: operations["upgrade_device"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1142,6 +1190,71 @@ export interface paths {
          *     appliance knows no device at yet, it waits up to 10 seconds for that device's lease (#299).
          */
         post: operations["take_over"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/speed-tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the speed tests: the internet's first, then one for each switch and access point the router
+         *     trusts, those it can't measure among them, with why. Each has the speed of its port, the test under
+         *     way, and what the last one measured.
+         */
+        get: operations["list_speed_tests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/speed-tests/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run speed tests, one after the other. Each fills the line it measures for 10 to 20 seconds, so the
+         *     household notices. It answers as the first begins; follow them on the `speed_tests` topic. The
+         *     internet is measured against the `server` its test names, over plain HTTP: that server learns the
+         *     household's public IP address, when the test ran and how fast the line is. A switch or an access point
+         *     is measured with `iperf3`, which its first test installs there from its own package feed.
+         */
+        post: operations["run_speed_tests"];
+        /**
+         * Stop the test that runs, and those that wait. What each measured before stands. It answers the same
+         *     when none runs.
+         */
+        delete: operations["stop_speed_tests"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/speed-tests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one speed test. */
+        get: operations["get_speed_test"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1735,7 +1848,7 @@ export interface components {
             /** @description Adopt asks for the password on its label (`label_password`): each unit has its own. */
             asks_label_password?: boolean;
             /**
-             * @description Its firmware, as it tells it, where it does.
+             * @description Its firmware, as it tells it, where it does; of one adopted the version alone.
              * @example V2.90(AAZI.3)
              */
             firmware?: string | null;
@@ -1775,6 +1888,7 @@ export interface components {
             sets_poe?: boolean;
             state: components["schemas"]["AdoptionState"];
             untested?: components["schemas"]["UntestedAdoption"] | null;
+            upgrade?: components["schemas"]["DeviceUpgrade"] | null;
             /**
              * @description The user the admin password the router gives it signs in as, on its own settings page:
              *     `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
@@ -2400,6 +2514,35 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_SpeedTest: {
+            items: {
+                /**
+                 * @description `internet`, or the id of the switch or access point.
+                 * @example internet
+                 */
+                id: string;
+                status: components["schemas"]["SpeedTestStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A speed test (#417): from the router to the internet (`internet`), or to a switch or an access point,
+             *     by its id. It fills the line it measures, so it runs only when someone asks
+             *     (`POST /speed-tests/run`).
+             */
+            item: {
+                /**
+                 * @description `internet`, or the id of the switch or access point.
+                 * @example internet
+                 */
+                id: string;
+                status: components["schemas"]["SpeedTestStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_TrafficReading: {
             items: {
                 /**
@@ -2727,6 +2870,32 @@ export interface components {
         /** @description A change to a device: the fields of its `spec` to change. Fields left out stay as they are. */
         DeviceUpdate: {
             spec: components["schemas"]["DeviceSpecPatch"];
+        };
+        /**
+         * @description The newer firmware there is for an adopted switch or access point (#416), as last looked up
+         *     (`POST /infrastructure/{id}/firmware/check`), and how its last upgrade went.
+         */
+        DeviceUpgrade: {
+            /**
+             * @description Why its last upgrade failed, for people, until one works.
+             * @example The upgrade to 25.12.7 failed: it didn't come back.
+             */
+            failure?: string | null;
+            /** @description The upgrade under way, or the last one since the appliance started, by its job's id. */
+            job?: string | null;
+            newer?: components["schemas"]["NewerFirmware"] | null;
+            /** @description Its maker's site couldn't be read the last time: what is told is from before. */
+            unreachable?: boolean;
+            /** @description It is being upgraded now, by the job `job`. */
+            upgrading?: boolean;
+        };
+        /** @description The version to upgrade a switch or an access point to. */
+        DeviceUpgradeRequest: {
+            /**
+             * @description As `status.adoption.upgrade.newer.version` tells it.
+             * @example V2.90(AAZI.4)
+             */
+            version: string;
         };
         /** @description One item a changeset would change, before and after. */
         Difference: {
@@ -3475,7 +3644,7 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "install" | "adopt" | "upgrade";
+        JobKind: "install" | "adopt" | "upgrade" | "upgrade_device";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
@@ -3485,7 +3654,10 @@ export interface components {
         JobStatus: {
             /** @description Why it failed, when it did. */
             error?: string | null;
-            /** @description The switch or access point an adoption adopts, by id: null for any other job. */
+            /**
+             * @description The switch or access point an adoption adopts, or an upgrade is of, by id: null for any other
+             *     job.
+             */
             item?: string | null;
             /** @description What it does. */
             kind: components["schemas"]["JobKind"];
@@ -3501,16 +3673,19 @@ export interface components {
             /** @description Whether it runs, is done, or failed. */
             state: components["schemas"]["JobState"];
             /**
-             * @description The id of the step an adoption is at, or failed at: null for any other job. `progress.done`
+             * @description The id of the step it is at, or failed at: null for a job without `steps`. `progress.done`
              *     counts the steps done.
              */
             step?: string | null;
-            /** @description Plain-words label of the step an adoption is at, or failed at: null for any other job. */
+            /** @description Plain-words label of the step it is at, or failed at: null for a job without `steps`. */
             step_label?: string | null;
-            /** @description The steps of an adoption job, in order, declared by its driver; empty for any other job. */
+            /**
+             * @description The steps of an adoption, in order, declared by its driver, or of a device's upgrade; empty for
+             *     any other job.
+             */
             steps: components["schemas"]["JobStep"][];
             /**
-             * @description The version an upgrade writes, as its file says: null for any other job.
+             * @description The version an upgrade, of the box or of a device, is to: null for any other job.
              * @example 1.2.0
              */
             version?: string | null;
@@ -3689,6 +3864,16 @@ export interface components {
         /** @description A new schedule: its whole `spec`. */
         NewSchedule: {
             spec: components["schemas"]["ScheduleSpec"];
+        };
+        /** @description A version newer than the one a switch or an access point runs. */
+        NewerFirmware: {
+            /**
+             * @description Whether the router can install it (`POST /infrastructure/{id}/upgrade`); otherwise the owner
+             *     does, on the device's own settings page.
+             */
+            installs: boolean;
+            /** @example V2.90(AAZI.4) */
+            version: string;
         };
         /**
          * @description Whether the core has the plugin index.
@@ -4596,6 +4781,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_FloorPlans"] & {
             /** @enum {string} */
             topic: "floor_plans";
+        }) | (components["schemas"]["CollectionEvent_SpeedTest"] & {
+            /** @enum {string} */
+            topic: "speed_tests";
         }) | {
             /**
              * Format: int64
@@ -4666,6 +4854,127 @@ export interface components {
             /** @example otter-maple-canyon-ember-417 */
             password?: string | null;
         };
+        /** @description What a test measured. */
+        SpeedResult: {
+            /**
+             * Format: int32
+             * @description The time a round trip to the test server took, in microseconds; null for a switch or an access
+             *     point.
+             * @example 9200
+             */
+            delay_us?: number | null;
+            /**
+             * Format: int64
+             * @description Toward the household, in bits per second: from the internet to the router, or from the router to
+             *     the switch or access point. What TCP carried, without its headers: about 940 Mbit/s on a whole
+             *     gigabit port.
+             * @example 938000000
+             */
+            download_bps: number;
+            /** Format: date-time */
+            measured_at: string;
+            /**
+             * Format: int32
+             * @description The speed of the port then (`port_mbps`).
+             */
+            port_mbps?: number | null;
+            /**
+             * @description Whether a switch or an access point got less than half of its port's speed in either direction.
+             *     Never for the internet, whose line may be slower than the port.
+             */
+            slow: boolean;
+            /**
+             * Format: int64
+             * @description The other way, in bits per second.
+             * @example 941000000
+             */
+            upload_bps: number;
+        };
+        /** @description A test under way. */
+        SpeedRun: {
+            /**
+             * Format: int64
+             * @description How fast it goes now, in bits per second, while it measures the download or the upload.
+             */
+            bps?: number | null;
+            /**
+             * Format: int32
+             * @description The delay it measured already, in microseconds.
+             */
+            delay_us?: number | null;
+            /**
+             * Format: int64
+             * @description The download it measured already, in bits per second.
+             */
+            download_bps?: number | null;
+            phase: components["schemas"]["SpeedTestPhase"];
+        };
+        /**
+         * @description A speed test (#417): from the router to the internet (`internet`), or to a switch or an access point,
+         *     by its id. It fills the line it measures, so it runs only when someone asks
+         *     (`POST /speed-tests/run`).
+         */
+        SpeedTest: {
+            /**
+             * @description `internet`, or the id of the switch or access point.
+             * @example internet
+             */
+            id: string;
+            status: components["schemas"]["SpeedTestStatus"];
+        };
+        /**
+         * @description Why something can't be measured.
+         * @enum {string}
+         */
+        SpeedTestCannot: "model" | "not_adopted" | "offline" | "no_internet";
+        /** @description Every speed test. */
+        SpeedTestList: {
+            items: components["schemas"]["SpeedTest"][];
+        };
+        /**
+         * @description What a test under way is doing.
+         * @enum {string}
+         */
+        SpeedTestPhase: "waiting" | "starting" | "delay" | "download" | "upload";
+        /** @description What to measure. */
+        SpeedTestRun: {
+            /**
+             * @description The ids of the speed tests to run, in their order.
+             * @example [
+             *       "internet",
+             *       "3"
+             *     ]
+             */
+            targets: string[];
+        };
+        /**
+         * @description Whether it can be measured, how the test goes, and what the last one measured. Only the appliance
+         *     writes it.
+         */
+        SpeedTestStatus: {
+            cannot?: components["schemas"]["SpeedTestCannot"] | null;
+            /**
+             * @description Why the last test failed, for people; null once one starts, and after one that didn't.
+             * @example The test server didn't answer.
+             */
+            failure?: string | null;
+            last?: components["schemas"]["SpeedResult"] | null;
+            /**
+             * Format: int32
+             * @description The speed of the port it goes through, in Mbit/s: the WAN's, or the slowest known on the cables
+             *     from the router to the switch or access point. Null where none tells, and over Wi-Fi.
+             * @example 1000
+             */
+            port_mbps?: number | null;
+            run?: components["schemas"]["SpeedRun"] | null;
+            /**
+             * @description The server the internet is measured against, over plain HTTP. It learns the household's public IP
+             *     address, when a test ran and how fast the line is. Null for a switch or an access point: that
+             *     test never leaves the home.
+             * @example speed.cloudflare.com
+             */
+            server?: string | null;
+        };
         /**
          * @description A step of the first-boot wizard. The variants are in the wizard's order, and the order
          *     matters: a step after [`Step::Password`] needs the admin password to exist.
@@ -4715,7 +5024,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans" | "speed_tests";
         /**
          * @description Traffic over time, for a live chart: how much was sent and received in each slice of time, from
          *     the first the appliance counted until `now`. Slices are short lately and longer the older they
@@ -6835,6 +7144,37 @@ export interface operations {
             };
         };
     };
+    check_device_firmware: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The switch or access point, with what was found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Infrastructure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     port_traffic: {
         parameters: {
             query?: never;
@@ -6866,6 +7206,59 @@ export interface operations {
                 };
             };
             /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upgrade_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceUpgradeRequest"];
+            };
+        };
+        responses: {
+            /** @description The upgrade, running */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Another device is being adopted (`adopting`) or upgraded, or the router itself is (`upgrading`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router didn't adopt it (`not_adopted`), it is offline (`offline`), there is no such version for the router to install on it (`no_such_version`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7682,6 +8075,142 @@ export interface operations {
             };
             /** @description The appliance is activated: first boot is over */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_speed_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeedTestList"];
+                };
+            };
+        };
+    };
+    run_speed_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeedTestRun"];
+            };
+        };
+        responses: {
+            /** @description The tests, running or waiting */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeedTestList"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no such test (`no_speed_test`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A test runs already (`testing`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description One can't be measured now (`cant_measure`), none is named (`no_targets`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    stop_speed_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No test runs */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_speed_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `internet`, or the id of a switch or an access point */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeedTest"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

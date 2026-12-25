@@ -71,7 +71,9 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) ->
     let forwarding_table = table.is_some();
     let learned = table.unwrap_or_default();
     let octets_at = Some(octets_at);
+    let firmware = ubus.call(at, "system", "board", json!({})).await.ok().as_ref().and_then(crate::firmware_of);
     Ok(ItemReading {
+        firmware,
         ports,
         learned,
         forwarding_table,

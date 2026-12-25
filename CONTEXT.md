@@ -192,6 +192,10 @@ _Avoid_: level, security level, isolation level
 The country the box is in, which the owner says on the wizard's Wi-Fi step of a box with a radio of its own, with the one the time zone suggests preselected, and changes in Settings. The box's own radio follows its rules: with it, a radio that has 5 GHz serves the household's Wi-Fi there, on channels that need no radar detection; without it, on 2.4 GHz, on a channel every country allows. Adopted access points keep what they have.
 _Avoid_: region, regulatory domain (the kernel's rules for a country)
 
+**Speed test**:
+A measurement of how much the internet connection, or the way from the router to a switch or an access point, carries in each direction. It fills the line, so it runs only when someone starts it, one at a time. What a model can't measure says so, and shows its **port speed**: what the cable was agreed to run at, not what goes through it.
+_Avoid_: benchmark, bandwidth test, throughput (alone)
+
 ## System
 
 **Captive portal**:

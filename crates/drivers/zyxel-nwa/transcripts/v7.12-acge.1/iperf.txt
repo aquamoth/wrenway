@@ -1,0 +1,47 @@
+Router# iperf server
+
+-----------------------------------------------------------
+Server listening on 5201 (test #1)
+-----------------------------------------------------------
+Accepted connection from 192.0.2.1, port 57072
+[ 10] local 192.0.2.10 port 5201 connected to 192.0.2.1 port 57084
+[ ID] Interval           Transfer     Bitrate
+[ 10]   0.00-1.00   sec   111 MBytes   933 Mbits/sec
+[ 10]   1.00-2.00   sec   111 MBytes   935 Mbits/sec
+[ 10]   2.00-3.00   sec   111 MBytes   935 Mbits/sec
+[ 10]   3.00-4.00   sec   111 MBytes   935 Mbits/sec
+[ 10]   4.00-4.00   sec   465 KBytes   926 Mbits/sec
+- - - - - - - - - - - - - - - - - - - - - - - - -
+[ ID] Interval           Transfer     Bitrate
+[ 10]   0.00-4.00   sec   446 MBytes   934 Mbits/sec                  receiver
+-----------------------------------------------------------
+Server listening on 5201 (test #2)
+-----------------------------------------------------------
+Accepted connection from 192.0.2.1, port 57094
+[ 10] local 192.0.2.10 port 5201 connected to 192.0.2.1 port 57110
+[ ID] Interval           Transfer     Bitrate         Retr  Cwnd
+[ 10]   0.00-1.00   sec   114 MBytes   952 Mbits/sec    0    523 KBytes
+[ 10]   1.00-2.00   sec   113 MBytes   948 Mbits/sec    0    523 KBytes
+[ 10]   2.00-3.00   sec   112 MBytes   939 Mbits/sec    0    550 KBytes
+[ 10]   3.00-4.00   sec   112 MBytes   941 Mbits/sec    0    577 KBytes
+- - - - - - - - - - - - - - - - - - - - - - - - -
+[ ID] Interval           Transfer     Bitrate         Retr
+[ 10]   0.00-4.00   sec   451 MBytes   945 Mbits/sec    0             sender
+-----------------------------------------------------------
+Server listening on 5201 (test #3)
+-----------------------------------------------------------
+^Ciperf3: interrupt - the server has terminated
+
+Router#
+
+iperf server
+iperf3: error - unable to start listener for connections: Address in use
+iperf3: exiting
+Router# 
+
+configure terminal
+Router(config)# iperf server
+% (after 'terminal'): Parse error
+retval = -1
+ERROR: Parse error/command not found!
+Router(config)# 

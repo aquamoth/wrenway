@@ -29,7 +29,7 @@ impl OpenWrtSession {
         )
         .await?;
         for name in sections(&mut self.ubus, at, "dhcp", "dnsmasq").await?.keys() {
-            self.stage("dhcp", name, json!({"port":"0"}), "stop serving DNS").await?;
+            self.stage("dhcp", name, own_dns(), "serve DNS to itself alone").await?;
         }
         for kind in ["forwarding", "redirect", "rule", "zone"] {
             for name in sections(&mut self.ubus, at, "firewall", kind).await?.keys() {
@@ -42,6 +42,12 @@ impl OpenWrtSession {
         }
         Ok(())
     }
+}
+
+/// What has its dnsmasq answer the access point itself and nobody else. Off altogether (`port` 0), it
+/// leaves the unit asking its own closed port, so that it resolves no name, not its package feed's.
+fn own_dns() -> Value {
+    json!({"port":"53","interface":["loopback"]})
 }
 
 struct Config<'a> {
@@ -122,6 +128,10 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
                 .map_err(|e| e.failure("couldn't stop the household Wi-Fi"))?;
         }
         return Ok(WifiApplied { changed: c.changed, group_vlans: grouped, fast_handover });
+    }
+    // One adopted before it was left its own DNS (#417) resolved no name.
+    for name in sections(c.ubus, at, "dhcp", "dnsmasq").await?.keys() {
+        c.ensure("dhcp", "dnsmasq", name, own_dns()).await?;
     }
     // A group removed from the router must no longer have a station VLAN here.
     for (name, _) in sections(c.ubus, at, "wireless", "wifi-vlan").await? {

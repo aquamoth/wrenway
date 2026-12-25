@@ -94,3 +94,5 @@ recognise. The unit's own `cloud-firmware check` named only `V7.12(0)` as its la
 |---|---|
 | `factory-running.txt` | `show running-config` right after `apply /conf/system-default.conf`: V7.10's factory configuration, line for line. |
 | `adopted.txt` | The `show` commands the driver reads, once the router adopted it and started the household Wi-Fi. `show nebula claim status` answers empty fields once cloud management is off. |
+| `ftp-upgrade.txt` | What its FTP server answered, over TLS, as the driver put `V7.12(ACGE.0)` on it (#416): sent whole in half a second, and back on that version 100 seconds later, with its settings, password and host key. An upload broken off while it said `firmware verifying...` installed nothing, and it answered no other `STOR` until it was restarted. |
+| `iperf.txt` | Its own `iperf3` server (#417), `iperf server` at the privileged prompt, as the router measured 4 seconds each way against it. It takes run after run until Ctrl-C or the end of its session, which it goes with. Then, put together from sessions of their own: a second one started while it stands, and the same command refused in configure mode. |

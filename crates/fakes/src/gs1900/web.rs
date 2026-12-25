@@ -5,9 +5,9 @@
 //! **Its pages are the real ones** of firmware V2.90(AAZI.3), as captured from a GS1900-10HP
 //! (`crates/drivers/gs1900/pages/`), each with its own token and what it holds now in
 //! place: the forced password change, its answer, the communities, their add page, the IP page, the
-//! PoE port page, its edit page and their answer, and the restart's answer. The restart form
-//! (`cmd=5888`) isn't captured yet: that one is the fake's own. Each form's answer takes the
-//! fields its form has, as the driver fills them (#210).
+//! PoE port page, its edit page and their answer, the firmware's upload page, its images and their
+//! answers (#416), and the restart's page and answer. Each form's answer takes the fields its form
+//! has, as the driver fills them (#210).
 //!
 //! - **Login**, two POSTs: `username`, the password obfuscated ([`super::deobfuscate`]) and
 //!   `login=true;`, answered with an `authId`; then `authId` with `login_chk=true`, answered `OK` once
@@ -27,6 +27,9 @@
 //! - Each port's PoE (`cmd=773`, a row and a checkbox `port` each), its form posting `cmd=774` with
 //!   the ports ticked, the edit page, whose form posts `cmd=775` (`portlist`, `state` 1 on, 0 off,
 //!   and the rest of its fields), answered with a script back to `cmd=773`.
+//! - Its firmware (#416): two images, the one it doesn't run written by the upload page's form
+//!   (`cmd=5903`, to `httpupload.cgi`), what became of it at `cmd=5911`; the one it starts next time
+//!   picked at `cmd=5905`, by its form (`cmd=5906`).
 //! - A GET of `cmd=6` saves; `cmd=5889`, posted by `cmd=5888`'s form with `sysSubmit=Reboot` or a
 //!   GET alone, restarts it; `cmd=4` signs out.
 //!
@@ -136,6 +139,9 @@ impl Gs1900 {
             let token = form("XSSID").unwrap_or_default();
             self.inner().sessions.iter().any(|(s, t)| *s == session && !t.is_empty() && *t == token)
         };
+        if request.target == "/cgi-bin/httpupload.cgi" {
+            return Some(Page::Body(self.takes_image(request, &session)));
+        }
         let factory = self.inner().running.password == super::FACTORY_PASSWORD;
         if factory {
             if request.method == "POST" && cmd == 31 && token_ok() {
@@ -287,6 +293,32 @@ impl Gs1900 {
                 self.save("web");
                 Some(page("Save", "", "Saved."))
             }
+            ("GET", 5903) => {
+                let runs = self.inner().runs;
+                Some(real::firmware(runs, &self.token(session)))
+            }
+            // Nothing while it writes the image.
+            ("GET", 5911) => {
+                let mut inner = self.inner();
+                let said = inner.writing.take().unwrap_or("");
+                Some(format!("\n{said}\n"))
+            }
+            ("GET", 5905) => {
+                let (images, next) = {
+                    let inner = self.inner();
+                    (inner.images.clone(), inner.next)
+                };
+                Some(real::images(&images, next, &self.token(session)))
+            }
+            ("POST", 5906) if token_ok() && form("sysSubmit").as_deref() == Some("Apply") => {
+                match form("partition").as_deref() {
+                    Some("0") => self.inner().next = 0,
+                    Some("1") => self.inner().next = 1,
+                    _ => return Some(page("Error", "", "Select one image.")),
+                }
+                self.note("web: next image");
+                Some(real::IMAGE_CHOSEN.into())
+            }
             ("GET", 5888) => Some(real::page(real::RESTART, &self.token(session))),
             // Its form's post, or a GET of it alone, as the real one takes.
             (_, 5889) => {
@@ -302,6 +334,33 @@ impl Gs1900 {
         }
     }
 
+    /// The upload page's form (`cmd=5904`), with an image in `http_file`: written over the partition it
+    /// names, unless it isn't one for a Zyxel.
+    fn takes_image(&self, request: &Request, session: &str) -> String {
+        let text = |name: &str| request.part(name).map(|part| String::from_utf8_lossy(&part).into_owned());
+        let token = text("XSSID").unwrap_or_default();
+        let signed_in = self.inner().sessions.iter().any(|(s, t)| s == session && !t.is_empty() && *t == token);
+        let whole = text("cmd").as_deref() == Some("5904")
+            && text("upmethod").as_deref() == Some("1")
+            && text("sysSubmit").as_deref() == Some("Apply");
+        let partition: Option<usize> = text("partition").and_then(|p| p.parse().ok()).filter(|p| *p < 2);
+        let (true, true, Some(partition), Some(file)) = (signed_in, whole, partition, request.part("http_file")) else {
+            return page("Error", "", "Invalid form.");
+        };
+        let refuses = self.fails(Fault::RefusesImage);
+        let image = crate::makers::read_image(&file, "zyxel").filter(|_| !refuses);
+        let mut inner = self.inner();
+        inner.log.push(format!("web: image {partition}"));
+        inner.writing = Some(match image {
+            Some(image) => {
+                inner.images[partition] = format!("{} | 11/11/2026", image.version);
+                "FlashWriteDone"
+            }
+            None => "FlashWriteFailed",
+        });
+        real::UPLOADING.into()
+    }
+
     /// A fresh token for `session`'s next page, which its form must send back.
     fn token(&self, session: &str) -> String {
         let mut inner = self.inner();
@@ -315,8 +374,7 @@ impl Gs1900 {
     }
 }
 
-/// Its real pages (`crates/drivers/gs1900/pages/`), and the one the fake makes up until it is
-/// captured.
+/// Its real pages (`crates/drivers/gs1900/pages/`).
 mod real {
     use wrenway_snmp::Access;
 
@@ -339,12 +397,36 @@ mod real {
     const POE_PORT: &str = captured!("774-poe-port-edit.html");
     pub const POE_APPLIED: &str = captured!("775-poe-port-applied.html");
 
-    /// The fake's own restart form (`cmd=5888`), not captured yet.
-    pub const RESTART: &str = "<html><body>\n<form method=\"post\" action=\"/cgi-bin/dispatcher.cgi\" >\n\
-        <input type=\"hidden\" name=\"XSSID\" value=\"0123456789ABCDEF0123456789ABCDEF\">\n\
-        <input type=\"hidden\" name=\"cmd\" value=\"5889\">\n\
-        <input name=\"sysSubmit\" value=\"Reboot\" class=\"font-btn\" type=\"submit\">\n\
-        </form>\n</body></html>\n";
+    pub const RESTART: &str = captured!("5888-reboot.html");
+    pub const UPLOADING: &str = captured!("5904-uploading.html");
+    pub const IMAGE_CHOSEN: &str = captured!("5906-image-chosen.html");
+    const FIRMWARE: &str = captured!("5903-firmware.html");
+    const IMAGES: &str = captured!("5905-images.html");
+
+    /// The upload page while partition `runs` is the one it runs: the other is called Backup, and
+    /// checked.
+    pub fn firmware(runs: usize, token: &str) -> String {
+        let other = 1 - runs;
+        let page_now = FIRMWARE
+            .replace(
+                "id=\"partition_1\" value=\"1\" ><label for=\"partition_1\"",
+                &format!("id=\"partition_{runs}\" value=\"{runs}\" ><label for=\"partition_{runs}\""),
+            )
+            .replace(
+                "id=\"partition_0\" value=\"0\" checked><label for=\"partition_0\"",
+                &format!("id=\"partition_{other}\" value=\"{other}\" checked><label for=\"partition_{other}\""),
+            );
+        page(&page_now, token)
+    }
+
+    /// The images page, with `images` by partition, `next` the one it starts next time.
+    pub fn images(images: &[String; 2], next: usize, token: &str) -> String {
+        let mut page_now = IMAGES.replace("value=\"1\" checked>", "value=\"1\" >");
+        page_now = page_now.replace(&format!("value=\"{next}\" >"), &format!("value=\"{next}\" checked>"));
+        page_now =
+            page_now.replace("V2.80(AAZI.1) | 08/08/2024", "IMAGE 0").replace("V2.90(AAZI.3) | 10/05/2026", "IMAGE 1");
+        page(&page_now.replace("IMAGE 0", &images[0]).replace("IMAGE 1", &images[1]), token)
+    }
 
     /// `page` with `token` in place of the captured one.
     pub fn page(page: &str, token: &str) -> String {

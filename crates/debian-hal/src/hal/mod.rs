@@ -53,7 +53,7 @@ use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError,
     Handshake, InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, UpgradeProgress,
+    Reachability, Relay, SpeedProgress, UpgradeProgress,
 };
 
 use crate::{
@@ -668,5 +668,33 @@ impl Hal for DebianHal {
                 Err(_) => return Err(failed("going back took too long".into())),
             }
         }
+    }
+    /// Measures the internet over the lease on the WAN port ([`crate::speed`]).
+    async fn internet_speed(&self) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let wan = self.areas.lock().await.networks.as_ref().and_then(|n| n.wan);
+        let links = links::list().await.map_err(failed)?;
+        let held = upstream::held(&self.ports(), &links).into_iter().find(|h| Some(h.port) == wan);
+        let held = held.ok_or_else(|| HalError::Failed("no_internet: the WAN port has no address".into()))?;
+        tracing::info!("measuring the internet over port {}, as the core asked", held.port);
+        #[cfg(target_os = "linux")]
+        return Ok(crate::speed::internet(held.interface, held.dns));
+        #[cfg(not(target_os = "linux"))]
+        Err(HalError::Failed("no_speed_test: the Debian HAL measures speed on Linux only".into()))
+    }
+
+    /// Measures one direction with `iperf3`, to a node that serves one ([`crate::speed`]).
+    async fn node_speed(
+        &self,
+        address: &str,
+        port: u16,
+        upload: bool,
+    ) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let at: std::net::Ipv4Addr =
+            address.parse().map_err(|_| HalError::Failed(format!("{address:?} isn't an IPv4 address")))?;
+        tracing::info!("measuring the speed {} {at}, as the core asked", if upload { "from" } else { "to" });
+        #[cfg(target_os = "linux")]
+        return Ok(crate::speed::node(at, port, upload));
+        #[cfg(not(target_os = "linux"))]
+        Err(HalError::Failed(format!("no_speed_test: can't measure {at}:{port}: Linux only")))
     }
 }

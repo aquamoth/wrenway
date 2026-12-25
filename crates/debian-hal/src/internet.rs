@@ -120,6 +120,9 @@ pub async fn check(held: &Held) -> Result<(), String> {
     linux::check(&held.interface, &held.dns).await
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) use linux::{connect, resolve};
+
 #[cfg(not(target_os = "linux"))]
 pub async fn check(_: &Held) -> Result<(), String> {
     Err("the internet check runs on Linux only".into())
@@ -144,7 +147,7 @@ mod linux {
     use super::{ANSWER_WITHIN, CHECK_HOST, OPEN_WITHIN, dns};
 
     pub async fn check(interface: &str, servers: &[Ipv4Addr]) -> Result<(), String> {
-        let addresses = resolve(interface, servers).await?;
+        let addresses = resolve(CHECK_HOST, interface, servers).await?;
         let to = SocketAddr::from((addresses[0], 443));
         let tcp = timeout(OPEN_WITHIN, connect(interface, to))
             .await
@@ -159,14 +162,14 @@ mod linux {
         Ok(())
     }
 
-    /// The check host's addresses, from the first of `servers` that gives some.
-    async fn resolve(interface: &str, servers: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>, String> {
+    /// The addresses of `host`, from the first of `servers` that gives some, asked over `interface`.
+    pub(crate) async fn resolve(host: &str, interface: &str, servers: &[Ipv4Addr]) -> Result<Vec<Ipv4Addr>, String> {
         if servers.is_empty() {
             return Err("the lease names no DNS server".into());
         }
         let mut why = Vec::new();
         for &server in servers {
-            match timeout(ANSWER_WITHIN, ask(interface, server)).await {
+            match timeout(ANSWER_WITHIN, ask(host, interface, server)).await {
                 Ok(Ok(addresses)) => return Ok(addresses),
                 Ok(Err(e)) => why.push(format!("DNS server {server}: {e}")),
                 Err(_) => why.push(format!("DNS server {server} didn't answer within {} s", ANSWER_WITHIN.as_secs())),
@@ -175,13 +178,13 @@ mod linux {
         Err(why.join("; "))
     }
 
-    /// Asks `server` for the check host's A records, over a socket bound to `interface`.
-    async fn ask(interface: &str, server: Ipv4Addr) -> Result<Vec<Ipv4Addr>, String> {
+    /// Asks `server` for `host`'s A records, over a socket bound to `interface`.
+    async fn ask(host: &str, interface: &str, server: Ipv4Addr) -> Result<Vec<Ipv4Addr>, String> {
         let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).await.map_err(|e| e.to_string())?;
         socket.bind_device(Some(interface.as_bytes())).map_err(|e| format!("can't bind to {interface}: {e}"))?;
         socket.connect((server, 53)).await.map_err(|e| e.to_string())?;
         let id = RandomState::new().hash_one(Instant::now()) as u16;
-        socket.send(&dns::query(id, CHECK_HOST)).await.map_err(|e| e.to_string())?;
+        socket.send(&dns::query(id, host)).await.map_err(|e| e.to_string())?;
         let mut buffer = [0u8; 1500];
         loop {
             let length = socket.recv(&mut buffer).await.map_err(|e| e.to_string())?;
@@ -192,7 +195,7 @@ mod linux {
     }
 
     /// A TCP connection to `to`, over a socket bound to `interface`.
-    async fn connect(interface: &str, to: SocketAddr) -> std::io::Result<TcpStream> {
+    pub(crate) async fn connect(interface: &str, to: SocketAddr) -> std::io::Result<TcpStream> {
         let socket = TcpSocket::new_v4()?;
         socket.bind_device(Some(interface.as_bytes()))?;
         socket.connect(to).await

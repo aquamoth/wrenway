@@ -302,6 +302,11 @@ fn build_with(
         )?;
     }
     let partitions = check_layout(&raw, platform)?;
+    if platform == Platform::X86_64 {
+        let kernel = out.join(format!("{name}.efi"));
+        let bytes = std::fs::read(&kernel).map_err(|e| format!("{}: {e}", kernel.display()))?;
+        check_microcode(&bytes).map_err(|e| format!("{}: {e}", kernel.display()))?;
+    }
 
     let roothash_file = out.join(format!("{name}.roothash"));
     let roothash = std::fs::read_to_string(&roothash_file).map_err(|e| format!("{}: {e}", roothash_file.display()))?;
@@ -324,6 +329,19 @@ fn build_with(
         &out.join(&file_name),
     )?;
     Ok(raw)
+}
+
+/// Checks that the kernel image `kernel` brings the microcode of both makers' processors, which mkosi puts
+/// before the initrd in an archive of its own, not compressed: the kernel loads what is for the processor
+/// it runs on before anything else.
+fn check_microcode(kernel: &[u8]) -> Result<(), String> {
+    for maker in ["GenuineIntel", "AuthenticAMD"] {
+        let file = format!("kernel/x86/microcode/{maker}.bin");
+        if !kernel.windows(file.len()).any(|at| at == file.as_bytes()) {
+            return Err(format!("it holds no {file}"));
+        }
+    }
+    Ok(())
 }
 
 /// mkosi's cache of the packages it installed (`Incremental=`), for one platform and profile, in
@@ -888,6 +906,14 @@ pub(crate) fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kernel_image_without_the_microcode_of_both_makers_is_refused() {
+        let both = b"..kernel/x86/microcode/AuthenticAMD.bin..kernel/x86/microcode/GenuineIntel.bin..";
+
+        assert_eq!(check_microcode(both), Ok(()));
+        assert_eq!(check_microcode(&both[..45]), Err("it holds no kernel/x86/microcode/GenuineIntel.bin".into()));
+    }
 
     /// An ar archive with these members, as `ar` writes them.
     fn ar(members: &[(&str, &[u8])]) -> Vec<u8> {

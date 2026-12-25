@@ -1,0 +1,16 @@
+[package]
+name = "wrenway-zyxel-downloads"
+description = "Zyxel's download page, as its drivers read it: which firmware there is for a model, and the image inside its zip."
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+tokio.workspace = true
+wrenway-adoption.workspace = true
+flate2.workspace = true
+
+[dev-dependencies]
+async-trait.workspace = true
+tempfile.workspace = true

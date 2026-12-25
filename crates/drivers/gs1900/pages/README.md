@@ -20,13 +20,17 @@ trial (#156).
 | `2572-communities.html` | `cmd=2572`, the SNMP communities, at the factory: `public` alone. |
 | `2573-community-add.html` | `cmd=2573`, the answer to their Add: a name (`comm_name`, 20 characters at most) and an access right (`comm_access`, `0` read-only, checked, or `1` read-write), its form posting `cmd=2575` with `sysSubmit`. |
 | `516-ip.html` | `cmd=516`, IPv4 and the management VLAN, by DHCP, VLAN 1. |
-| `5889-rebooting.html` | The answer to a restart (`cmd=5889`). |
+| `5888-reboot.html` | `cmd=5888`, the restart form, posting `cmd=5889`. |
+| `5889-rebooting.html` | The answer to a restart (`cmd=5889`). **A plain GET of `cmd=5889` restarts the switch too**, and cuts the power to what it feeds: never fetch it to look. |
+| `5903-firmware.html` | `cmd=5903`, the firmware upload (#416), `V2.90(AAZI.3)` running: its script posts the form, multipart, to `/cgi-bin/httpupload.cgi` (`cmd=5904`) with `partition`, the running image (`Active`) or the other (`Backup`, checked). |
+| `5904-uploading.html` | The answer to the upload: a script that asks `cmd=5911` how it goes, empty at first, then `FlashWriteDone`, 46 seconds later on the real one. |
+| `5905-images.html` | `cmd=5905`, the two images, each with its version, and which one boots next; its form posts `cmd=5906`. |
+| `5906-image-chosen.html` | The answer to its form (`cmd=5906`). The switch runs the chosen image once it is restarted. |
 | `773-poe-ports.html` | `cmd=773`, each port's PoE (#237): a row each, with its checkbox `port`, state, class, power drawn in mW and limit; its form posts `cmd=774` with the ports ticked, by its Edit button's script, without a button. Ports 1 and 2 power access points. |
 | `774-poe-port-edit.html` | `cmd=774`, the answer to the list's Edit, port 3 ticked: its form posts `cmd=775` with `portlist`, `state` (`1` Enable, checked, or `0` Disable), `portPriority`, `portPowerMode`, `portRangeDetection`, `portLimitMode` (`0` by class, checked) and `poeTimeRange`, and `portPowerLimit`, which the page's script disables as it loads while the limit is by class, with `sysSubmit`. |
 | `775-poe-port-applied.html` | The answer to its form (`cmd=775`): a script back to `cmd=773`. The switch takes the change at once, and its agent shows it in `pethPsePortAdminEnable`, which it refuses to write (`notWritable`). |
 
-Still to capture from this version: the login page (`cmd=0`), the restart form (`cmd=5888`), and
-the communities with a second row. Until then the fake serves its own restart form.
+Still to capture from this version: the login page (`cmd=0`), and the communities with a second row.
 
 ## Another firmware version
 

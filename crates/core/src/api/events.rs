@@ -39,7 +39,7 @@ use crate::{
     engine::{Changed, Engine},
     resources::{
         Anomaly, ConfirmWindow, Device, FloorPlans, Group, Infrastructure, Job, Link, Plugin, PluginOffers,
-        PortsReading, RevertNotice, Revision, Schedule, Setup, TrafficReading, Wan, Wifi,
+        PortsReading, RevertNotice, Revision, Schedule, Setup, SpeedTest, TrafficReading, Wan, Wifi,
     },
 };
 
@@ -118,6 +118,9 @@ pub enum Topic {
     /// The home's floor plans, and where items are placed on the network map: a list of one item, which
     /// has no id, so the topic sends its `snapshot` again with every change.
     FloorPlans,
+    /// Every speed test: the whole `snapshot` again with every change, which is a few times a second
+    /// while one runs.
+    SpeedTests,
 }
 
 /// What a client sends on the socket.
@@ -153,6 +156,7 @@ pub enum ServerMessage {
     Plugins(CollectionEvent<Plugin>),
     PluginOffers(CollectionEvent<PluginOffers>),
     FloorPlans(CollectionEvent<FloorPlans>),
+    SpeedTests(CollectionEvent<SpeedTest>),
     /// The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,
     /// subscribed or not. It is no topic: nobody subscribes to it.
     Heartbeat {
@@ -317,6 +321,7 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
             Ok(ServerMessage::PluginOffers(Snapshot { items }))
         }
         Topic::FloorPlans => Ok(ServerMessage::FloorPlans(Snapshot { items: vec![engine.floor_plans()] })),
+        Topic::SpeedTests => engine.speed_tests().map(|items| ServerMessage::SpeedTests(Snapshot { items })),
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -374,6 +379,9 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
         }
         Changed::FloorPlans(item) => {
             (Topic::FloorPlans, ServerMessage::FloorPlans(CollectionEvent::Snapshot { items: vec![item] }))
+        }
+        Changed::SpeedTests(items) => {
+            (Topic::SpeedTests, ServerMessage::SpeedTests(CollectionEvent::Snapshot { items }))
         }
     };
     topics.contains(&topic).then_some(message)

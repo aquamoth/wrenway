@@ -11,13 +11,24 @@
 //! and `no activate`), which it takes as the help says; and `manager ap vlan vlan-id N tag|untag`,
 //! which the lab saw taken and the driver never sends (#291), as an owner may type it. No
 //! `dot11r` line: the driver never sends one (it can leave the network open on this firmware), so
-//! the fake takes none. Anything else is the unit's parse error. It records what was typed ([`ZyxelNwa::log`]) and
+//! the fake takes none. Anything else is the unit's parse error.
+//!
+//! Its FTP server ([`ftp`]) takes newer firmware as its CLI reference says (#416): turned on, an
+//! image put in its root is checked and installed, and it restarts into it, dropping what wasn't
+//! saved as a restart does.
+//!
+//! Its own `iperf3` server (#417), `iperf server` at the privileged prompt, stands until its session ends,
+//! as in `transcripts/v7.12-acge.1/iperf.txt`, and takes a run a moment after it started. Nothing listens.
+//!
+//! It records what was typed ([`ZyxelNwa::log`]) and
 //! can be told to refuse a command or to behave otherwise ([`Fault`]).
+
+mod ftp;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use russh::{
@@ -30,6 +41,9 @@ use russh::{
 const FACTORY: &str = include_str!("../../drivers/zyxel-nwa/transcripts/v7.10-acge.4/factory-running.txt");
 /// The parse error the unit gives for a command it doesn't know.
 const PARSE_ERROR: &str = "% (after '{}'): Parse error\nretval = -1\nERROR: Parse error/command not found!";
+
+/// How long after its `iperf3` server started its first run is over.
+const RUN: Duration = Duration::from_millis(300);
 
 /// Something to make the fake do otherwise than the unit did in the captures.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -53,6 +67,12 @@ pub enum Fault {
     /// with this, such as `show running-config`, the session left open: as a lab unit busy with a
     /// radio change did once (#297).
     Misses(String, u32),
+    /// Find every image put on it invalid (#416).
+    RefusesImage,
+    /// Fail an upgrade: it starts again on the version it had.
+    KeepsOldFirmware,
+    /// Break at an upgrade: it never answers again.
+    BrokenByUpgrade,
 }
 
 /// One top-level line of the configuration and the lines of its block.
@@ -101,6 +121,15 @@ struct Inner {
     /// Raised at every restart and management move: a session of an older one is cut off.
     generation: u64,
     on_management: Option<Arc<dyn Fn(Option<u16>) + Send + Sync>>,
+    /// Its firmware, as `show version` tells it.
+    version: String,
+    ftp: ftp::Server,
+    /// Whether its `iperf3` server stands, and how often it did.
+    iperf: bool,
+    iperf_starts: u32,
+    /// How long a restart for an upgrade takes, and until when it is down for one.
+    restart_takes: Duration,
+    down_until: Option<Instant>,
 }
 
 /// How a unit shows it locked sign-in after too many wrong passwords (`users retry-count`), as a
@@ -125,6 +154,8 @@ pub const NOT_ALLOWED: &str = "Not allowed at this time";
 pub struct ZyxelNwa {
     inner: Arc<Mutex<Inner>>,
     key: Arc<PrivateKey>,
+    /// The certificate it made itself, `default`: what its web and FTP servers show.
+    certificate: Arc<(Arc<rustls::ServerConfig>, Vec<u8>)>,
 }
 
 fn parse(text: &str) -> Vec<Block> {
@@ -204,7 +235,14 @@ impl ZyxelNwa {
                 reboots: 0,
                 generation: 0,
                 on_management: None,
+                version: "V7.10(ACGE.4)".into(),
+                ftp: ftp::Server::default(),
+                iperf: false,
+                iperf_starts: 0,
+                restart_takes: Duration::from_millis(300),
+                down_until: None,
             })),
+            certificate: Arc::new(crate::gs1900::web::self_signed_with_der("nwa50ax-pro")),
             key: Arc::new(PrivateKey::from(keypair)),
         }
     }
@@ -324,6 +362,67 @@ impl ZyxelNwa {
         }
     }
 
+    /// It runs `version`, as one upgraded by hand.
+    pub fn set_version(&self, version: &str) {
+        self.inner().version = version.into();
+    }
+
+    /// The version it runs.
+    pub fn version(&self) -> String {
+        self.inner().version.clone()
+    }
+
+    /// Every restart for an upgrade takes `takes` from now on.
+    pub fn restarts_in(&self, takes: Duration) {
+        self.inner().restart_takes = takes;
+    }
+
+    /// Whether its FTP server is on.
+    pub fn ftp_on(&self) -> bool {
+        self.inner().ftp.active
+    }
+
+    /// Whether its `iperf3` server stands.
+    pub fn iperf_stands(&self) -> bool {
+        self.inner().iperf
+    }
+
+    /// How many times its `iperf3` server started.
+    pub fn iperf_starts(&self) -> u32 {
+        self.inner().iperf_starts
+    }
+
+    /// Starts its `iperf3` server, unless one stands or it refuses to: whether it did.
+    fn starts_iperf(&self) -> bool {
+        let mut inner = self.inner();
+        let refused =
+            inner.faults.iter().any(|f| matches!(f, Fault::Refuse(p) if "iperf server".starts_with(p.as_str())));
+        let starts = !inner.iperf && !refused;
+        inner.iperf |= starts;
+        inner.iperf_starts += u32::from(starts);
+        starts
+    }
+
+    /// Installs the image of `version`: it goes down, and is back on it, what wasn't saved gone.
+    fn upgrades_to(&self, version: &str) {
+        let mut inner = self.inner();
+        let broken = inner.faults.contains(&Fault::BrokenByUpgrade);
+        let takes = if broken { Duration::from_secs(1 << 30) } else { inner.restart_takes };
+        inner.down_until = Some(Instant::now() + takes);
+        if !inner.faults.contains(&Fault::KeepsOldFirmware) {
+            inner.version = version.into();
+        }
+        inner.running = inner.saved.clone();
+        inner.ftp.active = false;
+        inner.ftp.tls_required = false;
+        inner.reboots += 1;
+        inner.generation += 1;
+    }
+
+    fn down(&self) -> bool {
+        self.inner().down_until.is_some_and(|until| Instant::now() < until)
+    }
+
     /// Set up already, by hand or by its web wizard.
     pub fn set_up_already(&self) {
         self.inner().set_up = true;
@@ -383,8 +482,20 @@ impl ZyxelNwa {
         }
     }
 
-    /// Serves its SSH on `listener` until the task is dropped.
+    /// Serves its SSH on `listener` until the task is dropped, and its FTP server, while it is on, on
+    /// another port of the same address, which its CLI tells.
     pub async fn serve(self, listener: tokio::net::TcpListener) {
+        let ftp = async {
+            let Ok(address) = listener.local_addr() else { return };
+            if let Ok(ftp) = tokio::net::TcpListener::bind((address.ip(), 0)).await {
+                self.inner().ftp.port = ftp.local_addr().map_or(0, |a| a.port());
+                self.clone().serve_ftp(ftp).await;
+            }
+        };
+        tokio::join!(ftp, self.clone().serve_ssh(&listener));
+    }
+
+    async fn serve_ssh(self, listener: &tokio::net::TcpListener) {
         let config = Arc::new(server::Config {
             server_id: russh::SshId::Standard("SSH-2.0-Zyxel SSH server".into()),
             keys: vec![(*self.key).clone()],
@@ -396,6 +507,9 @@ impl ZyxelNwa {
         });
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
+            if self.down() {
+                continue;
+            }
             if self.inner().lockout == Some(Lockout::Banner) {
                 use tokio::io::AsyncWriteExt;
                 let _ = stream.write_all(format!("{NOT_ALLOWED}\r\n").as_bytes()).await;
@@ -406,7 +520,8 @@ impl ZyxelNwa {
             let config = config.clone();
             tokio::spawn(async move {
                 let generation = unit.inner().generation;
-                let handler = Connection { unit, mode: Mode::Login, line: String::new(), generation, new: None };
+                let handler =
+                    Connection { unit, mode: Mode::Login, line: String::new(), generation, new: None, iperf: false };
                 if let Ok(running) = server::run_stream(config, stream, handler).await {
                     let _ = running.await;
                 }
@@ -434,7 +549,10 @@ impl ZyxelNwa {
         match words.as_slice() {
             ["show", "version"] => {
                 return (
-                    "Zyxel Communications Corp.\nmodel           : NWA50AX PRO\nfirmware version: V7.10(ACGE.4)\nbuild date      : 2026-01-12 11:50:12".into(),
+                    format!(
+                        "Zyxel Communications Corp.\nmodel           : NWA50AX PRO\nfirmware version: {}\nbuild date      : 2026-01-12 11:50:12",
+                        inner.version
+                    ),
                     false,
                 );
             }
@@ -464,6 +582,11 @@ impl ZyxelNwa {
                 *mode = Mode::Config;
                 (String::new(), false)
             }
+            // One that starts is the session's ([`Connection`]).
+            (Mode::Privileged, ["iperf", "server"]) if inner.iperf => {
+                let why = "iperf3: error - unable to start listener for connections: Address in use\niperf3: exiting";
+                (why.into(), false)
+            }
             (Mode::Privileged, ["show", "running-config"]) => ("% Insufficient privilege".into(), false),
             (Mode::Config, ["show", "running-config"]) => (render(&inner.running.config), false),
             (Mode::Config, ["show", "wlan-security-profile", profile]) => {
@@ -475,6 +598,26 @@ impl ZyxelNwa {
             }
             (Mode::Config, ["show", "hybrid-mode"]) => {
                 (format!("mode: {}", if inner.standalone { "standalone" } else { "cloud" }), false)
+            }
+            (Mode::Config, ["show", "ip", "ftp", "server", "status"]) => (inner.ftp.status(), false),
+            (Mode::Config, ["ip", "ftp", "server"]) => {
+                inner.ftp.active = true;
+                (String::new(), false)
+            }
+            (Mode::Config, ["no", "ip", "ftp", "server"]) => {
+                inner.ftp.active = false;
+                (String::new(), false)
+            }
+            (Mode::Config, ["ip", "ftp", "server", "tls-required"]) => {
+                inner.ftp.tls_required = true;
+                (String::new(), false)
+            }
+            (Mode::Config, ["no", "ip", "ftp", "server", "tls-required"]) => {
+                inner.ftp.tls_required = false;
+                (String::new(), false)
+            }
+            (Mode::Config, ["show", "ca", "category", "local", "name", "default", "format", "pem"]) => {
+                (ftp::pem(&self.certificate.1), false)
             }
             (Mode::Config, ["show", "nebula", "claim", "status"]) => match inner.registered {
                 false => ("Nebula Claim status : fail\nNebula Claim reason : Not registered yet".into(), false),
@@ -711,12 +854,24 @@ struct Connection {
     generation: u64,
     /// The new password typed once at the forced change, waiting for its confirmation.
     new: Option<String>,
+    /// The `iperf3` server stands in this session.
+    iperf: bool,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.iperf {
+            self.unit.inner().iperf = false;
+        }
+    }
 }
 
 impl Connection {
     fn cut_off(&self) -> bool {
         let inner = self.unit.inner();
-        inner.generation != self.generation || inner.faults.contains(&Fault::Unreached)
+        inner.generation != self.generation
+            || inner.faults.contains(&Fault::Unreached)
+            || inner.down_until.is_some_and(|until| Instant::now() < until)
     }
 }
 
@@ -876,6 +1031,24 @@ impl server::Handler for Connection {
                 continue;
             }
             if self.unit.misses(&typed) {
+                continue;
+            }
+            if self.iperf {
+                continue;
+            }
+            if self.mode == Mode::Privileged && typed.trim() == "iperf server" && self.unit.starts_iperf() {
+                self.iperf = true;
+                let takes = |n: u32| {
+                    let rule = "-".repeat(59);
+                    crlf(&format!("{rule}\nServer listening on 5201 (test #{n})\n{rule}\n")).into_bytes()
+                };
+                session.data(channel, crlf(&format!("{typed}\n")).into_bytes())?;
+                session.data(channel, takes(1))?;
+                let handle = session.handle();
+                tokio::spawn(async move {
+                    tokio::time::sleep(RUN).await;
+                    let _ = handle.data(channel, takes(2)).await;
+                });
                 continue;
             }
             let leaving = typed.trim() == "exit" && matches!(self.mode, Mode::Sub(..));

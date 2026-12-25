@@ -16,6 +16,7 @@ mod plugins;
 mod revisions;
 mod schedules;
 mod setup;
+mod speed_tests;
 mod system;
 mod traffic;
 mod wans;
@@ -34,9 +35,9 @@ pub use floor_plans::{
 pub use groups::{Access, Group, GroupStatus};
 pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{
-    Adoption, AdoptionState, Check, CheckFailure, CheckReason, HandSetup, Infrastructure, InfrastructureStatus,
-    MacAuthentication, Port, PortRole, PortsStatus, RadioStatus, Spec as ItemSpec, UntestedAdoption, UntestedKind,
-    WifiCapabilities, WifiFeatureSupport,
+    Adoption, AdoptionState, Check, CheckFailure, CheckReason, DeviceUpgrade, HandSetup, Infrastructure,
+    InfrastructureStatus, MacAuthentication, NewerFirmware, Port, PortRole, PortsStatus, RadioStatus, Spec as ItemSpec,
+    UntestedAdoption, UntestedKind, WifiCapabilities, WifiFeatureSupport,
 };
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
@@ -47,6 +48,9 @@ pub use plugins::{
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
+pub use speed_tests::{
+    INTERNET, SPEED_SERVER, SpeedResult, SpeedRun, SpeedTest, SpeedTestCannot, SpeedTestPhase, SpeedTestStatus,
+};
 pub use system::{
     CardProblem, Compared, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
     OtherState, Recovery, RecoveryStatus, Release, Releases, System, SystemStatus, UpgradeFile,

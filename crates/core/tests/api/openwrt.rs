@@ -30,7 +30,7 @@ async fn an_openwrt() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, String) {
 }
 
 /// `GET path` again and again, for up to 20 seconds, until its answer passes `check`.
-async fn until(core: &TestCore, path: &str, check: impl Fn(&Value) -> bool) -> Value {
+pub async fn until(core: &TestCore, path: &str, check: impl Fn(&Value) -> bool) -> Value {
     for _ in 0..400 {
         let (_, answer) = core.get(path).await;
         if check(&answer) {
@@ -42,7 +42,7 @@ async fn until(core: &TestCore, path: &str, check: impl Fn(&Value) -> bool) -> V
 }
 
 /// Adopts `id` and waits for its job's end: the job.
-async fn adopt(core: &TestCore, id: &str) -> Value {
+pub async fn adopt(core: &TestCore, id: &str) -> Value {
     let (status, job) = core.post(&format!("/api/v1/infrastructure/{id}/adopt"), json!({})).await;
     assert_eq!(status, 202, "{job}");
     until(core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running").await
@@ -99,7 +99,7 @@ async fn one_heard_by_its_frames_alone_is_found_at_once_not_at_the_next_reading(
 
 /// An OpenWrt at 192.168.1.1 on the box's port 2, as `an_openwrt` plugs one in, made other than a
 /// fresh switch by `made`, and probed and asked what it is: gives the core.
-async fn an_openwrt_made(made: impl FnOnce(&wrenway_fakes::openwrt::OpenWrt)) -> TestCore {
+pub(crate) async fn an_openwrt_made(made: impl FnOnce(&wrenway_fakes::openwrt::OpenWrt)) -> TestCore {
     let mut core = TestCore::signed_in().await;
     let device = core.openwrt("127.0.5.42", OPENWRT, 2).await;
     made(&device);
@@ -175,7 +175,7 @@ async fn one_that_shows_another_certificate_after_its_adoption_fails_its_check_a
 }
 
 /// An OpenWrt adopted, and checked: gives the core, the switch and its path.
-async fn an_adopted_openwrt() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, String) {
+pub async fn an_adopted_openwrt() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, String) {
     let (core, switch, id) = an_openwrt().await;
     let path = format!("/api/v1/infrastructure/{id}");
     until(&core, &path, |i| i["status"]["adoption"]["state"] == "offered").await;
@@ -240,7 +240,7 @@ const DESKTOP: &str = "02:00:00:00:00:02";
 /// them: the first's lan4 in the box, the second's lan4 in the first's lan2, a laptop in the first's
 /// lan1 and a desktop in the second's lan1, each with a lease. Everything is heard on the box's port
 /// 2 alone. Gives the core, both switches and their ids.
-async fn a_chain() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, wrenway_fakes::openwrt::OpenWrt, String, String) {
+pub async fn a_chain() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, wrenway_fakes::openwrt::OpenWrt, String, String) {
     let mut core = TestCore::signed_in().await;
     let first = core.openwrt("127.0.5.42", OPENWRT, 2).await;
     let second = core.openwrt("127.0.5.43", SECOND, 2).await;

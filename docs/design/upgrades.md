@@ -30,7 +30,7 @@ What the Settings tab shows, one line per state, and Home as cards, first on the
 Built in [#399](https://github.com/aquamoth/wrenway/issues/399). Two settings, on the Settings tab under the version, both in the configuration, so a change is a revision, and the root account's alone:
 
 - **Releases: Stable, Nightly or Canary** ([the rings](../development/release.md)), Stable unless changed. The router follows that ring alone. A release candidate is in none of them. Changing the ring never takes the router to an older version: following one that is behind, it waits for a newer version there, and the tab says where that ring is.
-- **Automatic updates**, on from the start and shown on setup's last page: one switch for the router and its plugins.
+- **Automatic updates**, on from the start and shown on setup's last page: one switch for the router, its plugins, and the switches and access points it adopted.
 
 **Finding a release.** The router fetches the list of releases when an owner opens the Settings tab, and at night when it updates itself; never on its own otherwise. The list is GitHub's own and isn't signed: it only says what to fetch. What makes a file good is what makes one on a stick good, plus that it holds the version it was listed as and is for this box (`Firmware.takes`).
 
@@ -39,7 +39,10 @@ Built in [#399](https://github.com/aquamoth/wrenway/issues/399). Two settings, o
 **By itself**, between 03:00 and 05:00 at home, once the router is activated:
 
 1. **The plugins first**, one at a time, each with its own trial ([`plugins.md`](plugins.md)).
-2. **Then Wrenway**, if its ring has a newer version that isn't withheld. A stable release waits three days after it was published, so that a bad one can be withdrawn; the owner may take it at once by hand.
+2. **Then the switches and access points it adopted** ([#416](https://github.com/aquamoth/wrenway/issues/416), [ADR 0021](../adr/0021-the-router-upgrades-what-it-adopted.md)), one at a time, the farthest from the router first: fixes on Stable, also new release lines Wrenway was tested with on Nightly, everything on Canary. One that fails ends it for them that night, and its version is left alone from then on.
+3. **Then Wrenway**, if its ring has a newer version that isn't withheld. A stable release waits three days after it was published, so that a bad one can be withdrawn; the owner may take it at once by hand.
+
+A release's **rebuild** holds the same Wrenway on packages with their security fixes ([`release.md`](../development/release.md#rebuilds-with-security-fixes)): `1.2.0.1` after `1.2.0`, `0.1.21-canary.1` after `0.1.21-canary`. It is one more file in the same release, so the router reads the versions there are from the files' names. It is taken the next night: Stable's three days count from the release. A router on another release that withholds any build of `1.2.0` doesn't take its rebuilds by itself, since they hold the Wrenway it fell back from; one that runs a build of `1.2.0` still does, all but the one it withholds.
 
 Nothing begins while a confirm window is open, a job runs, or a plugin or Wrenway is on trial. What couldn't be fetched is tried again that night, ever less often, and the next night. An upgrade an owner cancels isn't tried again that night.
 

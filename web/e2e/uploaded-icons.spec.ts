@@ -59,6 +59,7 @@ test('an image uploaded from the picker on a device’s sheet is its icon, on th
   await expect(head.locator(`svg[data-icon="${name}"] image`)).toHaveAttribute('href', `/api/v1/icons/${name!.slice('upload:'.length)}`)
   expect((await served).headers()['content-type']).toBe('image/png')
   await page.keyboard.press('Escape')
+  await expect(sheet).toHaveCount(0)
   await expect(onMap(page, 'desktop').locator(`svg[data-icon="${name}"]`)).toBeVisible()
 
   await onMap(page, 'desktop').click()

@@ -9,6 +9,9 @@ Root's ubus session on an OpenWrt can't read the bridge's forwarding table, so t
 - **Only from OpenWrt's feed.** The switch downloads the packages itself, so OpenWrt's signature on the feed's index vouches for them. apk refuses a package uploaded on its own (`UNTRUSTED signature`), so the router can't supply one, and it never installs a package of its own.
 - **Installed on sight.** A read that finds a package missing installs what is missing in the background, never while the router changes the switch's settings, and after a failed install not again for 10 minutes. That happens on the first read after adoption, and again after a firmware upgrade has wiped them. The read never waits for the install, and a failed install fails nothing. Until the packages are in, bursts place what is behind the switch.
 - **The Infrastructure network reaches the internet before Activate too.** Otherwise a switch adopted during setup couldn't reach the feed.
+- **One more for upgrades** ([ADR 0021](0021-the-router-upgrades-what-it-adopted.md)): `luci-app-attendedsysupgrade`, LuCI's own upgrade page, which OpenWrt's published images have, on a device that can't list its packages without it, and only once there is a newer version for it.
+
+**Amended** ([#417](https://github.com/aquamoth/wrenway/issues/417)), 2026-12-24: `iperf3` too, for a speed test between the router and an adopted OpenWrt access point. It is installed when the owner first tests that one, not on sight, since most are never measured, and the test waits for it. A failed install fails the test, which says why.
 
 ## Considered options
 

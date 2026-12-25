@@ -4,6 +4,6 @@ Package: *
 Pin: origin archive.raspberrypi.com
 Pin-Priority: -1
 
-Package: linux-image-*-rpi-v8 linux-base-*-rpi-v8 firmware-brcm80211
+Package: linux-image-*rpi-v8 linux-base-*rpi-v8 firmware-brcm80211
 Pin: origin archive.raspberrypi.com
 Pin-Priority: 500

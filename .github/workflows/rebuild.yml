@@ -1,0 +1,162 @@
+name: Rebuild
+
+# One release built again with the security fixes that came since, tested, and published as more files
+# in the same release (docs/development/release.md, "Rebuilds with security fixes"). Called by
+# security.yml, whose artifact `security` holds what to change in the release's commit, in two
+# folders: `<version>/code`, with every fix, and `<version>/packages`, with those in the images'
+# packages alone, which is published when the raised crates or web packages don't pass the tests: they
+# never keep the packages' fixes back.
+on:
+  workflow_call:
+    inputs:
+      tag: { type: string, required: true }
+      sha: { type: string, required: true }
+      version: { type: string, required: true }
+      # Whether there are fixes in the packages, and in the crates or web packages.
+      packages: { type: boolean, required: true }
+      code: { type: boolean, required: true }
+    secrets:
+      WRENWAY_RELEASE_KEY: { required: true }
+      WRENWAY_RELEASE_PASSWORD: { required: true }
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # Not lint: a newer clippy finds something in an older release's code, which says nothing of the fixes.
+  code:
+    name: Test every fix (${{ matrix.suite }})
+    if: inputs.code
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [rust web, behaviour, e2e]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: security
+          path: ${{ runner.temp }}/security
+      - name: Fixes
+        env:
+          PATCH: ${{ runner.temp }}/security/${{ inputs.version }}/code/changes.patch
+        run: test ! -s "$PATCH" || git apply --verbose "$PATCH"
+      - uses: ./.github/actions/setup
+        with:
+          playwright: ${{ matrix.suite == 'e2e' }}
+      - run: cargo xtask test ${{ matrix.suite }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: results-${{ inputs.version }}-${{ matrix.suite }}
+          path: test-results/
+
+  # The HAL on the newest packages, which the suite's container installs: all the packages can break.
+  packages:
+    name: Test the packages' fixes
+    needs: code
+    if: always() && !cancelled() && inputs.packages && needs.code.result != 'success'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          name: security
+          path: ${{ runner.temp }}/security
+      - name: Fixes
+        env:
+          PATCH: ${{ runner.temp }}/security/${{ inputs.version }}/packages/changes.patch
+        run: test ! -s "$PATCH" || git apply --verbose "$PATCH"
+      - uses: ./.github/actions/setup
+      - run: cargo xtask test behaviour
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: results-${{ inputs.version }}-packages
+          path: test-results/
+
+  tested:
+    name: Tested
+    needs: [code, packages]
+    if: always() && !cancelled() && (needs.code.result == 'success' || needs.packages.result == 'success')
+    runs-on: ubuntu-latest
+    outputs:
+      fixes: ${{ steps.fixes.outputs.fixes }}
+    steps:
+      - id: fixes
+        env:
+          FIXES: ${{ inputs.version }}/${{ needs.code.result == 'success' && 'code' || 'packages' }}
+        run: echo "fixes=$FIXES" | tee -a "$GITHUB_OUTPUT"
+
+  build:
+    name: Build
+    needs: tested
+    if: always() && needs.tested.result == 'success'
+    uses: ./.github/workflows/build.yml
+    with:
+      version: ${{ inputs.version }}
+      official: true
+      ref: ${{ inputs.sha }}
+      fixes: ${{ needs.tested.outputs.fixes }}
+    secrets:
+      WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
+      WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
+
+  publish:
+    name: Publish
+    needs: [tested, build]
+    if: always() && needs.build.result == 'success'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: package-${{ inputs.version }}-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@v4
+        with:
+          name: security
+          path: ${{ runner.temp }}/security
+      # Otherwise tomorrow's run would find the same fixes missing, and build it again.
+      - name: Every fix is in it
+        run: cargo xtask security settled dist
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          VERSION: ${{ inputs.version }}
+          FIXES: ${{ runner.temp }}/security/${{ needs.tested.outputs.fixes }}
+        run: |
+          gone() {
+            ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null &&
+              echo "::notice::$TAG is gone: a newer build took its place, with every fix there is"
+          }
+          upload() {
+            gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" "$@"
+          }
+          gone && exit 0
+          cd dist
+          cp "$FIXES/fixes.md" "wrenway-$VERSION-fixes.md"
+          test ! -s "$FIXES/changes.patch" || cp "$FIXES/changes.patch" "wrenway-$VERSION.patch"
+          mkdir ../sums
+          sha256sum -- * | tee ../sums/new
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern SHA256SUMS --output ../sums/old
+          cat ../sums/old ../sums/new > ../sums/SHA256SUMS
+          # The images last: a router takes the rebuild from the moment its own is there.
+          shopt -s nullglob
+          { upload ./*.manifest ./*.md ./*.patch && upload ./*.img.zst && upload --clobber ../sums/SHA256SUMS; } || gone
+          cat "wrenway-$VERSION-fixes.md" >> "$GITHUB_STEP_SUMMARY"

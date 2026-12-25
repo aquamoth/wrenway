@@ -22,7 +22,8 @@
 //! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
 //! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
 //! install's), `firmware` (upgrades), `releases` (the versions online, and the router updating itself
-//! at night), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
+//! at night), `device_firmware` (the adopted devices' newer firmware), `speed` (the speed tests),
+//! `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
 //! `readings` (reading the switches and access points over SNMP), `counting` (what everything sent and
 //! received) and `hal` (the HAL
 //! connecting, going away, and what it observes). This file keeps the engine's fields and locks,
@@ -61,7 +62,8 @@
 //! - `releases` holds two plain locks (what is known of the releases, and what stops the download
 //!   running), held only to read or change them, never with another;
 //! - `plugins` holds two plain locks (what is known of the plugins, and what clients last heard of them),
-//!   held only to read or change them, never with another but `store`, which is taken first.
+//!   held only to read or change them, never with another but `store`, which is taken first;
+//! - `speed` (a plain lock) guards the speed tests, held only to read or change them, never with another.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -88,6 +90,7 @@ mod accounts;
 mod adopting;
 mod changesets;
 mod counting;
+mod device_firmware;
 mod factory;
 mod firmware;
 mod floor_plans;
@@ -103,6 +106,7 @@ mod readings;
 mod releases;
 mod resources;
 mod setup;
+mod speed;
 mod system;
 #[cfg(test)]
 mod tests;
@@ -113,6 +117,7 @@ mod write;
 
 pub use accounts::HANDOFF_LASTS;
 pub use counting::{COUNT_EVERY, COUNT_WATCHED_EVERY};
+pub use device_firmware::Timing as DeviceFirmwareTiming;
 pub use floor_plans::floor_plan_too_large;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
@@ -143,7 +148,7 @@ use crate::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, BuiltInRadio, ChangesetSpec,
         ConfirmWindow, Device, Firmware, FirmwareStatus, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId,
         JobKind, JobState, JobStatus, Link, PortsReading, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE,
-        RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, System,
+        RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, SpeedTest, System,
         TrafficReading, Via, Wan, WanId, Wifi,
     },
     revert_notice,
@@ -223,6 +228,8 @@ pub enum Changed {
     PluginOffers(crate::plugins::Offers),
     /// The floor plans as they are now, and where items are placed.
     FloorPlans(crate::resources::FloorPlans),
+    /// Every speed test, as they are now: whenever any changed, as while one runs.
+    SpeedTests(Vec<SpeedTest>),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
@@ -282,6 +289,10 @@ pub struct Engine {
     ports_changed: tokio::sync::Notify,
     /// Held for each round of setting adopted switches to the plan, a check's too: one at a time.
     following: tokio::sync::Mutex<()>,
+    /// Held for each round of setting the shared Wi-Fi on the access points ([`Engine::keep_wifi`]).
+    setting_wifi: tokio::sync::Mutex<()>,
+    /// The newer firmware of adopted devices (#416).
+    device_firmware: device_firmware::DeviceFirmware,
     /// Told when someone was heard where a switch or an access point may have just learned them, so
     /// they are read again once a burst of such news has settled ([`Engine::keep_reading`], #182).
     read_shortly: tokio::sync::Notify,
@@ -385,6 +396,8 @@ pub struct Engine {
     /// The floor plans (#419): kept in memory until the core says where
     /// ([`Engine::keeps_floor_plans_in`]).
     floor_plans: Mutex<crate::floor_plans::Kept>,
+    /// The speed tests (`speed`).
+    speed: Mutex<speed::Speed>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -438,6 +451,11 @@ impl Engine {
             tracing::warn!("the links held to adopted switches and access points couldn't be read: {e}");
             BTreeMap::new()
         });
+        let mut speed = speed::Speed::default();
+        speed.tests.results = store.speed_results().unwrap_or_else(|e| {
+            tracing::warn!("the results of the speed tests couldn't be read: {e}");
+            BTreeMap::new()
+        });
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             asked: Mutex::new(std::collections::HashMap::new()),
@@ -466,6 +484,8 @@ impl Engine {
             wifi_changed: tokio::sync::Notify::new(),
             ports_changed: tokio::sync::Notify::new(),
             following: tokio::sync::Mutex::new(()),
+            setting_wifi: tokio::sync::Mutex::new(()),
+            device_firmware: device_firmware::DeviceFirmware::default(),
             read_shortly: tokio::sync::Notify::new(),
             restarting: Mutex::new(std::collections::BTreeSet::new()),
             files: std::sync::OnceLock::new(),
@@ -503,6 +523,7 @@ impl Engine {
             devices_changed: std::sync::atomic::AtomicUsize::new(0),
             plugins: plugins::Plugins::default(),
             floor_plans: Mutex::default(),
+            speed: Mutex::new(speed),
         })
     }
 
@@ -774,6 +795,7 @@ impl Engine {
         let now = self.now();
         let adoptions = self.adoptions().clone();
         let refused = self.wifi_refused();
+        let speed = self.speed().tests.clone();
         Ok(Shown::of(
             state,
             &seen,
@@ -787,6 +809,7 @@ impl Engine {
             &adoptions,
             self.catalog(),
             refused.as_deref(),
+            &speed,
         ))
     }
 
@@ -798,7 +821,7 @@ impl Engine {
 }
 
 /// What clients see of what the appliance observes, worked out at once: every device, item of
-/// infrastructure, link and anomaly. Comparing two tells clients what an observation, or a change, did to
+/// infrastructure, link, anomaly and speed test. Comparing two tells clients what an observation, or a change, did to
 /// them ([`Shown::changes`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Shown {
@@ -806,6 +829,7 @@ struct Shown {
     infrastructure: Vec<Infrastructure>,
     links: Vec<Link>,
     anomalies: Vec<Anomaly>,
+    speed_tests: Vec<SpeedTest>,
 }
 
 impl Shown {
@@ -823,6 +847,7 @@ impl Shown {
         adoptions: &Adoptions,
         catalog: &adoption::Catalog,
         wifi_refused: Option<&str>,
+        speed: &derive::SpeedTests,
     ) -> Shown {
         let wiring = derive::wiring(state, seen, infrastructure, ports, readings, catalog);
         // A switch heard on a box port by its LLDP or its tagged frames is on the network, though it
@@ -844,6 +869,11 @@ impl Shown {
             .unwrap_or_default();
         let plan = derive::plan(state, infrastructure, &wiring, catalog, &adoptions.failed_switches(), wifi_refused);
         adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, &plan, catalog);
+        let firmware = |(id, reading): (&InfrastructureId, &crate::readings::ItemReading)| {
+            Some((id.clone(), reading.firmware.clone()?))
+        };
+        let firmware = readings.items.iter().filter_map(firmware).collect();
+        crate::device_firmware::annotate(&mut items, state, adoptions, catalog, &firmware);
         let mut devices = derive::devices(state, seen, online, &wiring, handed, now);
         // Another DHCP server on the LAN (#318), or on a VLAN the appliance uses (#319), before
         // Activate carries the warning itself.
@@ -871,12 +901,14 @@ impl Shown {
             device.status.dhcp_server = device.status.hardware_addresses.iter().any(serves);
             device.status.old_ip = on_an_old_ip(device);
         }
-        Shown { devices, infrastructure: items, links: derive::links(&wiring), anomalies: derive::anomalies(&plan) }
+        let speed_tests = derive::speed_tests(state, ports, &items, &wiring, catalog, speed);
+        let (links, anomalies) = (derive::links(&wiring), derive::anomalies(&plan));
+        Shown { devices, infrastructure: items, links, anomalies, speed_tests }
     }
 
     /// What clients must hear for what changed from `self` to `now`: each device and item of
     /// infrastructure that isn't as it was, or all of them when one is gone, so that clients drop
-    /// it; and every link when any isn't as it was, as every anomaly.
+    /// it; and every link when any isn't as it was, as every anomaly and every speed test.
     fn changes(&self, now: Shown) -> Vec<Changed> {
         log::wiring(self, &now);
         log::overdue(self, &now);
@@ -901,6 +933,9 @@ impl Shown {
         }
         if self.anomalies != now.anomalies {
             changed.push(Changed::Anomalies(now.anomalies));
+        }
+        if self.speed_tests != now.speed_tests {
+            changed.push(Changed::SpeedTests(now.speed_tests));
         }
         changed
     }

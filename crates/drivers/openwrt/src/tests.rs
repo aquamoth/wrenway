@@ -804,6 +804,7 @@ async fn router_socket_joins_the_lan_and_only_the_observed_uplink_is_trusted() {
     assert!(!device.runs("network", "wan"));
     assert!(!device.runs("network", "wan6"));
     assert_eq!(device.running("dhcp", "lan", "ignore"), Some(json!("1")));
+    assert_eq!(device.running("dhcp", "dns", "interface"), Some(json!(["loopback"])));
     assert_eq!(device.running("network", "cfg030f15", "ports"), Some(json!(["lan1", "lan2", "lan3", "lan4", "wan"])));
     assert_eq!(
         device.running("network", "wrenway_native", "ports"),
@@ -824,4 +825,94 @@ async fn router_socket_joins_the_lan_and_only_the_observed_uplink_is_trusted() {
         assert!(reading.vlans.unwrap()[&5].tagged.contains(&10));
         assert_eq!(device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t", "wan:t"])));
     }
+}
+
+// --- Newer firmware (#416) ----------------------------------------------------------------------
+
+#[tokio::test]
+async fn an_adopted_one_takes_the_image_keeps_its_password_and_is_back_on_the_new_release() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 3).await.unwrap();
+    adopt_rest(&mut *session).await;
+    let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("firmware");
+    std::fs::write(&file, wrenway_fakes::makers::image("openwrt", "25.12.7", &[])).unwrap();
+
+    bench.device.fail_at(Fault::RefusesImage);
+    let refused = bench.driver.install_firmware(&pinned, &adopted_creds(PASSWORD), &file).await.unwrap_err();
+    assert!(refused.0.contains("refuses the image"), "{refused}");
+    assert_eq!(bench.device.version(), VERSION);
+    bench.device.heal(Fault::RefusesImage);
+
+    bench.driver.install_firmware(&pinned, &adopted_creds(PASSWORD), &file).await.unwrap();
+    let read = async {
+        loop {
+            if let Some(reading) = bench.driver.read(&pinned, &adopted_creds(PASSWORD)).await.reading {
+                return reading;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let read = tokio::time::timeout(Duration::from_secs(10), read).await.expect("it comes back");
+    assert_eq!(read.firmware.as_deref().map(wrenway_adoption::firmware_token), Some("25.12.7"));
+    assert_eq!(bench.device.password().as_deref(), Some(PASSWORD));
+
+    let wrong = bench.driver.install_firmware(&pinned, &adopted_creds("not-its-password"), &file).await.unwrap_err();
+    assert!(wrong.was_refused(), "{wrong:?}");
+}
+
+#[tokio::test]
+async fn its_packages_are_listed_once_those_being_installed_are_in() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 3).await.unwrap();
+    adopt_rest(&mut *session).await;
+    let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
+    let creds = adopted_creds(PASSWORD);
+
+    let changing = crate::table::changing(bench.driver.key(AT));
+    let installing = changing.lock().await;
+    let mut board = std::pin::pin!(bench.driver.board(&pinned, &creds));
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut board).await.is_err(), "it waits");
+    bench.device.install(&["ip-bridge"]);
+    drop(installing);
+    let board = format!("{:?}", board.await.unwrap());
+    assert!(board.contains("ip-bridge"), "{board}");
+}
+
+#[tokio::test]
+async fn one_that_cant_list_its_packages_gets_what_lists_them_once_there_is_a_newer_version() {
+    use crate::firmware::tests::Sites;
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 3).await.unwrap();
+    adopt_rest(&mut *session).await;
+    let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
+    let creds = adopted_creds(PASSWORD);
+    let profiles = json!({ "profiles": { "generic": { "images": [
+        { "filesystem": "squashfs", "name": "generic-combined.img.gz", "type": "combined" }
+    ] } } });
+    let sites = |versions: Value| {
+        Sites::new(vec![
+            (".versions.json", vec![(200, json!({ "versions_list": versions }))]),
+            ("releases/25.12.7/targets/x86/64/profiles.json", vec![(200, profiles.clone())]),
+        ])
+    };
+    let installs = |news: wrenway_adoption::FirmwareNews| -> Vec<bool> {
+        news.newer.unwrap().iter().map(|release| release.installs).collect()
+    };
+    let asked = |bench: &Bench| bench.device.log().iter().any(|line| line.contains("install luci-app-attended"));
+    bench.device.fail_at(Fault::NoPackageList);
+
+    let none =
+        bench.driver.firmware_news(&pinned, &creds, MODEL_SWITCH, Some("25.12.6"), &sites(json!(["25.12.6"]))).await;
+    assert!(installs(none.unwrap()).is_empty(), "nothing newer");
+    assert!(!asked(&bench), "so nothing is installed");
+
+    let newer = sites(json!(["25.12.7", "25.12.6"]));
+    let news = bench.driver.firmware_news(&pinned, &creds, MODEL_SWITCH, Some("25.12.6"), &newer).await;
+    assert_eq!(installs(news.unwrap()), [true]);
+    assert!(asked(&bench));
 }
