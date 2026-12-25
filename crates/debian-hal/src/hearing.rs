@@ -62,6 +62,8 @@ pub struct Hearing {
     places: BTreeMap<u32, Place>,
     /// The box's own hardware addresses, as the links were last listed: never heard.
     own: BTreeSet<HardwareAddress>,
+    /// The LAN bridge's hardware address, the box's own on the LAN, once the bridge is there.
+    on_the_lan: Option<HardwareAddress>,
     /// Everyone heard, in the order first heard, each with where last heard.
     heard: Vec<(HardwareAddress, Place)>,
     /// Sources heard on no port, such as a frame the bridge passed up after it came in on one:
@@ -99,6 +101,15 @@ impl Hearing {
         };
         self.places = links.iter().filter_map(|l| Some((l.index, place(l)?))).collect();
         self.own = links.iter().filter_map(|l| l.hardware_address.as_deref()?.parse().ok()).collect();
+        self.box_address(links);
+    }
+
+    /// The box's own hardware address on the LAN, by the `links` listed now: the LAN bridge's, which
+    /// may be there only since the HAL began to hear, as on a first boot.
+    pub fn box_address(&mut self, links: &[ip::Link]) -> Option<String> {
+        let bridge = links.iter().find(|l| l.name == BRIDGE).and_then(|l| l.hardware_address.as_deref()?.parse().ok());
+        self.on_the_lan = bridge.or(self.on_the_lan);
+        self.on_the_lan.map(|address| address.to_string())
     }
 
     /// A frame from `source` came in on the interface `index`.
@@ -141,13 +152,16 @@ impl Hearing {
     }
 
     /// What the HAL has heard, as the core is told it: each on its port, or on no port on the box's
-    /// own Wi-Fi.
+    /// own Wi-Fi; and the box's own address on the LAN.
     pub fn report(&self) -> Heard {
         let told = |(address, place): &(HardwareAddress, Place)| match place {
             Place::Port(port) => HeardAddress::on_port(address.to_string(), *port),
             Place::Wifi => HeardAddress::on_wifi(address.to_string()),
         };
-        Heard { addresses: self.heard.iter().map(told).collect() }
+        Heard {
+            addresses: self.heard.iter().map(told).collect(),
+            box_address: self.on_the_lan.map(|address| address.to_string()),
+        }
     }
 
     /// The filter for the socket: a frame the box sent, or from a group address, is dropped; so is
@@ -389,7 +403,19 @@ mod tests {
         hearing.elsewhere(hw("02:00:00:00:01:21"));
 
         assert_eq!(hearing.frame(index("lan"), hw("02:00:00:00:01:21")), Frame::Known);
-        assert_eq!(hearing.report(), Heard::default(), "the first report says only that the HAL listens");
+        assert_eq!(hearing.report().addresses, [], "the first report says only that the HAL listens");
+    }
+
+    #[test]
+    fn the_report_tells_the_boxs_own_address_on_the_lan_once_the_bridge_is_there() {
+        let links = ip::links(LINKS).unwrap();
+        let without: Vec<ip::Link> = links.iter().filter(|l| l.name != BRIDGE).cloned().collect();
+        let mut hearing = Hearing::default();
+        hearing.links(&ports(), &BTreeSet::new(), &without);
+        assert_eq!(hearing.report(), Heard::default(), "a first boot: no bridge yet");
+
+        assert_eq!(hearing.box_address(&links).as_deref(), Some("02:00:00:00:00:06"));
+        assert_eq!(hearing.report().box_address.as_deref(), Some("02:00:00:00:00:06"));
     }
 
     #[test]
@@ -465,7 +491,7 @@ mod tests {
         assert_eq!(hearing.frame(wlan1, hw("02:00:00:00:01:31")), Frame::NoPort);
         hearing.elsewhere(hw("02:00:00:00:01:31"));
 
-        assert_eq!(hearing.report(), Heard::default());
+        assert_eq!(hearing.report().addresses, []);
     }
 
     #[test]

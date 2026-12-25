@@ -236,7 +236,10 @@ async fn a_radio_that_serves_one_network_serves_the_setup_wifi_to_the_wizard_and
     .await;
     crate::support::eventually("the setup Wi-Fi on the radio", || core.mock.wifi() == Some(None)).await;
 
-    let heard = wrenway_hal::Heard { addresses: vec![wrenway_hal::HeardAddress::on_wifi(PHONE.to_string())] };
+    let heard = wrenway_hal::Heard {
+        addresses: vec![wrenway_hal::HeardAddress::on_wifi(PHONE.to_string())],
+        ..Default::default()
+    };
     core.mock.report(wrenway_hal::Observation::heard(heard));
     let (phone, mut on_the_phone) = core.device_browser(PHONE, "phone", "127.0.2.5").await;
     let (status, setup) = on_the_phone.get("/api/v1/setup").await;

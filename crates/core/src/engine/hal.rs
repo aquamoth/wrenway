@@ -1,6 +1,6 @@
 //! The link to the HAL: it connects and goes away, and what it observes lands here.
 
-use wrenway_hal::HeardAddress;
+use wrenway_hal::{Heard, HeardAddress};
 
 use super::*;
 
@@ -33,13 +33,14 @@ impl Engine {
         ports.sort_unstable();
         ports.dedup();
         // A HAL connecting again without going away first (its hand-over failed) hears on.
-        let kept = match self.ports().as_ref() {
-            Some(known) => known.heard(),
-            None => std::mem::take(&mut conn.heard_before),
+        let (kept, box_address) = match self.ports().as_ref() {
+            Some(known) => (known.heard(), known.box_address.clone()),
+            None => (std::mem::take(&mut conn.heard_before), conn.box_address.take()),
         };
-        let heard_before = crate::observations::heard_over(&kept, &told);
-        let mut changed =
-            self.change_ports(|known| *known = Some(Ports { all: ports, heard_before, ..Ports::default() }))?;
+        let heard_before = crate::observations::heard_over(&kept, &told.addresses);
+        let box_address = told.box_address.or(box_address);
+        let mut changed = self
+            .change_ports(|known| *known = Some(Ports { all: ports, heard_before, box_address, ..Ports::default() }))?;
         // At first start the subnets are picked here, before the HAL is handed anything.
         changed.extend(self.pick_for_itself()?);
         changed.extend(self.change_online(Online::clear)?);
@@ -75,8 +76,8 @@ impl Engine {
     /// The HAL went away. Before Activate, changes are still saved, and handed over when one connects
     /// again; from Activate on, a change waits for it, since its revision needs the HAL's clock. What
     /// it saw is forgotten: the WAN is being checked, and no device is seen on the network, until a
-    /// HAL reports again. Only where it last heard each hardware address is kept, for the next HAL to
-    /// connect with ([`Ports::heard_before`]).
+    /// HAL reports again. Only where it last heard each hardware address is kept, and the box's own,
+    /// for the next HAL to connect with ([`Ports::heard_before`], [`Ports::box_address`]).
     pub async fn disconnected(&self) {
         let mut conn = self.connection.lock().await;
         conn.hal = None;
@@ -84,6 +85,7 @@ impl Engine {
         self.plugins_hal_gone();
         if let Some(known) = self.ports().as_ref() {
             conn.heard_before = known.heard();
+            conn.box_address = known.box_address.clone();
         }
         // Who is online goes first, so that nothing online is ever shown unplaced meanwhile (#204).
         let changed = self.change_online(Online::clear).and_then(|mut changed| {
@@ -325,7 +327,11 @@ impl Engine {
                 .map(|(address, _)| address)
                 .collect();
             changed.extend(self.change_ports(|known| {
-                known.get_or_insert_with(Ports::default).hearing = Some(Hearing::new(since, heard.addresses));
+                let known = known.get_or_insert_with(Ports::default);
+                known.hearing = Some(Hearing::new(since, heard.addresses));
+                if let Some(address) = heard.box_address {
+                    known.box_address = Some(address.to_ascii_lowercase());
+                }
             })?);
             // One heard by its frames alone may be a switch at a factory address, which sends
             // nothing else and asks for no address, so never comes online (#213).
@@ -701,25 +707,28 @@ impl Engine {
 /// heard: before this core started, for the first HAL to connect since it did (`again` false), and
 /// since it started itself for a HAL that connects again. Nobody when it can't say, which is a
 /// warning.
-async fn told_heard(hal: &Arc<dyn Hal>, again: bool) -> Vec<HeardAddress> {
-    let addresses: Vec<HeardAddress> = match hal.heard_now().await {
-        Ok(heard) => heard
-            .addresses
-            .into_iter()
-            .map(|a| HeardAddress { hardware_address: a.hardware_address.to_ascii_lowercase(), ..a })
-            .collect(),
+async fn told_heard(hal: &Arc<dyn Hal>, again: bool) -> Heard {
+    let heard = match hal.heard_now().await {
+        Ok(heard) => Heard {
+            addresses: heard
+                .addresses
+                .into_iter()
+                .map(|a| HeardAddress { hardware_address: a.hardware_address.to_ascii_lowercase(), ..a })
+                .collect(),
+            box_address: heard.box_address.map(|a| a.to_ascii_lowercase()),
+        },
         Err(e) => {
             tracing::warn!("the HAL didn't say whom it heard so far, so the areas go by what this core knows: {e}");
-            return vec![];
+            return Heard::default();
         }
     };
-    let n = addresses.len();
+    let n = heard.addresses.len();
     let them = if n == 1 { "hardware address" } else { "hardware addresses" };
     match again {
         false => tracing::info!("the HAL heard {n} {them} before this core started"),
         true => tracing::info!("the HAL heard {n} {them} since it started"),
     }
-    addresses
+    heard
 }
 
 /// Logs a RADIUS request the HAL answered: a switch or an access point asked for a hardware address

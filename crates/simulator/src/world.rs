@@ -54,6 +54,11 @@ pub const HEARD_ON: u32 = 1;
 /// HAL never hears it, as a real box never hears itself.
 pub const THE_BOX: &str = "02:00:00:00:ff:fe";
 
+/// What the box's HAL reports it heard: `heard`, and [`THE_BOX`] as its own address on the LAN.
+fn told(heard: &[HeardAddress]) -> Heard {
+    Heard { addresses: heard.to_vec(), box_address: Some(THE_BOX.into()) }
+}
+
 /// A device at a factory address: what a probe hears of it (its hardware address and port), and
 /// where it listens on this computer's loopback for each of its TCP ports, which a relay to it points
 /// at.
@@ -1233,7 +1238,7 @@ impl World {
     /// Every hardware address the HAL has heard since the box booted, as a core that connects asks
     /// it before it hands any area.
     pub fn heard(&self) -> Heard {
-        Heard { addresses: self.lock().heard.clone() }
+        told(&self.lock().heard)
     }
 
     /// What a core that starts observing now hears first, and the live feed after it.
@@ -1258,7 +1263,7 @@ impl World {
             Observation::upstream(Upstream { port, lease: inner.upstreams.get(&port).cloned(), listened: true })
         });
         // It has listened from the start too, and says what it heard, nobody included.
-        let heard = Observation::heard(Heard { addresses: inner.heard.clone() });
+        let heard = Observation::heard(told(&inner.heard));
         let speeds = ports.map(|port| Observation::port_speed(speed_of(&inner, port)));
         let lldp = Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() });
         let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
@@ -1979,7 +1984,7 @@ impl World {
             Some(heard) => heard.port = place,
             None => inner.heard.push(HeardAddress { hardware_address: hardware_address.to_string(), port: place }),
         }
-        let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
+        let _ = self.live.send(Observation::heard(told(&inner.heard)));
     }
 
     /// Plugs `hardware_address` in behind a switch or an access point (`on`), or into `box_port`, or
@@ -2016,7 +2021,7 @@ impl World {
     /// Called under the lock.
     fn settle(&self, inner: &mut Inner) {
         if rehear(inner) {
-            let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
+            let _ = self.live.send(Observation::heard(told(&inner.heard)));
         }
         for answer in &inner.snmp {
             if let Some(SimulatedSwitch::Netgear(switch, _)) = &answer.switch {

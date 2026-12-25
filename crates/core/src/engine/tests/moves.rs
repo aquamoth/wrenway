@@ -26,7 +26,10 @@ pub(super) async fn a_tablet_alone_on_a_box_port_moved_to_home_has_its_port_boun
 pub(super) async fn a_tablet_on_the_boxs_own_wifi_moved_to_home_is_taken_off_it_after_every_area_to_join_again() {
     let (engine, mock, tablet) = activated_with_a_tablet().await;
     let on_the_wifi = vec![wrenway_hal::HeardAddress::on_wifi("02:00:00:00:00:01")];
-    engine.observed(Observation::heard(wrenway_hal::Heard { addresses: on_the_wifi })).await.unwrap();
+    engine
+        .observed(Observation::heard(wrenway_hal::Heard { addresses: on_the_wifi, ..Default::default() }))
+        .await
+        .unwrap();
     mock.clear_calls();
 
     engine.update_device(&tablet, &move_to(GroupId::home()), root_on_the_web(), None).await.unwrap();

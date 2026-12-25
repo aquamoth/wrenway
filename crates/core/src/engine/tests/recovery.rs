@@ -12,6 +12,7 @@ pub(super) fn secs(s: i64) -> jiff::SignedDuration {
 pub(super) fn heard(addresses: &[&str]) -> Observation {
     Observation::heard(wrenway_hal::Heard {
         addresses: addresses.iter().map(|a| wrenway_hal::HeardAddress::on_port(a.to_string(), 2)).collect(),
+        ..Default::default()
     })
 }
 
@@ -248,6 +249,7 @@ const PHONE: &str = "02:00:00:00:00:05";
 fn heard_on_wifi(addresses: &[&str]) -> Observation {
     Observation::heard(wrenway_hal::Heard {
         addresses: addresses.iter().map(|a| wrenway_hal::HeardAddress::on_wifi(a.to_string())).collect(),
+        ..Default::default()
     })
 }
 
