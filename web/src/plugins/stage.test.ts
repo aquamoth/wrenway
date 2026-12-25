@@ -21,6 +21,7 @@ const plugin = (status: Partial<Status> = {}, installed = true): Plugin => ({
     undone: null,
     ruled_out: null,
     says: null,
+    filter: null,
     withdrawn: false,
     version_withdrawn: false,
     successor: null,

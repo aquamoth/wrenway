@@ -49,7 +49,7 @@ use serde_json::Value;
 
 pub use client::{CALL_TIME_LIMIT, CallError, Client, MOST_ANSWER};
 pub use server::{Plugin, listen, run, serve};
-pub use shown::{MOST_HOW, MOST_STEPS, MOST_TEXT, MOST_URL};
+pub use shown::{MOST_HOW, MOST_LISTS, MOST_STEPS, MOST_TEXT, MOST_URL};
 pub use wrenway_varlink::{Endpoint, Listener};
 
 /// The version of the interface a plugin built with this crate speaks, as its manifest says it.
@@ -62,10 +62,13 @@ pub use wrenway_varlink::{Endpoint, Listener};
 ///
 /// Version 2 is version 1 whose manifest says what the plugin needs of the router
 /// (`wrenway_plugin_file::Needs`), which a router of version 1 would pass over.
-pub const INTERFACE: u32 = 2;
+///
+/// Version 3 is version 2 whose status says what names to refuse ([`Status::filter`]), which a router of
+/// version 2 would pass over, and so refuse none. Only a plugin that filters names needs to say it speaks 3.
+pub const INTERFACE: u32 = 3;
 
 /// The versions of the interface this core calls: a plugin that speaks another isn't offered.
-pub const INTERFACES: &[u32] = &[1, INTERFACE];
+pub const INTERFACES: &[u32] = &[1, 2, INTERFACE];
 
 /// The interface's name on the socket.
 const NAME: &str = "org.wrenway.Plugin1";
@@ -135,12 +138,16 @@ pub struct Status {
     // nothing done. The first that isn't done is the next one, and `link` is its button.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub steps: Vec<Step>,
+    // The names the router is to refuse some access groups; none for a plugin that filters none. The
+    // router goes by it until the plugin says another or is removed, also while it doesn't run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<Filter>,
 }
 
 impl Status {
     /// All is well, and `text` says how.
     pub fn well(text: impl Into<String>) -> Self {
-        Status { health: Health::Well, text: Some(text.into()), link: None, steps: vec![] }
+        Status { health: Health::Well, text: Some(text.into()), link: None, steps: vec![], filter: None }
     }
 
     /// The owner has something to do, and `text` says what.
@@ -162,6 +169,52 @@ impl Status {
     pub fn with_steps(self, steps: Vec<Step>) -> Self {
         Status { steps, ..self }
     }
+
+    /// The same, with the names to refuse.
+    pub fn with_filter(self, filter: Filter) -> Self {
+        Status { filter: Some(filter), ..self }
+    }
+}
+
+/// Which names the router refuses some access groups, and how it answers them otherwise. A plugin
+/// only says it: the router fetches the lists by itself, every day, keeps the last ones it could use, and
+/// has its own resolver go by them. Each name stands for every name under it too, and the nearest entry
+/// to a name decides. What isn't a name, an address or an `https` URL is passed over.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Filter {
+    // The setting, a set of access groups, that says which groups it is for. The router goes by the
+    // setting itself, so a group the owner takes out is out at once.
+    pub groups: String,
+    // The lists of names to refuse, together at most a million names.
+    #[serde(default)]
+    pub lists: Vec<NameList>,
+    // More names to refuse.
+    #[serde(default)]
+    pub refused: Vec<String>,
+    // The names never refused for being on a list.
+    #[serde(default)]
+    pub allowed: Vec<String>,
+    // The names answered as another.
+    #[serde(default)]
+    pub instead: Vec<Instead>,
+    // The public IPv4 addresses the groups can't reach, such as resolvers that go by their address.
+    #[serde(default)]
+    pub unreachable: Vec<String>,
+}
+
+/// A list of names on the web: a text of one name a line, where a line that starts with `#` says nothing.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct NameList {
+    // Where it is, over HTTPS: the same list at each, and the next is tried when one doesn't answer.
+    pub urls: Vec<String>,
+}
+
+/// Names that are answered as another is, as a search engine's are to keep its safe search on.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Instead {
+    pub names: Vec<String>,
+    // The name they are answered as.
+    pub by: String,
 }
 
 /// One step of setting a plugin up.

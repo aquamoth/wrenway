@@ -4,17 +4,18 @@ use std::collections::BTreeMap;
 
 use serde_json::{Value, json};
 use wrenway_hal::{PluginActivity, PluginOnDisk, PluginRefusal};
-use wrenway_plugin::{Configuration, Health, Link, Status};
+use wrenway_plugin::{Configuration, Filter, Health, Link, Status};
 use wrenway_plugin_file::{
     Listed,
     settings::{self, Setting, effective},
 };
 
 use crate::{
+    name_lists::ListId,
     plugins::{Known, Live, Offer, Trouble, memory},
     resources::{
-        Plugin, PluginHealth, PluginLink, PluginSays, PluginSetting, PluginSpec, PluginStage, PluginStatus, PluginStep,
-        PluginSuccessor, PluginUndone, PluginWait,
+        Plugin, PluginFilter, PluginFilterStage, PluginHealth, PluginLink, PluginSays, PluginSetting, PluginSpec,
+        PluginStage, PluginStatus, PluginStep, PluginSuccessor, PluginUndone, PluginWait,
     },
     state::{self, GroupId, PluginId, PluginVersion, State},
     store::KeptPlugin,
@@ -141,6 +142,10 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
             undone: undone.map(|undone| PluginUndone { version: undone.version.to_string(), why: undone.why }),
             ruled_out: refused.err().map(|refusal| refusal.message().to_owned()),
             says: answer.filter(|_| stage == PluginStage::Running).and_then(|answer| answer.said.as_ref()).map(says),
+            filter: kept
+                .and_then(|k| k.filter.as_ref())
+                .filter(|_| set.is_some())
+                .map(|filter| filter_now(filtered_groups(state, id, filter), filter, live)),
             withdrawn,
             version_withdrawn: set.is_some() && here.is_some_and(|here| live.is_withdrawn(id, here)),
             successor,
@@ -284,6 +289,34 @@ fn values(state: &State, declared: &[Setting], set: &BTreeMap<String, Value>) ->
         None => now.settings.get(&setting.name).cloned().unwrap_or_default(),
     };
     declared.iter().map(|setting| PluginSetting::at(setting, value(setting))).collect()
+}
+
+/// How `filter` is, for the access groups `groups`.
+fn filter_now(groups: Vec<String>, filter: &Filter, live: &Live) -> PluginFilter {
+    let lists: Vec<ListId> = filter.lists.iter().map(ListId::of).collect();
+    let here: Vec<_> = lists.iter().filter_map(|id| live.lists.get(id)).collect();
+    let mut missing = lists.iter().filter(|id| !live.lists.contains_key(id)).peekable();
+    let stage = if groups.is_empty() {
+        PluginFilterStage::Off
+    } else if live.filters_later.is_some() {
+        PluginFilterStage::NotTaken
+    } else if missing.peek().is_none() {
+        PluginFilterStage::On
+    } else if missing.any(|id| live.lists_later.contains_key(id)) {
+        PluginFilterStage::NotFetched
+    } else {
+        PluginFilterStage::Fetching
+    };
+    let (names, fetched) = (here.iter().map(|kept| kept.names).sum(), here.iter().map(|kept| kept.fetched).min());
+    PluginFilter { stage, groups, names, fetched }
+}
+
+/// The access groups that `filter`, plugin `id`'s, is for in `state`: those chosen for the setting it names,
+/// as an owner set it, whether the plugin runs or not.
+pub fn filtered_groups(state: &State, id: &PluginId, filter: &Filter) -> Vec<String> {
+    let chosen = state.plugins.get(id).and_then(|plugin| plugin.settings.get(&filter.groups));
+    let ids = chosen.and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+    ids.filter(|id| there_is(state, id)).map(str::to_owned).collect()
 }
 
 fn there_is(state: &State, group: &str) -> bool {
@@ -439,7 +472,8 @@ mod tests {
     #[test]
     fn going_back_from_a_version_that_failed_its_trial_is_starting_the_one_before() {
         let example = id("example");
-        let failed = KeptPlugin { version: Some(version("1.0.0")), failed: Some(version("1.1.0")), erase: false };
+        let failed =
+            KeptPlugin { version: Some(version("1.0.0")), failed: Some(version("1.1.0")), ..Default::default() };
         let kept = BTreeMap::from([(example.clone(), failed)]);
         let mut live = running("1.0.0");
         live.answers.insert(example.clone(), Answer { version: version("1.1.0"), said: None });
@@ -460,10 +494,8 @@ mod tests {
     fn an_update_is_half_its_download_and_half_its_trial() {
         let mut live = running("1.0.0");
         let example = id("example");
-        let kept = BTreeMap::from([(
-            example.clone(),
-            KeptPlugin { version: Some(version("1.0.0")), failed: None, erase: false },
-        )]);
+        let kept =
+            BTreeMap::from([(example.clone(), KeptPlugin { version: Some(version("1.0.0")), ..Default::default() })]);
         let shown = |live: &Live| {
             let status = plugin(&state(json!({})), &kept, live, &example).unwrap().status;
             assert_eq!((status.stage, status.version.as_deref()), (PluginStage::Updating, Some("1.0.0")));

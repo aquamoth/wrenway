@@ -23,11 +23,15 @@ use crate::{
 /// starts, or after the HAL went away, waits while systemd starts the HAL, so this covers its start.
 pub const CALL_TIME_LIMIT: Duration = Duration::from_secs(10);
 
+/// How many times as long it has for the name filters: a million names take a small box's resolver longer
+/// than any other call takes.
+const FILTERS_TAKE: u32 = 6;
+
 /// A HAL on the far end of a socket, seen through the same [`Hal`] trait as the mock.
 ///
 /// Plain calls share one connection, opened on first use and opened again after the HAL went away.
 /// The observation stream gets a connection of its own, since a Varlink connection carries one
-/// streaming call at a time. Each call has [`CALL_TIME_LIMIT`]: one the HAL doesn't answer in time
+/// streaming call at a time. Each call has [`CALL_TIME_LIMIT`], and the name filters longer: one the HAL doesn't answer in time
 /// fails as [`HalError::Unreachable`], so the core takes the HAL for gone and connects again.
 pub struct VarlinkHal {
     endpoint: Endpoint,
@@ -50,14 +54,19 @@ impl VarlinkHal {
 
     /// Calls `method` with `parameters` and reads its one reply as `R`.
     async fn call<R: DeserializeOwned>(&self, method: &str, parameters: Value) -> Result<R, HalError> {
-        self.call_on(Reuse::Shared, method, parameters).await
+        self.call_on(Reuse::Shared, method, parameters, self.time_limit).await
     }
 
-    /// Calls `method` within the time limit, on the shared connection or a fresh one.
-    async fn call_on<R: DeserializeOwned>(&self, reuse: Reuse, method: &str, parameters: Value) -> Result<R, HalError> {
-        let deadline = Instant::now() + self.time_limit;
-        let late =
-            || HalError::Unreachable(format!("{}: {method} got no answer within {:?}", self.endpoint, self.time_limit));
+    /// Calls `method` within `limit`, on the shared connection or a fresh one.
+    async fn call_on<R: DeserializeOwned>(
+        &self,
+        reuse: Reuse,
+        method: &str,
+        parameters: Value,
+        limit: Duration,
+    ) -> Result<R, HalError> {
+        let deadline = Instant::now() + limit;
+        let late = || HalError::Unreachable(format!("{}: {method} got no answer within {limit:?}", self.endpoint));
         let mut shared = timeout_at(deadline, self.conn.lock()).await.map_err(|_| late())?;
         let conn = match reuse {
             Reuse::Shared => shared.take(),
@@ -110,7 +119,7 @@ async fn exchange<R: DeserializeOwned>(
 impl Hal for VarlinkHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
         // A handshake starts a fresh connection, so the core never reuses one to a HAL that left.
-        self.call_on(Reuse::Fresh, &format!("{}.Handshake", names::CONTRACT), json!({})).await
+        self.call_on(Reuse::Fresh, &format!("{}.Handshake", names::CONTRACT), json!({}), self.time_limit).await
     }
 
     async fn now(&self) -> Result<ClockReading, HalError> {
@@ -237,7 +246,8 @@ impl Hal for VarlinkHal {
     }
 
     async fn apply_name_filters(&self, desired: NameFilters) -> Result<(), HalError> {
-        let _: Value = self.call(&format!("{}.Apply", names::NAME_FILTERS), json!({ "desired": desired })).await?;
+        let (method, limit) = (format!("{}.Apply", names::NAME_FILTERS), self.time_limit * FILTERS_TAKE);
+        let _: Value = self.call_on(Reuse::Shared, &method, json!({ "desired": desired }), limit).await?;
         Ok(())
     }
 

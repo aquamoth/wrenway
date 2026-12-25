@@ -35,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0017_held_links.sql"),
     include_str!("migrations/0018_plugins.sql"),
     include_str!("migrations/0019_speed_results.sql"),
+    include_str!("migrations/0020_plugin_filters.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -942,11 +943,13 @@ impl Store for SqliteStore {
     }
 
     fn kept_plugins(&self) -> Result<BTreeMap<PluginId, KeptPlugin>, StoreError> {
-        let mut statement = self.db.prepare_cached("SELECT id, version, failed, erase FROM plugins")?;
+        let mut statement = self.db.prepare_cached("SELECT id, version, failed, erase, filter FROM plugins")?;
         let rows = statement.query_map([], |r| {
             let version =
                 |column| Ok::<_, rusqlite::Error>(r.get::<_, Option<String>>(column)?.and_then(|v| v.parse().ok()));
-            let kept = KeptPlugin { version: version(1)?, failed: version(2)?, erase: r.get(3)? };
+            // One that a later Wrenway wrote and this one can't read is said again by the plugin.
+            let filter = r.get::<_, Option<String>>(4)?.and_then(|filter| serde_json::from_str(&filter).ok());
+            let kept = KeptPlugin { version: version(1)?, failed: version(2)?, erase: r.get(3)?, filter };
             Ok((r.get::<_, String>(0)?, kept))
         })?;
         let rows: Vec<(String, KeptPlugin)> = rows.collect::<Result<_, _>>()?;
@@ -956,10 +959,12 @@ impl Store for SqliteStore {
 
     fn keep_plugin(&mut self, id: &PluginId, kept: &KeptPlugin) -> Result<(), StoreError> {
         let version = |version: &Option<PluginVersion>| version.as_ref().map(|v| v.as_str().to_owned());
+        let filter = kept.filter.as_ref().map(serde_json::to_string).transpose()?;
         self.db.execute(
-            "INSERT INTO plugins (id, version, failed, erase) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT (id) DO UPDATE SET version = excluded.version, failed = excluded.failed, erase = excluded.erase",
-            params![id.as_str(), version(&kept.version), version(&kept.failed), kept.erase],
+            "INSERT INTO plugins (id, version, failed, erase, filter) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT (id) DO UPDATE SET version = excluded.version, failed = excluded.failed,
+                 erase = excluded.erase, filter = excluded.filter",
+            params![id.as_str(), version(&kept.version), version(&kept.failed), kept.erase, filter],
         )?;
         Ok(())
     }

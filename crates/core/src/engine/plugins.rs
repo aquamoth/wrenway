@@ -1,9 +1,10 @@
 //! Plugins (`docs/design/plugins.md`): the owner installs, updates and removes them, and one task keeps
 //! the box as the owner wants it ([`Engine::keep_plugins`]).
 //!
-//! **The task has four parts, which wait for each other nowhere**: one hands the HAL the plugins area and
-//! follows what comes of it, one fetches the index, one fetches the files, one at a time, and one asks
-//! each plugin that runs how it is. Each looks at how things are, does what is left to do, and waits
+//! **The task has six parts, which wait for each other nowhere**: one hands the HAL the plugins area and
+//! follows what comes of it, one fetches the index, one fetches the files, one at a time, one asks
+//! each plugin that runs how it is, and two see to what a plugin has refused some access groups
+//! ([`super::name_filters`]). Each looks at how things are, does what is left to do, and waits
 //! until something changed ([`Engine::plugins_changed`]) or the time has come. None keeps anything of its
 //! own that matters, so the task may stop anywhere and start again.
 //!
@@ -28,7 +29,7 @@ use crate::{
     },
     resources::{Plugin, PluginUndoneWhy},
     state::{PluginId, PluginSpecPatch, PluginVersion, no_plugin},
-    store::KeptPlugin,
+    store::{KeptPlugin, Store, StoreError},
 };
 
 /// How long an owner who opens the list waits for it at most: it goes on being fetched after that. Well
@@ -48,7 +49,7 @@ pub(super) struct Plugins {
     /// is never held with another lock, nor while anything is waited for.
     live: Mutex<Live>,
     /// Counts what may have changed something for them, which wakes each part of the task.
-    changed: watch::Sender<u64>,
+    pub(super) changed: watch::Sender<u64>,
     /// Counts the times the index was asked for and came, or didn't.
     checked: watch::Sender<u64>,
     /// The plugins as clients last heard of them, and whether the router has the list of those on offer.
@@ -126,9 +127,9 @@ impl Engine {
             let mut live = self.live_plugins();
             let now = Instant::now();
             live.index_asked = true;
-            for later in live.later.values_mut().filter(|later| later.why == Trouble::Internet) {
-                later.at = now;
-            }
+            let live = &mut *live;
+            let waiting = live.later.values_mut().filter(|later| later.why == Trouble::Internet);
+            waiting.chain(live.lists_later.values_mut()).for_each(|later| later.at = now);
         }
         self.plugins_changed();
         let _ = tokio::time::timeout(LIST_WITHIN, checked.changed()).await;
@@ -260,7 +261,14 @@ impl Engine {
             self.keep_the_index(setup),
             self.keep_fetching_plugins(setup),
             self.keep_asking_plugins(setup),
+            self.keep_handing_name_filters(),
+            self.keep_fetching_name_lists(&setup.timing),
         );
+    }
+
+    /// How fast it all goes.
+    pub(super) fn plugin_timing(&self) -> Timing {
+        self.plugins.setup.get().map_or(Timing::REAL, |setup| setup.timing)
     }
 
     /// Hands the HAL the plugins area whenever it isn't what the HAL has, and follows what comes of it.
@@ -531,7 +539,7 @@ impl Engine {
     }
 
     /// The plugins that are to run in `state`: none before Activate, nor on a router that takes none.
-    fn installed_plugins(&self, state: &state::State) -> BTreeSet<PluginId> {
+    pub(super) fn installed_plugins(&self, state: &state::State) -> BTreeSet<PluginId> {
         match state.activated && self.no_plugins().is_none() {
             true => state.plugins.keys().cloned().collect(),
             false => BTreeSet::new(),
@@ -865,18 +873,26 @@ impl Engine {
         };
         let answer = Answer { version: version.clone(), said };
         let news = {
+            let mut store = self.store();
             let mut live = self.live_plugins();
             let runs = live.running(id).as_ref() == Some(version);
+            if let Some(said) = answer.said.as_ref().filter(|_| runs)
+                && let Err(e) = keep_filter(&mut **store, id, said)
+            {
+                tracing::warn!("what plugin {id} has refused can't be kept: {e}");
+            }
             runs && live.answers.insert(id.clone(), answer.clone()) != Some(answer)
         };
         if news {
+            // What it has refused may be another.
+            self.plugins_changed();
             self.announce_plugins();
         }
     }
 
     /// Tells clients each plugin that isn't as they last heard of it: every one, when one is gone. And
     /// then whether the router has the list of those on offer, once that changed.
-    fn announce_plugins(&self) {
+    pub(super) fn announce_plugins(&self) {
         let now = match self.plugins() {
             Ok(now) => now,
             Err(e) => return tracing::warn!("clients don't hear of the plugins: {e}"),
@@ -894,6 +910,15 @@ impl Engine {
         *shown = (now, offers);
         drop(shown);
         self.announce_all(changed);
+    }
+}
+
+/// Keeps the filter plugin `id` just said, unless it is the one it said before.
+fn keep_filter(store: &mut dyn Store, id: &PluginId, said: &wrenway_plugin::Status) -> Result<(), StoreError> {
+    let kept = store.kept_plugins()?.remove(id).unwrap_or_default();
+    match kept.filter == said.filter {
+        true => Ok(()),
+        false => store.keep_plugin(id, &KeptPlugin { filter: said.filter.clone(), ..kept }),
     }
 }
 

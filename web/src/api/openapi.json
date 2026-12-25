@@ -9880,6 +9880,56 @@
           }
         }
       },
+      "PluginFilter": {
+        "type": "object",
+        "description": "The names a plugin has the router refuse some access groups.",
+        "required": [
+          "stage",
+          "groups",
+          "names",
+          "fetched"
+        ],
+        "properties": {
+          "fetched": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the oldest of those lists was fetched; null while the router has none.",
+            "example": "2030-01-07T03:00:00Z"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the access groups whose devices are refused them.",
+            "example": [
+              "children"
+            ]
+          },
+          "names": {
+            "type": "integer",
+            "description": "How many names are on its lists that the router has.",
+            "example": 316000,
+            "minimum": 0
+          },
+          "stage": {
+            "$ref": "#/components/schemas/PluginFilterStage"
+          }
+        }
+      },
+      "PluginFilterStage": {
+        "type": "string",
+        "enum": [
+          "off",
+          "fetching",
+          "not_fetched",
+          "on",
+          "not_taken"
+        ]
+      },
       "PluginHealth": {
         "type": "string",
         "enum": [
@@ -10115,6 +10165,7 @@
           "undone",
           "ruled_out",
           "says",
+          "filter",
           "withdrawn",
           "version_withdrawn",
           "successor",
@@ -10127,6 +10178,17 @@
               "null"
             ],
             "description": "The version whose update didn't work, so that `version` runs again: until a newer one has."
+          },
+          "filter": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginFilter",
+                "description": "What it has the router refuse some access groups; null for a plugin that filters no names. It holds\nat every stage of an installed plugin."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string",

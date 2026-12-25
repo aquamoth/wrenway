@@ -123,6 +123,12 @@ struct Cli {
     #[arg(long, value_name = "FOLDER")]
     device_firmware_from: Option<PathBuf>,
 
+    /// Development only: a folder on this computer, by its absolute path, that stands in for the web the
+    /// lists of names are fetched from, such as the hardware simulator's: the file of an address is at its
+    /// host and path.
+    #[arg(long, value_name = "FOLDER")]
+    name_lists_from: Option<PathBuf>,
+
     /// Development only: how many seconds a plugin's new version is on trial, in place of a minute.
     #[arg(long, value_name = "SECONDS")]
     plugin_trial: Option<u64>,
@@ -292,6 +298,9 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
     engine.keeps_usage_in(&files.usage());
     engine.keeps_floor_plans_in(&files.floor_plans());
+    engine
+        .name_lists_in(&files.name_lists(), cli.name_lists_from.as_deref())
+        .map_err(|e| anyhow::anyhow!("--name-lists-from: {e}"))?;
     engine.erases(files);
     if cli.keep_admin_password || Path::new(kept_password::MARKER).exists() {
         keep_admin_password(&engine, &cli.db);

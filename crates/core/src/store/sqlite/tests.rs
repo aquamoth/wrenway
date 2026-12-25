@@ -1233,7 +1233,12 @@ fn a_file_stores_image_opens_in_memory_as_a_configuration_files_does() {
 fn what_is_kept_of_a_plugin_reads_back_and_a_removal_marks_it_with_its_revision() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let (example, other): (PluginId, PluginId) = ("example".parse().unwrap(), "other".parse().unwrap());
-    let kept = KeptPlugin { version: Some("1.1.0".parse().unwrap()), failed: "1.2.0".parse().ok(), erase: false };
+    let kept = KeptPlugin {
+        version: Some("1.1.0".parse().unwrap()),
+        failed: "1.2.0".parse().ok(),
+        filter: Some(wrenway_plugin::Filter { groups: "groups".into(), ..Default::default() }),
+        erase: false,
+    };
     store.keep_plugin(&example, &kept).unwrap();
     assert_eq!(store.kept_plugins().unwrap(), [(example.clone(), kept.clone())].into());
 

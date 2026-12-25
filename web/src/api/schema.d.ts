@@ -4085,6 +4085,30 @@ export interface components {
             spec: components["schemas"]["PluginSpec"];
             status: components["schemas"]["PluginStatus"];
         };
+        /** @description The names a plugin has the router refuse some access groups. */
+        PluginFilter: {
+            /**
+             * Format: date-time
+             * @description When the oldest of those lists was fetched; null while the router has none.
+             * @example 2030-01-07T03:00:00Z
+             */
+            fetched: string | null;
+            /**
+             * @description The ids of the access groups whose devices are refused them.
+             * @example [
+             *       "children"
+             *     ]
+             */
+            groups: string[];
+            /**
+             * @description How many names are on its lists that the router has.
+             * @example 316000
+             */
+            names: number;
+            stage: components["schemas"]["PluginFilterStage"];
+        };
+        /** @enum {string} */
+        PluginFilterStage: "off" | "fetching" | "not_fetched" | "on" | "not_taken";
         /** @enum {string} */
         PluginHealth: "well" | "attention" | "problem";
         /** @description A link a plugin gives, always `https`. Show `host` beside it: where it leads is the plugin's word. */
@@ -4183,6 +4207,7 @@ export interface components {
         PluginStatus: {
             /** @description The version whose update didn't work, so that `version` runs again: until a newer one has. */
             failed: string | null;
+            filter: components["schemas"]["PluginFilter"] | null;
             /**
              * @description Its name, as people read it: its id while the router knows no other.
              * @example Example

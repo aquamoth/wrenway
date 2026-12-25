@@ -22,6 +22,9 @@ pub const VERSIONS: [(&str, Program); 3] =
 /// What `plugins/example` is made from.
 const EXAMPLE: &str = include_str!("../../../../plugins/example/plugin.json");
 
+/// The family filter (`plugins/family-filter-hagezi`).
+const FAMILY_FILTER: &str = include_str!("../../../../plugins/family-filter-hagezi/plugin.json");
+
 /// Another plugin, which takes much more memory: beside the example it fits in no small router.
 pub const BELLS: &str = r#"{ "id": "bells", "name": "Bells", "summary": "Rings every hour.", "interface": 2,
     "needs": { "memory": { "usual_mib": 100, "most_mib": 200 } } }"#;
@@ -37,6 +40,8 @@ pub enum Listing {
     UpTo(String),
     /// Its first version, and two other plugins: [`BELLS`], and one for a Raspberry Pi alone.
     Others,
+    /// Not the example, but the family filter.
+    FamilyFilter,
     /// Every version speaks a plugin interface of a later Wrenway's.
     NewerWrenway,
     /// No longer made, and another plugin took its place.
@@ -51,13 +56,16 @@ impl FromStr for Listing {
     fn from_str(s: &str) -> Result<Self, String> {
         match s {
             "others" => Ok(Listing::Others),
+            "family-filter" => Ok(Listing::FamilyFilter),
             "newer-wrenway" => Ok(Listing::NewerWrenway),
             "withdrawn" => Ok(Listing::Withdrawn),
             "unreachable" => Ok(Listing::Unreachable),
             version if VERSIONS.iter().any(|(v, _)| *v == version) => Ok(Listing::UpTo(version.into())),
             _ => {
                 let versions = VERSIONS.map(|(version, _)| version).join(", ");
-                Err(format!("what is on offer is one of {versions}, others, newer-wrenway, withdrawn, unreachable"))
+                Err(format!(
+                    "what is on offer is one of {versions}, others, family-filter, newer-wrenway, withdrawn, unreachable"
+                ))
             }
         }
     }
@@ -71,6 +79,8 @@ pub struct Published {
     versions: Vec<ListedVersion>,
     /// The version of [`BELLS`].
     bells: ListedVersion,
+    /// The version of [`FAMILY_FILTER`].
+    family_filter: ListedVersion,
     /// The number of the last index.
     serial: Mutex<u64>,
 }
@@ -104,7 +114,9 @@ impl Published {
         let versions = VERSIONS.iter().map(|(version, program)| packed(EXAMPLE, version, *program));
         let versions = versions.collect::<io::Result<_>>()?;
         let bells = packed(BELLS, "1.0.0", Program::Works)?;
-        let published = Published { folder: folder.into(), key, versions, bells, serial: Mutex::new(now()) };
+        let family_filter = packed(FAMILY_FILTER, "1.0.0", Program::Works)?;
+        let serial = Mutex::new(now());
+        let published = Published { folder: folder.into(), key, versions, bells, family_filter, serial };
         published.lists(&Listing::UpTo(VERSIONS[0].0.into()))?;
         Ok(published)
     }
@@ -120,13 +132,17 @@ impl Published {
 
     /// Publishes another index, which says `listing`.
     pub fn lists(&self, listing: &Listing) -> io::Result<()> {
+        if *listing == Listing::FamilyFilter {
+            let source: Source = serde_json::from_str(FAMILY_FILTER)?;
+            return self.publishes(vec![only(source, self.family_filter.clone())]);
+        }
         let example: Source = serde_json::from_str(EXAMPLE)?;
         let (versions, replaced_by) = match listing {
             Listing::UpTo(last) => {
                 let last = self.versions.iter().position(|v| v.version.as_str() == last).unwrap_or_default();
                 (self.versions[..=last].to_vec(), None)
             }
-            Listing::Others => (self.versions[..1].to_vec(), None),
+            Listing::Others | Listing::FamilyFilter => (self.versions[..1].to_vec(), None),
             Listing::NewerWrenway => {
                 (self.versions.iter().map(|v| ListedVersion { interface: 99, ..v.clone() }).collect(), None)
             }
@@ -149,16 +165,8 @@ impl Published {
             let fan: Source = serde_json::from_str(FAN)?;
             let file = wrenway_plugin_file::file_name(&fan.id, &self.bells.version, Platform::here());
             let first = ListedVersion { file, needs: fan.needs.clone(), ..self.bells.clone() };
-            for (source, version) in [(serde_json::from_str::<Source>(BELLS)?, self.bells.clone()), (fan, first)] {
-                plugins.push(Listed {
-                    id: source.id,
-                    name: source.name,
-                    summary: source.summary,
-                    versions: vec![version],
-                    withdrawn: vec![],
-                    replaced_by: None,
-                });
-            }
+            plugins.push(only(serde_json::from_str(BELLS)?, self.bells.clone()));
+            plugins.push(only(fan, first));
         }
         if *listing == Listing::Withdrawn {
             // It has no file here: installing it only says that it can't be fetched.
@@ -218,6 +226,12 @@ impl Published {
         bytes[middle] ^= 1;
         fs::write(file, bytes)
     }
+}
+
+/// A plugin on offer in `version` alone.
+fn only(source: Source, version: ListedVersion) -> Listed {
+    let Source { id, name, summary, .. } = source;
+    Listed { id, name, summary, versions: vec![version], withdrawn: vec![], replaced_by: None }
 }
 
 /// The plugin that takes the example's place.

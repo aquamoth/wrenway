@@ -42,7 +42,7 @@ pub use infrastructure::{
 };
 pub use internet_off::internet_off;
 pub use networks::networks;
-pub use plugins::{declared as declared_settings, declared_of, plugin, plugin_configuration, plugins};
+pub use plugins::{declared as declared_settings, declared_of, filtered_groups, plugin, plugin_configuration, plugins};
 pub use radius::{doing_radius, radius};
 pub use rate_limits::rate_limits;
 pub use reachability::{activating, admitting, reachability};
@@ -74,6 +74,9 @@ pub struct Desired {
     /// where the box's own radio serves it. The owner's setting, on until they turn it off.
     pub wifi_on_screen: bool,
     pub networks: Networks,
+    /// What the plugins have some access groups refused (#383). The engine keeps it, for it may be a
+    /// million names.
+    pub name_filters: std::sync::Arc<wrenway_hal::NameFilters>,
     pub reachability: Reachability,
     pub rate_limits: RateLimits,
     pub dhcp: Dhcp,
@@ -121,6 +124,7 @@ pub fn desired(
             &ports.leases,
             &wiring(state, seen, infrastructure, Some(ports), &Readings::new(), &crate::adoption::Catalog::empty()),
         ),
+        name_filters: std::sync::Arc::default(),
         // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
         reachability: admitting(
             activating(

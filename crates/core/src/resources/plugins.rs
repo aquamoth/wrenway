@@ -74,6 +74,10 @@ pub struct PluginStatus {
     /// What the plugin says of itself, at the stage `running`; null at every other.
     #[schema(required = true)]
     pub says: Option<PluginSays>,
+    /// What it has the router refuse some access groups; null for a plugin that filters no names. It holds
+    /// at every stage of an installed plugin.
+    #[schema(required = true)]
+    pub filter: Option<PluginFilter>,
     /// Whether it is installed and no longer on offer: it runs on, but is no longer updated. Told only
     /// from an index the router reached since it started.
     pub withdrawn: bool,
@@ -170,6 +174,36 @@ pub struct PluginSays {
     /// What the owner does to set it up, in order, at most 20: the first that isn't `done` is the next
     /// one. Empty for a plugin that has none.
     pub steps: Vec<PluginStep>,
+}
+
+/// The names a plugin has the router refuse some access groups.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct PluginFilter {
+    pub stage: PluginFilterStage,
+    /// The ids of the access groups whose devices are refused them.
+    #[schema(example = json!(["children"]))]
+    pub groups: Vec<String>,
+    /// How many names are on its lists that the router has.
+    #[schema(example = 316000)]
+    pub names: usize,
+    /// When the oldest of those lists was fetched; null while the router has none.
+    #[schema(required = true, value_type = Option<String>, format = DateTime, example = "2030-01-07T03:00:00Z")]
+    pub fetched: Option<jiff::Timestamp>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginFilterStage {
+    /// No access group is chosen, so nothing is refused.
+    Off,
+    /// A list is being fetched for the first time. The rest holds.
+    Fetching,
+    /// A list the router never had couldn't be fetched, and is tried again. The rest holds.
+    NotFetched,
+    /// All of it holds.
+    On,
+    /// The router couldn't take it: what held before does still. It is tried again.
+    NotTaken,
 }
 
 /// One step of setting a plugin up, in the plugin's own words. Text, never markup.

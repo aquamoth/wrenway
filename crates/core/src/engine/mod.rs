@@ -22,7 +22,7 @@
 //! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
 //! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
 //! install's), `firmware` (upgrades), `releases` (the versions online, and the router updating itself
-//! at night), `device_firmware` (the adopted devices' newer firmware), `speed` (the speed tests),
+//! at night), `plugins`, `name_filters` (what plugins have some access groups refused), `device_firmware` (the adopted devices' newer firmware), `speed` (the speed tests),
 //! `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
 //! `readings` (reading the switches and access points over SNMP), `counting` (what everything sent and
 //! received) and `hal` (the HAL
@@ -63,6 +63,8 @@
 //!   running), held only to read or change them, never with another;
 //! - `plugins` holds two plain locks (what is known of the plugins, and what clients last heard of them),
 //!   held only to read or change them, never with another but `store`, which is taken first;
+//! - `name_filtering` holds a plain lock on the name filters made last, held while they are made again
+//!   from the lists on the disk, never with another;
 //! - `speed` (a plain lock) guards the speed tests, held only to read or change them, never with another.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
@@ -101,6 +103,7 @@ mod icons;
 mod jobs;
 mod locating;
 mod log;
+mod name_filters;
 mod plugins;
 mod readings;
 mod releases;
@@ -393,6 +396,8 @@ pub struct Engine {
     devices_changed: std::sync::atomic::AtomicUsize,
     /// The plugins (`plugins`).
     plugins: plugins::Plugins,
+    /// The names some access groups are refused ([`Engine::name_filters`]).
+    name_filtering: name_filters::NameFiltering,
     /// The floor plans (#419): kept in memory until the core says where
     /// ([`Engine::keeps_floor_plans_in`]).
     floor_plans: Mutex<crate::floor_plans::Kept>,
@@ -526,6 +531,7 @@ impl Engine {
             addresses: Mutex::new(None),
             devices_changed: std::sync::atomic::AtomicUsize::new(0),
             plugins: plugins::Plugins::default(),
+            name_filtering: name_filters::NameFiltering::default(),
             floor_plans: Mutex::default(),
             speed: Mutex::new(speed),
         })
@@ -664,7 +670,11 @@ impl Engine {
             window.as_ref(),
             &handed,
         );
+        let kept = store.kept_plugins()?;
+        // Making them may read a list from the disk.
+        drop(store);
         desired.onboard = self.onboard();
+        desired.name_filters = self.name_filters(&state, &kept);
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings, self.catalog());
         let radius = derive::doing_radius(&state, &infrastructure);
         let placed = (log::placed(&state, &devices), state.activated);
@@ -999,6 +1009,7 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
         wifi_on_screen,
         alarm,
         networks,
+        name_filters,
         reachability,
         rate_limits,
         internet_off,
@@ -1010,6 +1021,10 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     }
     if was.map(|was| &was.networks) != Some(networks) {
         hal.apply_networks(networks.clone()).await?;
+    }
+    // Before the reachability, which opens the box to its devices: none is ever answered without them.
+    if was.map(|was| &was.name_filters) != Some(name_filters) || engine.name_filters_due() {
+        engine.name_filters_taken(hal.apply_name_filters(name_filters.as_ref().clone()).await)?;
     }
     if was.map(|was| &was.reachability) != Some(reachability) {
         hal.apply_reachability(reachability.clone()).await?;

@@ -89,6 +89,9 @@ pub struct KeptPlugin {
     pub failed: Option<PluginVersion>,
     /// Remove was asked, and its files and data aren't erased yet.
     pub erase: bool,
+    /// The names it last said some access groups are to be refused (#383). It holds until the plugin says
+    /// another or is removed, whether it runs or not.
+    pub filter: Option<wrenway_plugin::Filter>,
 }
 
 /// What saving a revision does to the confirm window.
