@@ -1,9 +1,11 @@
 ---
+import { Image } from 'astro:assets'
 import LessonCard from '../../components/LessonCard.astro'
 import Player from '../../components/Player.astro'
 import { LESSONS, type Lesson } from '../../data/lessons'
 import Page from '../../layouts/Page.astro'
 import { filmFacts } from '../../lib/films'
+import { lessonPicture } from '../../lib/pictures'
 import { to } from '../../lib/site'
 
 export function getStaticPaths() {
@@ -14,6 +16,7 @@ const { lesson } = Astro.props
 const facts = filmFacts(lesson.id)
 const at = LESSONS.indexOf(lesson)
 const after = [LESSONS[(at + 1) % LESSONS.length], LESSONS[(at + 2) % LESSONS.length]].filter((l) => l !== undefined)
+const picture = lessonPicture(lesson.id)
 const media = to(`/media/lessons/${lesson.id}`)
 ---
 <Page title={`${lesson.title} · Learn Wrenway`} description={lesson.summary} picture={facts ? `media/lessons/${lesson.id}/poster.webp` : 'brand/social.jpg'} light="day" shortFooter>
@@ -21,11 +24,12 @@ const media = to(`/media/lessons/${lesson.id}`)
     <div class="wrap max-w-[72rem]">
       <a href={to('/learn/')} class="inline-flex min-h-11 items-center gap-2 font-medium text-lilac hover:text-window">
         <svg viewBox="0 0 12 12" class="size-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2 4 6l4 4" /></svg>
-        All six films
+        All six lessons
       </a>
       <h1 class="text-title mt-2 leading-[0.95] font-bold">{lesson.title}</h1>
       <p class="story text-lede mt-4 mb-9 max-w-2xl leading-snug text-milk/85">{lesson.summary}</p>
       {facts && <Player id="film" title={lesson.title} src={`${media}/film.mp4`} poster={`${media}/poster.webp`} captions={`${media}/captions.vtt`} length={facts.length} chapters={facts.steps} />}
+      {!facts && picture && <Image src={picture} alt="" widths={[640, 1280]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" class="aspect-[21/9] w-full rounded-[1.75rem] object-cover" />}
     </div>
   </section>
   <section class="py-16 md:py-24">

@@ -183,9 +183,10 @@ function begin(section: HTMLElement, canvas: HTMLCanvasElement, context: CanvasR
     requestAnimationFrame(tick)
   }
 
-  // Nothing is fetched until the story is near.
+  // Nothing is fetched until the reader has begun to scroll and the story is near: on a phone it is
+  // near from the start, and its pictures are far heavier than all the rest.
   let begun = false
-  new IntersectionObserver(
+  const near = new IntersectionObserver(
     (entries, me) => {
       if (!entries.some((e) => e.isIntersecting) || begun) return
       begun = true
@@ -193,7 +194,9 @@ function begin(section: HTMLElement, canvas: HTMLCanvasElement, context: CanvasR
       load()
     },
     { rootMargin: '120% 0px' },
-  ).observe(section)
+  )
+  if (scrollY > 0) near.observe(section)
+  else addEventListener('scroll', () => near.observe(section), { once: true, passive: true })
 
   addEventListener('scroll', wake, { passive: true })
   new ResizeObserver(() => {
