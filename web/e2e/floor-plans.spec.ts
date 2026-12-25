@@ -130,6 +130,8 @@ async function addPlan(page: Page, n = 1) {
 }
 
 test('an item placed on a floor plan stays on its spot as the plan moves, turns and grows, on every screen', async ({ testbed }) => {
+  // Two screens and every way to move a plan: 20 of the usual 30 seconds on CI's runner, when it isn't busy.
+  test.slow()
   await home(testbed)
   const page = await networkTab(testbed)
   await button(page, 'Arrange').click()
