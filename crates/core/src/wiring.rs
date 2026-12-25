@@ -30,9 +30,11 @@
 //! **The tree behind a box port** is worked out from each switch's or access point's reading over
 //! SNMP ([`crate::readings`]), where there is one:
 //!
-//! - a switch's **uplink**, the port towards the box, is the one where it learned addresses the box
-//!   didn't hear on this port: the box's own, and those on its other ports; or the one it tells as its
-//!   uplink outright, as an OpenWrt read over ubus does (#214);
+//! - a switch's **uplink**, the port towards the box, is the one it tells as its uplink outright, as
+//!   an OpenWrt read over ubus does (#214); or else the one where it learned the box's own address
+//!   (#443); or else, where it didn't, the one where it learned the most addresses the box didn't
+//!   hear on this port, such as those on its other ports. A box that just started has heard almost
+//!   nobody, so that last one may be any port;
 //! - two items whose LLDP names one the other are linked port to port (source `lldp`); the far end's
 //!   port is the one its own reading names the near one on, or else the one its LLDP port id names;
 //! - else an item is linked to the switch that learned it on a port other than its uplink, the
@@ -116,6 +118,8 @@ pub struct Facts<'a> {
     pub wan: Option<u32>,
     /// Every hardware address the HAL heard, with the port it was last heard on.
     pub heard: &'a [HeardAddress],
+    /// The box's own hardware address on the LAN, lowercase, once a HAL told it.
+    pub box_address: Option<&'a str>,
     /// Every hardware address on the network now, lowercase (#256): a device is in each place one of
     /// these of its addresses was last heard.
     pub online: &'a BTreeSet<String>,
@@ -775,12 +779,15 @@ impl Tree {
         let member_at = |address: &str| members.iter().find(|(_, a)| a.eq_ignore_ascii_case(address)).map(|(id, _)| id);
 
         // Each one's uplink: the port it tells as its uplink (#214), else the port that learned the
-        // most addresses the box didn't hear here.
+        // box itself (#443), else the one that learned the most addresses the box didn't hear here.
         let uplinks: BTreeMap<InfrastructureId, u32> = members
             .iter()
             .filter_map(|(id, _)| {
                 let reading = reading(id)?;
-                if let Some(uplink) = reading.uplink {
+                let the_box =
+                    |l: &&wrenway_adoption::reading::Learned| Some(l.hardware_address.as_str()) == facts.box_address;
+                let to_the_box = || reading.learned.iter().find(the_box).map(|l| l.port);
+                if let Some(uplink) = reading.uplink.or_else(to_the_box) {
                     return Some((id.clone(), uplink));
                 }
                 let mut away: BTreeMap<u32, usize> = BTreeMap::new();
@@ -1361,6 +1368,7 @@ mod tests {
     /// The household: a box with four ports, the WAN on port 1.
     fn wired(heard: &[HeardAddress], devices: &[SeenDevice], known: &[(InfrastructureId, String)]) -> Wiring {
         wire(Facts {
+            box_address: None,
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard,
@@ -1386,6 +1394,7 @@ mod tests {
     #[test]
     fn a_device_alone_on_a_port_is_attached_to_it_with_strong_separation_and_the_ports_speed() {
         let wiring = wire(Facts {
+            box_address: None,
             ports: &[1, 2],
             wan: Some(1),
             heard: &heard(&[(TABLET, 2)]),
@@ -1574,6 +1583,7 @@ mod tests {
     #[test]
     fn a_link_runs_at_its_box_ports_speed_and_could_run_at_the_fastest_both_ends_advertise() {
         let wiring = wire(Facts {
+            box_address: None,
             ports: &[2],
             wan: None,
             heard: &heard(&[(TABLET, 2), (LAPTOP, 2)]),
@@ -1684,6 +1694,7 @@ mod tests {
         };
         let readings: Readings = readings.iter().cloned().collect();
         wire(Facts {
+            box_address: None,
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard: &heard,
@@ -1962,6 +1973,35 @@ mod tests {
         );
         assert_eq!(link(&wiring, "appliance:3").ends, [on_the_box(3), at(&hall(), None)], "a port it can't tell");
     }
+
+    #[test]
+    fn a_switchs_uplink_is_where_it_learned_the_box_though_the_box_heard_nobody_behind_its_other_ports_yet() {
+        // The box just started, and has heard only the switch: it hasn't heard the three behind the
+        // switch's port 4 either, so they look as much away from the switch as the box does (#443).
+        let hall_reading = reading(8, &[(THE_APPLIANCE, 8), (ATTIC_AP, 4), (PHONE, 4), (TABLET, 4)], &[]);
+        let uplink = |box_address| {
+            let wiring = wire(Facts {
+                ports: &[1, 2, 3, 4],
+                wan: Some(1),
+                heard: &heard(&[(HALL_SWITCH, 3)]),
+                box_address,
+                online: &BTreeSet::new(),
+                speeds: &BTreeMap::new(),
+                devices: &[],
+                known: &[(hall(), HALL_SWITCH.into())],
+                untrusted: &[],
+                black_holed: &[],
+                readings: &[(hall(), hall_reading.clone())].into_iter().collect(),
+                asked_radius: &BTreeMap::new(),
+            });
+            link(&wiring, "appliance:3").ends[1].clone()
+        };
+
+        assert_eq!(uplink(Some(THE_APPLIANCE)), at(&hall(), Some(8)));
+        assert_eq!(uplink(None), at(&hall(), Some(4)), "the most addresses the box didn't hear, for want of better");
+        assert_eq!(uplink(Some(LAPTOP)), at(&hall(), Some(4)), "the same where the switch didn't learn the box");
+    }
+
     #[test]
     fn an_access_point_on_a_switch_port_is_linked_there_and_its_wifi_clients_are_on_it() {
         // The attic access point, which reads nothing over SNMP, on the hall switch's port 4; the
@@ -2292,6 +2332,7 @@ mod tests {
         let readings: Readings = [(hall(), hall_reading), (attic(), attic_reading)].into_iter().collect();
         let wired = |asked_radius: &BTreeMap<InfrastructureId, MacAuthentication>| {
             wire(Facts {
+                box_address: None,
                 ports: &[1, 2, 3, 4],
                 wan: Some(1),
                 heard: &heard,
@@ -2371,6 +2412,7 @@ mod tests {
             .into_iter()
             .collect();
             let wiring = wire(Facts {
+                box_address: None,
                 ports: &[1, 2, 3, 4],
                 wan: Some(1),
                 heard: &heard,
@@ -2463,6 +2505,7 @@ mod tests {
             items.iter().map(|(id, a)| (id.clone(), a.to_string())).collect()
         };
         wire(Facts {
+            box_address: None,
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard: &heard,
@@ -2861,6 +2904,7 @@ mod tests {
         let extender = [(landing(), EXTENDER.to_string())];
         let (known, black_holed): (&[_], &[_]) = if holed { (&[], &extender) } else { (&extender, &[]) };
         wire(Facts {
+            box_address: None,
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard: &heard_with_wifi(&[(LAPTOP, 2)], &[EXTENDER, TABLET, PHONE]),
@@ -2895,6 +2939,7 @@ mod tests {
     fn two_access_points_on_the_boxs_own_wifi_that_tell_nothing_each_reach_it_over_wifi() {
         let found = [(attic(), ATTIC_AP.to_string()), (landing(), EXTENDER.to_string())];
         let wiring = wire(Facts {
+            box_address: None,
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard: &heard_with_wifi(&[], &[ATTIC_AP, EXTENDER, PHONE]),
@@ -2947,6 +2992,7 @@ mod tests {
             items.iter().map(|(id, a)| (id.clone(), a.to_string())).collect()
         };
         wire(Facts {
+            box_address: None,
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard: &heard,
@@ -2986,6 +3032,7 @@ mod tests {
         // The laptop's cable alone on the box's port 2, its Wi-Fi on the box's own radio (#275).
         let online: BTreeSet<String> = [CABLE, WIFI].iter().map(|a| a.to_string()).collect();
         let wiring = wire(Facts {
+            box_address: None,
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard: &heard_with_wifi(&[(CABLE, 2)], &[WIFI]),

@@ -18,7 +18,7 @@ pub(crate) const HALL_SWITCH: &str = "02:00:00:00:00:21";
 
 pub(crate) fn heard(on: &[(&str, u32)]) -> Observation {
     let addresses = on.iter().map(|(a, port)| HeardAddress::on_port(a.to_string(), *port)).collect();
-    Observation::heard(Heard { addresses })
+    Observation::heard(Heard { addresses, ..Heard::default() })
 }
 
 fn running(port: u32, speed: u32, both_can: u32) -> Observation {
@@ -581,7 +581,7 @@ async fn a_device_on_the_boxs_own_wifi_is_attached_to_the_router_with_no_port_an
     let laptop = core.report_lease_at(LAPTOP, "laptop", "192.0.2.11").await;
     let on = vec![HeardAddress::on_wifi(TABLET), HeardAddress::on_port(LAPTOP, 2)];
 
-    core.mock.report(Observation::heard(Heard { addresses: on }));
+    core.mock.report(Observation::heard(Heard { addresses: on, ..Heard::default() }));
 
     let path = |device: &Value| format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
     let tablet = core.get_until(&path(&tablet), |d| d["status"]["attachment_point"] != Value::Null).await;

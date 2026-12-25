@@ -158,6 +158,7 @@ mod tests {
             lldp: Vec::new(),
             answers_on: Default::default(),
             heard_before: Vec::new(),
+            box_address: None,
             held: Default::default(),
             vlan_servers: Vec::new(),
         }

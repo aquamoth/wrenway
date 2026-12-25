@@ -270,6 +270,7 @@ mod tests {
         // Everyone heard is on the network now.
         let online = heard.iter().map(|h| h.hardware_address.clone()).collect();
         wire(Facts {
+            box_address: None,
             ports: &[1, 2, 3, 4],
             wan: Some(1),
             heard,

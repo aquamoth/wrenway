@@ -311,6 +311,16 @@ impl Observations {
         }
     }
 
+    /// The box's own hardware address on the LAN now: once the HAL listens, sent to every observing
+    /// core with whom it heard when it changed.
+    pub fn box_address(&self, address: Option<String>) {
+        let mut known = self.lock();
+        if let Some(heard) = known.heard.as_mut().filter(|heard| heard.box_address != address) {
+            heard.box_address = address;
+            let _ = self.live.send(Observation::heard(heard.clone()));
+        }
+    }
+
     /// What the HAL has heard on the ports so far, as its latest report says: nobody before it listens.
     /// A core asks it as it connects, before it hands any area.
     pub fn heard_so_far(&self) -> Heard {

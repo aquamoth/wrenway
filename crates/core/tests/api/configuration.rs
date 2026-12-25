@@ -415,7 +415,7 @@ async fn the_recovery_restores_before_sign_in_with_the_files_password_only_on_th
     let reads = || core.mock.calls().iter().filter(|c| **c == Call::Now).count();
     let before = reads();
     let heard = vec![HeardAddress::on_port("02:00:00:00:00:01", 2)];
-    core.mock.report(Observation::heard(Heard { addresses: heard }));
+    core.mock.report(Observation::heard(Heard { addresses: heard, ..Heard::default() }));
     eventually("the core to read the HAL's clock for it", || reads() > before).await;
 
     let (status, refused) = tablet.restore(RESTORE_ALONE, &file, other, None).await;

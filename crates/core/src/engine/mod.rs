@@ -430,6 +430,9 @@ struct HalConnection {
     /// Where the HAL that went away last heard each hardware address, which the next one connects
     /// with ([`Ports::heard_before`]). In memory only.
     heard_before: Vec<wrenway_hal::HeardAddress>,
+    /// The box's own hardware address on the LAN, as the HAL that went away told it
+    /// ([`Ports::box_address`]). In memory only.
+    box_address: Option<String>,
 }
 
 impl Engine {
@@ -468,6 +471,7 @@ impl Engine {
                 placed: None,
                 why_moved: BTreeMap::new(),
                 heard_before: Vec::new(),
+                box_address: None,
             }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),

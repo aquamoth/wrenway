@@ -7,7 +7,7 @@ use crate::resources::{ItemPort, Separation};
 
 pub(super) fn heard(on: &[(&str, u32)]) -> Observation {
     let addresses = on.iter().map(|(a, port)| HeardAddress::on_port(a.to_string(), *port)).collect();
-    Observation::heard(Heard { addresses })
+    Observation::heard(Heard { addresses, ..Heard::default() })
 }
 
 pub(super) fn running(port: u32, speed: u32) -> Observation {
@@ -158,6 +158,27 @@ pub(super) async fn a_hal_that_starts_again_keeps_the_trunk_until_it_hears_the_s
     // Heard again, on another port: it moved meanwhile.
     engine.observed(heard(&[("02:00:00:00:00:15", 2)])).await.unwrap();
     assert_eq!(mock.networks().unwrap().trunks, [2]);
+}
+
+#[tokio::test]
+pub(super) async fn the_boxs_own_address_is_known_across_a_hals_restart_and_from_the_hal_as_the_core_starts() {
+    let (engine, mock) = connected_engine().await;
+    let knows = |engine: &Engine| engine.ports().as_ref().and_then(|p| p.box_address.clone());
+    let told = |address: &str| Observation::heard(Heard { addresses: vec![], box_address: Some(address.into()) });
+    engine.observed(told("02:00:00:00:00:FE")).await.unwrap();
+    assert_eq!(knows(&engine).as_deref(), Some("02:00:00:00:00:fe"));
+
+    // The HAL starts again, and hasn't listed its links yet.
+    engine.disconnected().await;
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    engine.observed(heard(&[])).await.unwrap();
+    assert_eq!(knows(&engine).as_deref(), Some("02:00:00:00:00:fe"), "the HAL before it told it");
+
+    // The core connects to a HAL that told it already.
+    mock.report(told("02:00:00:00:00:fd"));
+    engine.disconnected().await;
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+    assert_eq!(knows(&engine).as_deref(), Some("02:00:00:00:00:fd"), "asked as the core connects");
 }
 
 /// The trunks of every networks area handed to `mock`, oldest first.
