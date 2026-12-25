@@ -5,8 +5,9 @@ name: Build
 # with the development key, to try the build on a pull request. Each platform's image, compressed
 # with zstd, is the file that installs a box and the one that upgrades it; it is left, with the
 # list of the packages in it (`.manifest`), as the artifact `package-<version>-<platform>`. The
-# x86-64 one is then started, as a box runs it from its stick. Called by canary.yml, nightly.yml,
-# release.yml and rebuild.yml, which builds an older commit, with security fixes put into it.
+# x86-64 one is then started, as a box runs it from its stick, as soon as the x86-64 build ends.
+# Called by canary.yml, nightly.yml, release.yml and rebuild.yml, which builds an older commit,
+# with security fixes put into it.
 on:
   workflow_call:
     inputs:
@@ -24,15 +25,9 @@ permissions:
   contents: read
 
 jobs:
-  image:
-    name: Image (${{ matrix.platform }})
+  image-x86-64:
+    name: Image (x86-64)
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { platform: x86-64, flag: "", image: wrenway-shipped }
-          - { platform: rpi5, flag: "--pi", image: wrenway-pi-shipped }
     steps:
       - uses: actions/checkout@v4
         with:
@@ -51,42 +46,92 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           images: "true"
+          rust-cache-shared-key: image-x86-64
       - uses: actions/cache@v4
         with:
           path: ~/.cache/wrenway
-          key: image-cache-${{ matrix.platform }}-${{ hashFiles('xtask/src/image.rs') }}
+          key: image-cache-x86-64-${{ runner.arch }}-${{ hashFiles('xtask/src/image.rs') }}
       - name: Build
         env:
           WRENWAY_VERSION: ${{ inputs.version }}
           WRENWAY_RELEASE_KEY: ${{ inputs.official && secrets.WRENWAY_RELEASE_KEY || '' }}
           WRENWAY_RELEASE_PASSWORD: ${{ inputs.official && secrets.WRENWAY_RELEASE_PASSWORD || '' }}
-        run: cargo xtask image ${{ matrix.flag }} ${{ inputs.official && '--official' || '' }}
+        run: cargo xtask image ${{ inputs.official && '--official' || '' }}
       - name: Package
         env:
           VERSION: ${{ inputs.version }}
-          PLATFORM: ${{ matrix.platform }}
-          IMAGE: ${{ matrix.image }}
         run: |
           version=${VERSION%%+*}
           mkdir dist
-          mv "target/image/wrenway-$version-$PLATFORM.img.zst" dist/
-          mv "target/image/$IMAGE.manifest" "dist/wrenway-$version-$PLATFORM.manifest"
+          mv "target/image/wrenway-$version-x86-64.img.zst" dist/
+          mv "target/image/wrenway-shipped.manifest" "dist/wrenway-$version-x86-64.manifest"
           ls -l dist
       - uses: actions/upload-artifact@v4
         with:
-          name: package-${{ inputs.version }}-${{ matrix.platform }}
+          name: package-${{ inputs.version }}-x86-64
           path: dist/
           retention-days: 7
 
-  # What is published was started once: the file itself, not another build of it.
+  # Built natively on arm64 so neither Rust nor mkosi runs under QEMU emulation.
+  image-rpi5:
+    name: Image (rpi5)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        if: inputs.fixes != ''
+        with:
+          name: security
+          path: ${{ runner.temp }}/security
+      - name: Fixes
+        if: inputs.fixes != ''
+        env:
+          PATCH: ${{ runner.temp }}/security/${{ inputs.fixes }}/changes.patch
+        run: test ! -s "$PATCH" || git apply --verbose "$PATCH"
+      - uses: ./.github/actions/setup
+        with:
+          images: "true"
+          rust-cache-shared-key: image-rpi5
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/wrenway
+          key: image-cache-rpi5-${{ runner.arch }}-${{ hashFiles('xtask/src/image.rs') }}
+      - name: Build
+        env:
+          WRENWAY_VERSION: ${{ inputs.version }}
+          WRENWAY_RELEASE_KEY: ${{ inputs.official && secrets.WRENWAY_RELEASE_KEY || '' }}
+          WRENWAY_RELEASE_PASSWORD: ${{ inputs.official && secrets.WRENWAY_RELEASE_PASSWORD || '' }}
+        run: cargo xtask image --pi ${{ inputs.official && '--official' || '' }}
+      - name: Package
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          version=${VERSION%%+*}
+          mkdir dist
+          mv "target/image/wrenway-$version-rpi5.img.zst" dist/
+          mv "target/image/wrenway-pi-shipped.manifest" "dist/wrenway-$version-rpi5.manifest"
+          ls -l dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ inputs.version }}-rpi5
+          path: dist/
+          retention-days: 7
+
+  # What is published was started once: the file itself, not another build of it. Runs as soon as
+  # the x86-64 image is ready rather than waiting for the Raspberry Pi build.
   start:
     name: Start (x86-64)
-    needs: image
+    needs: image-x86-64
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: xtask
       - uses: actions/download-artifact@v4
         with:
           name: package-${{ inputs.version }}-x86-64
