@@ -896,6 +896,52 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/open-door": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the open door, while one is open: which access group it is open to, how long is left, and who
+         *     it let in. The live topic `open_door` follows it.
+         */
+        get: operations["get_open_door"];
+        put?: never;
+        /**
+         * Open the door to an access group for five minutes: each device nobody has seen before that joins the
+         *     network meanwhile goes straight into that group, as a revision by whoever opened the door. Show the
+         *     household's Wi-Fi code once this answers. One open already closes, to the same group too. Anyone
+         *     who may move a device may open it.
+         */
+        post: operations["open_the_door"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/open-door/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Close a door: a new device lands in Untrusted again. The devices it let in stay. It answers the
+         *     same when that door is closed already; one opened after it stays open.
+         */
+        delete: operations["close_the_door"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/plugins": {
         parameters: {
             query?: never;
@@ -2341,6 +2387,41 @@ export interface components {
                  */
                 id: string;
                 status: components["schemas"]["LinkStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_OpenDoor: {
+            items: {
+                /**
+                 * @description Which door it is. Closing it names it, so a client never closes one opened after its own.
+                 * @example 1
+                 */
+                id: string;
+                spec: components["schemas"]["OpenDoorSpec"];
+                status: components["schemas"]["OpenDoorStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description The open door: while it is open, a device nobody has seen before that joins the network goes
+             *     straight into the access group it is open to, instead of Untrusted. A client opens it while it
+             *     shows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after
+             *     five minutes, and only one is open at a time.
+             *
+             *     A device the appliance knew before stays in its group. So does one the door let in, once the door
+             *     is closed: it is a device in that group like any other.
+             */
+            item: {
+                /**
+                 * @description Which door it is. Closing it names it, so a client never closes one opened after its own.
+                 * @example 1
+                 */
+                id: string;
+                spec: components["schemas"]["OpenDoorSpec"];
+                status: components["schemas"]["OpenDoorStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -3851,6 +3932,10 @@ export interface components {
         NewGroup: {
             spec: components["schemas"]["GroupSpecPatch"];
         };
+        /** @description Which access group to open the door to. */
+        NewOpenDoor: {
+            spec: components["schemas"]["OpenDoorSpec"];
+        };
         /** @description An override of one block of a schedule: what to do to which block. */
         NewOverride: {
             /**
@@ -3903,6 +3988,50 @@ export interface components {
              * @example 342
              */
             stops_in_seconds?: number | null;
+        };
+        /**
+         * @description The open door: while it is open, a device nobody has seen before that joins the network goes
+         *     straight into the access group it is open to, instead of Untrusted. A client opens it while it
+         *     shows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after
+         *     five minutes, and only one is open at a time.
+         *
+         *     A device the appliance knew before stays in its group. So does one the door let in, once the door
+         *     is closed: it is a device in that group like any other.
+         */
+        OpenDoor: {
+            /**
+             * @description Which door it is. Closing it names it, so a client never closes one opened after its own.
+             * @example 1
+             */
+            id: string;
+            spec: components["schemas"]["OpenDoorSpec"];
+            status: components["schemas"]["OpenDoorStatus"];
+        };
+        /** @description What the door opens to. */
+        OpenDoorSpec: {
+            /**
+             * @description The access group a new device goes into, by its id: any but `untrusted` and `black_hole`.
+             * @example visitors
+             */
+            group: string;
+        };
+        OpenDoorStatus: {
+            /**
+             * @description The devices it let in, by their ids, oldest first. One of them may be in another access group by
+             *     now, or forgotten.
+             * @example [
+             *       "7"
+             *     ]
+             */
+            let_in: string[];
+            /** @description Who opened it, and so who let each device in, as History says. */
+            opened_by: components["schemas"]["Author"];
+            /**
+             * Format: int64
+             * @description How many seconds are left until it closes by itself, as this is sent.
+             * @example 300
+             */
+            seconds_left: number;
         };
         /**
          * @description One change in a changeset: what one single write does, with what it names (the path's id) and
@@ -4784,6 +4913,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_SpeedTest"] & {
             /** @enum {string} */
             topic: "speed_tests";
+        }) | (components["schemas"]["CollectionEvent_OpenDoor"] & {
+            /** @enum {string} */
+            topic: "open_door";
         }) | {
             /**
              * Format: int64
@@ -5024,7 +5156,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans" | "speed_tests";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans" | "speed_tests" | "open_door";
         /**
          * @description Traffic over time, for a live chart: how much was sent and received in each slice of time, from
          *     the first the appliance counted until `now`. Slices are short lately and longer the older they
@@ -7387,6 +7519,115 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_open_door: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenDoor"];
+                };
+            };
+            /** @description None is open (`no_open_door`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    open_the_door: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewOpenDoor"];
+            };
+        };
+        responses: {
+            /** @description It is open */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenDoor"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router isn't set up yet (`not_activated`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no such group (`no_such_group`), it is Untrusted or the Black hole (`no_door_there`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    close_the_door: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The door's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is closed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

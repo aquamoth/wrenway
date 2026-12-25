@@ -2454,6 +2454,130 @@
         }
       }
     },
+    "/api/v1/open-door": {
+      "get": {
+        "tags": [
+          "open-door"
+        ],
+        "summary": "Read the open door, while one is open: which access group it is open to, how long is left, and who\nit let in. The live topic `open_door` follows it.",
+        "operationId": "get_open_door",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenDoor"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "None is open (`no_open_door`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "open-door"
+        ],
+        "summary": "Open the door to an access group for five minutes: each device nobody has seen before that joins the\nnetwork meanwhile goes straight into that group, as a revision by whoever opened the door. Show the\nhousehold's Wi-Fi code once this answers. One open already closes, to the same group too. Anyone\nwho may move a device may open it.",
+        "operationId": "open_the_door",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewOpenDoor"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "It is open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenDoor"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The router isn't set up yet (`not_activated`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "There is no such group (`no_such_group`), it is Untrusted or the Black hole (`no_door_there`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/open-door/{id}": {
+      "delete": {
+        "tags": [
+          "open-door"
+        ],
+        "summary": "Close a door: a new device lands in Untrusted again. The devices it let in stay. It answers the\nsame when that door is closed already; one opened after it stays open.",
+        "operationId": "close_the_door",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The door's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "It is closed"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/plugins": {
       "get": {
         "tags": [
@@ -5868,6 +5992,90 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_OpenDoor": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "The open door: while it is open, a device nobody has seen before that joins the network goes\nstraight into the access group it is open to, instead of Untrusted. A client opens it while it\nshows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after\nfive minutes, and only one is open at a time.\n\nA device the appliance knew before stays in its group. So does one the door let in, once the door\nis closed: it is a device in that group like any other.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Which door it is. Closing it names it, so a client never closes one opened after its own.",
+                      "example": "1"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/OpenDoorSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/OpenDoorStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "The open door: while it is open, a device nobody has seen before that joins the network goes\nstraight into the access group it is open to, instead of Untrusted. A client opens it while it\nshows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after\nfive minutes, and only one is open at a time.\n\nA device the appliance knew before stays in its group. So does one the door let in, once the door\nis closed: it is a device in that group like any other.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Which door it is. Closing it names it, so a client never closes one opened after its own.",
+                    "example": "1"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/OpenDoorSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/OpenDoorStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_Plugin": {
         "oneOf": [
           {
@@ -9207,6 +9415,19 @@
         },
         "additionalProperties": false
       },
+      "NewOpenDoor": {
+        "type": "object",
+        "description": "Which access group to open the door to.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/OpenDoorSpec"
+          }
+        },
+        "additionalProperties": false
+      },
       "NewOverride": {
         "type": "object",
         "description": "An override of one block of a schedule: what to do to which block.",
@@ -9294,6 +9515,74 @@
             "format": "int64",
             "description": "Seconds until the appliance drops the address the request came to, when that is one it holds\nin another DHCP server's range (#318) and that server is silenced: the appliance serves its own\nrange again, so the device asking gets an address there once it reconnects, and this one stops\nworking when the appliance's own lease there would have ended. The appliance can't see the\ndevice's lease, so its own stands in. A request goes by the address it reached, whatever name\nit came by (`router.local` over mDNS reaches that address too). `null` for a request that\nreached any other address, and while that server still hands out addresses.",
             "example": 342,
+            "minimum": 0
+          }
+        }
+      },
+      "OpenDoor": {
+        "type": "object",
+        "description": "The open door: while it is open, a device nobody has seen before that joins the network goes\nstraight into the access group it is open to, instead of Untrusted. A client opens it while it\nshows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after\nfive minutes, and only one is open at a time.\n\nA device the appliance knew before stays in its group. So does one the door let in, once the door\nis closed: it is a device in that group like any other.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Which door it is. Closing it names it, so a client never closes one opened after its own.",
+            "example": "1"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/OpenDoorSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OpenDoorStatus"
+          }
+        }
+      },
+      "OpenDoorSpec": {
+        "type": "object",
+        "description": "What the door opens to.",
+        "required": [
+          "group"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "description": "The access group a new device goes into, by its id: any but `untrusted` and `black_hole`.",
+            "example": "visitors"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenDoorStatus": {
+        "type": "object",
+        "required": [
+          "seconds_left",
+          "opened_by",
+          "let_in"
+        ],
+        "properties": {
+          "let_in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The devices it let in, by their ids, oldest first. One of them may be in another access group by\nnow, or forgotten.",
+            "example": [
+              "7"
+            ]
+          },
+          "opened_by": {
+            "$ref": "#/components/schemas/Author",
+            "description": "Who opened it, and so who let each device in, as History says."
+          },
+          "seconds_left": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many seconds are left until it closes by itself, as this is sent.",
+            "example": 300,
             "minimum": 0
           }
         }
@@ -11637,6 +11926,27 @@
             ]
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_OpenDoor"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "open_door"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
             "type": "object",
             "description": "The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,\nsubscribed or not. It is no topic: nobody subscribes to it.",
             "required": [
@@ -12112,7 +12422,8 @@
           "plugins",
           "plugin_offers",
           "floor_plans",
-          "speed_tests"
+          "speed_tests",
+          "open_door"
         ]
       },
       "TrafficHistory": {
