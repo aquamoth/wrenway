@@ -6,7 +6,9 @@ The router's RADIUS server tells an access point which group VLAN a device belon
 
 **The router hands an OpenWrt access point without a RADIUS client the list of hardware addresses with each one's group VLAN. A device not on the list is on Untrusted's VLAN.** The basic package reads a VLAN from hostapd's address list (`accept_mac_file`), which UCI writes from `maclist`. Nothing is installed, and a firmware upgrade keeps it, since it is only settings. An access point that has the full `wpad` goes on asking RADIUS.
 
-**The price:** hostapd reads a changed list only by starting the network again. When any device changes group, every device on those access points drops and joins again: 0.2 to 1.4 seconds on simulated radios. The owner accepted that. A new device in Untrusted isn't on the list, so it drops nobody.
+**The price:** hostapd reads a changed list only by starting the network again. When any device changes group, every device on those access points drops and joins again. The owner accepted a short drop. A new device in Untrusted isn't on the list, so it drops nobody.
+
+Measured with OpenWrt 25.12.6 and its basic package on a real 2.4 GHz radio, one access point: the network itself is back in about a second, and the rest is each device finding it again. An iPhone took 3 seconds, an Android phone 5 to 6 (once 22), a Linux computer 1 to 11. After four drops in two minutes the Android phone went to another network it knew. A phone that changed group had its new address after 10 to 12 seconds. The Linux computer didn't always ask for a new one after so short a drop, and then had it when its lease ended, within 4 minutes, as behind a switch that doesn't authenticate devices.
 
 ## Considered options
 
