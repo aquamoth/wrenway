@@ -26,6 +26,8 @@ use std::{
 
 use wrenway_hal::{Drift, Time};
 
+use crate::netlink;
+
 /// How often the HAL reads back every area the core has handed it.
 pub const READ_BACK_EVERY: Duration = Duration::from_secs(30);
 
@@ -237,55 +239,26 @@ const GEN_PROC_NAME: u16 = 3;
 /// generation, with the process the kernel names. Every other message is skipped.
 pub fn changes(datagram: &[u8]) -> Vec<Change> {
     let mut changes = Vec::new();
-    let mut rest = datagram;
-    // nlmsghdr: length (u32), type (u16), flags (u16), sequence (u32), port (u32), all native.
-    while rest.len() >= 16 {
-        let length = u32::from_ne_bytes(rest[0..4].try_into().expect("4 bytes")) as usize;
-        if length < 16 || length > rest.len() {
-            break;
-        }
-        let kind = u16::from_ne_bytes(rest[4..6].try_into().expect("2 bytes"));
-        // After the header, nfgenmsg (4 bytes), then the attributes.
-        if kind == NEWGEN && length >= 20 {
-            let (mut pid, mut process) = (None, None);
-            for (kind, value) in attributes(&rest[20..length]) {
-                match kind {
-                    GEN_PROC_PID if value.len() == 4 => {
-                        pid = Some(u32::from_be_bytes(value.try_into().expect("4 bytes")));
-                    }
-                    GEN_PROC_NAME => {
-                        let name = value.split(|b| *b == 0).next().unwrap_or_default();
-                        process = Some(String::from_utf8_lossy(name).into_owned());
-                    }
-                    _ => {}
+    for (kind, message) in netlink::messages(datagram) {
+        let Some(message) = message.get(netlink::NETFILTER_HEADER..).filter(|_| kind == NEWGEN) else { continue };
+        let (mut pid, mut process) = (None, None);
+        for (kind, value) in netlink::attributes(message) {
+            match kind {
+                GEN_PROC_PID if value.len() == 4 => {
+                    pid = Some(u32::from_be_bytes(value.try_into().expect("4 bytes")));
                 }
-            }
-            if let (Some(pid), Some(process)) = (pid, process) {
-                changes.push(Change { pid, process });
+                GEN_PROC_NAME => {
+                    let name = value.split(|b| *b == 0).next().unwrap_or_default();
+                    process = Some(String::from_utf8_lossy(name).into_owned());
+                }
+                _ => {}
             }
         }
-        rest = &rest[align(length).min(rest.len())..];
+        if let (Some(pid), Some(process)) = (pid, process) {
+            changes.push(Change { pid, process });
+        }
     }
     changes
-}
-
-/// The netlink attributes in `bytes`: each one's type (without its flags) and value.
-fn attributes(mut bytes: &[u8]) -> Vec<(u16, &[u8])> {
-    let mut attributes = Vec::new();
-    while bytes.len() >= 4 {
-        let length = usize::from(u16::from_ne_bytes([bytes[0], bytes[1]]));
-        let kind = u16::from_ne_bytes([bytes[2], bytes[3]]) & 0x3fff;
-        if length < 4 || length > bytes.len() {
-            break;
-        }
-        attributes.push((kind, &bytes[4..length]));
-        bytes = &bytes[align(length).min(bytes.len())..];
-    }
-    attributes
-}
-
-fn align(length: usize) -> usize {
-    (length + 3) & !3
 }
 
 /// The links on the box, by index, to tell a new one from a change to one there already.
@@ -391,36 +364,22 @@ pub fn detail(differences: &[String], by: Option<&Change>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::netlink::attribute;
 
     /// A new generation, generation 7, as the kernel sends it to the group: by process `pid`, named
     /// `name`.
     fn newgen(pid: u32, name: &str) -> Vec<u8> {
-        let mut attributes = Vec::new();
-        let mut attribute = |kind: u16, value: &[u8]| {
-            let length = 4 + value.len();
-            attributes.extend_from_slice(&(length as u16).to_ne_bytes());
-            attributes.extend_from_slice(&kind.to_ne_bytes());
-            attributes.extend_from_slice(value);
-            attributes.resize(align(attributes.len()), 0);
-        };
-        attribute(1, &7u32.to_be_bytes());
-        attribute(GEN_PROC_PID, &pid.to_be_bytes());
-        let mut name = name.as_bytes().to_vec();
-        name.push(0);
-        attribute(GEN_PROC_NAME, &name);
+        let attributes = [
+            attribute(1, &7u32.to_be_bytes()),
+            attribute(GEN_PROC_PID, &pid.to_be_bytes()),
+            attribute(GEN_PROC_NAME, &[name.as_bytes(), &[0]].concat()),
+        ];
         // As the kernel numbers it: NFNL_SUBSYS_NFTABLES is 10, NFT_MSG_NEWGEN 15.
-        message(0x0a0f, &attributes)
+        message(0x0a0f, &attributes.concat())
     }
 
-    fn message(kind: u16, payload: &[u8]) -> Vec<u8> {
-        let mut message = Vec::new();
-        message.extend_from_slice(&((16 + 4 + payload.len()) as u32).to_ne_bytes());
-        message.extend_from_slice(&kind.to_ne_bytes());
-        message.extend_from_slice(&[0; 10]);
-        message.extend_from_slice(&[2, 0, 0, 7]);
-        message.extend_from_slice(payload);
-        message.resize(align(message.len()), 0);
-        message
+    fn message(kind: u16, attributes: &[u8]) -> Vec<u8> {
+        netlink::message(kind, 0, &[&[2, 0, 0, 7], attributes].concat())
     }
 
     #[test]

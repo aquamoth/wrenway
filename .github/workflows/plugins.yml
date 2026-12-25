@@ -32,6 +32,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
+        with:
+          web: "false"
+          rust-cache-shared-key: plugins
       - name: What is published
         id: published
         env:

@@ -6,12 +6,7 @@
 //! messages (the socket's buffer overran) the ruleset changed anyway, so that counts as a change
 //! too; and the links are listed again.
 
-use std::{
-    io,
-    mem::{size_of, zeroed},
-    os::fd::{AsRawFd, FromRawFd, OwnedFd},
-    time::Duration,
-};
+use std::{io, time::Duration};
 
 use futures_util::{StreamExt, TryStreamExt};
 use rtnetlink::{
@@ -22,14 +17,12 @@ use rtnetlink::{
         link::{LinkAttribute, LinkMessage},
     },
 };
-use tokio::{
-    io::{Interest, unix::AsyncFd},
-    sync::mpsc::UnboundedSender,
-};
+use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     drift::{self, Event, Links},
     neighbours::AbortOnDrop,
+    netlink::socket::{self, Socket},
 };
 
 /// How long the HAL waits before it opens a socket again, when it couldn't or it failed.
@@ -49,65 +42,15 @@ pub async fn follow_nftables(events: &UnboundedSender<Event>) {
 }
 
 async fn follow_nftables_once(events: &UnboundedSender<Event>) -> io::Result<()> {
-    let socket = open_nftables()?;
-    let mut buffer = vec![0u8; 64 * 1024];
+    let mut socket = Socket::netfilter()?.in_group(NFNLGRP_NFTABLES)?;
     loop {
-        let received = socket
-            .async_io(Interest::READABLE, |fd| {
-                // SAFETY: `buffer` is ours to write, for its length.
-                let length = unsafe { libc::recv(fd.as_raw_fd(), buffer.as_mut_ptr().cast(), buffer.len(), 0) };
-                if length < 0 { Err(io::Error::last_os_error()) } else { Ok(length as usize) }
-            })
-            .await;
-        let change = match received {
-            Ok(length) => drift::changes(&buffer[..length]).pop(),
-            Err(e) if e.raw_os_error() == Some(libc::ENOBUFS) => None,
+        let change = match socket.receive().await {
+            Ok(datagram) => drift::changes(datagram).pop(),
+            Err(e) if socket::overran(&e) => None,
             Err(e) => return Err(e),
         };
         let _ = events.send(Event::Nftables(change));
     }
-}
-
-/// A `NETLINK_NETFILTER` socket in the nftables group.
-fn open_nftables() -> io::Result<AsyncFd<OwnedFd>> {
-    // SAFETY: plain system calls on a descriptor this function owns; each result is checked.
-    let fd = unsafe {
-        let fd = libc::socket(
-            libc::AF_NETLINK,
-            libc::SOCK_RAW | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-            libc::NETLINK_NETFILTER,
-        );
-        if fd < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        OwnedFd::from_raw_fd(fd)
-    };
-    // SAFETY: an all-zero `sockaddr_nl` is valid: the kernel picks the port.
-    let mut address: libc::sockaddr_nl = unsafe { zeroed() };
-    address.nl_family = libc::AF_NETLINK as libc::sa_family_t;
-    // SAFETY: `address` is a `sockaddr_nl` of the size given.
-    let bound = unsafe {
-        libc::bind(fd.as_raw_fd(), (&raw const address).cast(), size_of::<libc::sockaddr_nl>() as libc::socklen_t)
-    };
-    if bound < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let group = NFNLGRP_NFTABLES;
-    // SAFETY: `group` is a `c_int`, as the option takes, and outlives the call.
-    let joined = unsafe {
-        libc::setsockopt(
-            fd.as_raw_fd(),
-            libc::SOL_NETLINK,
-            libc::NETLINK_ADD_MEMBERSHIP,
-            (&raw const group).cast(),
-            size_of::<libc::c_int>() as libc::socklen_t,
-        )
-    };
-    if joined < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: an `OwnedFd` keeps its descriptor open, and the same, until it is dropped.
-    unsafe { AsyncFd::register(fd) }.map_err(|e| e.into_parts().1)
 }
 
 /// Sends an [`Event::NewLink`] for each link that appears, for as long as the HAL runs.

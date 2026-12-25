@@ -261,6 +261,15 @@ impl Done {
         }
     }
 
+    /// Which sites `item`'s devices use is counted from now on, or no longer.
+    fn time_per_site(item: &str, on: bool) -> Done {
+        let word = if on { "on" } else { "off" };
+        Done {
+            first: format!("Turned {word} time per site for {item}"),
+            then: format!("turned {word} its time per site"),
+        }
+    }
+
     /// `item`'s `what` (such as its subnet) was set to `value`.
     fn set(item: &str, what: &str, value: &str) -> Done {
         Done {

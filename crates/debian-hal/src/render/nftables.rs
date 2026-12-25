@@ -69,6 +69,9 @@
 //!
 //! The counters add a set and a chain of their own to each of the two tables ([`super::counters`]).
 //!
+//! While a group's sites are counted, `forward` and `output` copy to the HAL what names the servers its
+//! devices use ([`super::servers`]).
+//!
 //! Internet off adds a set and a chain of its own to the `inet` table ([`super::internet_off`]),
 //! keyed on the connection's mark too.
 
@@ -77,7 +80,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 use wrenway_hal::Reachability;
 
-use super::{BRIDGE, counters, networkd::vlan_interface, unbound::CAPTIVE_PORT};
+use super::{BRIDGE, counters, networkd::vlan_interface, servers, unbound::CAPTIVE_PORT};
 use crate::drift::Area;
 
 /// The name of each of the HAL's tables.
@@ -529,9 +532,15 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         is(payload("udp", "dport"), json!(DHCP_CLIENT)),
         accept(),
     ]);
+    // What names the servers a group's devices use, copied to the HAL while its sites are counted.
+    let counted: Vec<u32> = servers::counted(reachability).into_keys().collect();
+    let of_the_counted = || is(ct("mark"), set(&counted));
     let mut forward = Vec::new();
     if let Some(wan) = wan {
         forward.push(counted_from_the_wan(wan));
+        if !counted.is_empty() {
+            forward.push(servers::lookups(vec![is(meta("iifname"), json!(wan)), of_the_counted()]));
+        }
     }
     forward.push(replies());
     // Between the LAN's subnets: routed through the box, for a connection of any group. Whether its
@@ -543,6 +552,10 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     let internet = marks_of(&|g| g.internet);
     let mut postrouting = Vec::new();
     if let Some(wan) = wan {
+        if !counted.is_empty() {
+            let out = vec![from_the_lan(), is(meta("oifname"), json!(wan)), of_the_counted()];
+            forward.push(servers::openings(out));
+        }
         if !internet.is_empty() {
             forward.push(vec![
                 from_the_lan(),
@@ -555,6 +568,10 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     }
     input.extend(logged.iter().cloned());
     forward.extend(logged.iter().cloned());
+    let mut output = vec![many_from_plugins(), many_to_the_box_from_plugins()];
+    if !counted.is_empty() {
+        output.push(servers::lookups(vec![lan.matches("oifname"), of_the_counted()]));
+    }
     let on_the_bridge = || Some(is(meta("iifname"), json!(BRIDGE)));
     let mut inet_chains = vec![
         base(
@@ -569,11 +586,7 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         ),
         base("input", hook("filter", "input", 0, "drop"), input),
         base("forward", hook("filter", "forward", 0, "drop"), forward),
-        base(
-            "output",
-            hook("filter", "output", 0, "accept"),
-            vec![many_from_plugins(), many_to_the_box_from_plugins()],
-        ),
+        base("output", hook("filter", "output", 0, "accept"), output),
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
     if !redirects.is_empty() {
@@ -890,6 +903,7 @@ pub(crate) mod tests {
             internet,
             management,
             captive: false,
+            sites: false,
         }
     }
 
@@ -1064,6 +1078,53 @@ pub(crate) mod tests {
                 json!({"counter": null})
             ]
         );
+    }
+
+    #[test]
+    fn while_a_groups_sites_are_counted_its_openings_and_its_answers_to_lookups_are_copied_and_nobody_elses() {
+        let mut counting = reachability();
+        counting.groups[0].sites = true;
+        // One without the internet has no sites, whatever it is asked.
+        counting.groups[1].sites = true;
+        let rules = |reachability: &Reachability, wan, name: &str| {
+            let ruleset = ruleset(wan, &vlans(), reachability).unwrap();
+            chain(table(&ruleset, Family::Inet), name).rules.clone()
+        };
+        let of_home = is(ct("mark"), json!(mark("home")));
+        let at_most = json!({"limit": {"rate": 5000, "burst": 5000, "per": "second"}});
+        let copy = json!({"log": {"group": 390, "snaplen": 4096, "queue-threshold": 1}});
+        let answer = [
+            of_home,
+            is(meta("l4proto"), json!("udp")),
+            is(json!({"ct": {"key": "proto-dst", "dir": "original"}}), json!(53)),
+            at_most.clone(),
+            json!({"log": {"prefix": "lookup", "group": 390, "snaplen": 4096, "queue-threshold": 1}}),
+        ];
+
+        let forward = rules(&counting, Some("wp1"), "forward");
+        assert_eq!(forward[1], [&[is(meta("iifname"), json!("wp1"))], answer.as_slice()].concat());
+        assert_eq!(forward[2], replies(), "only then, for they end there");
+        let first_packets = json!({"ct": {"key": "packets", "dir": "original"}});
+        let opening = [
+            is(meta("l4proto"), json!({"set": ["tcp", "udp"]})),
+            is(first_packets, json!({"range": [1, 10]})),
+            at_most,
+            copy,
+        ];
+        assert_eq!(forward[4], [&forward[5][..3], opening.as_slice()].concat(), "what goes out, right before it does");
+        let output = rules(&counting, Some("wp1"), "output");
+        assert_eq!(output[2], [&[vlans().matches("oifname")], answer.as_slice()].concat());
+
+        // Nothing else changes, and nothing at all while no group's are.
+        let without = |mut rules: Vec<Vec<Value>>| {
+            rules.retain(|rule| !rule.last().unwrap()["log"].is_object());
+            rules
+        };
+        for (wan, name) in [(Some("wp1"), "forward"), (Some("wp1"), "output"), (None, "forward")] {
+            let plain = rules(&reachability(), wan, name);
+            assert_eq!(without(plain.clone()), plain);
+            assert_eq!(without(rules(&counting, wan, name)), plain);
+        }
     }
 
     #[test]

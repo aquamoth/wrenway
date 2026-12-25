@@ -415,6 +415,25 @@ pub struct DeviceCounters {
     pub received_bytes: u64,
 }
 
+/// What one device carried to and from one server on the internet since the core last asked
+/// ([`crate::Hal::server_counters`]), in an access group whose `sites` is on
+/// ([`crate::AccessGroup::sites`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct ServerCounters {
+    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The access group its traffic passed as, by its id.
+    pub group: String,
+    // The server, by the name the device knows it by, lowercase: `www.example.com`. The name in the
+    // opening of its connection (TLS or QUIC), or else the last name the device looked up that was
+    // answered with this server's address. The server's IPv4 address where nobody can tell a name.
+    pub server: String,
+    // The bytes the device sent to it.
+    pub sent_bytes: u64,
+    // The bytes it received from it.
+    pub received_bytes: u64,
+}
+
 /// A request the RADIUS server accepted: a switch or an access point asked for a hardware address it
 /// heard on one of its ports, as MAC authentication (MAB) does, and was answered with the VLAN the
 /// RADIUS area gives it ([`crate::Radius`]). The HAL reports each one as it answers it.

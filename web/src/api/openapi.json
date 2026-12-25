@@ -939,6 +939,163 @@
         }
       }
     },
+    "/api/v1/devices/{id}/sites": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Read which sites a device used in a day, a week or a month, and for how long. Counted while it is in\nan access group with `count_sites` on, and kept for a year: minutes and bytes by the day, never a page\nor a time of day. Only the root account may.",
+        "operationId": "device_sites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "description": "A day, a week from Monday, or a calendar month.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How long a [`SitesUsed`] covers.",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ]
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Any day in it, in the appliance's time zone. Today when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "2030-01-07"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SitesUsed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such period or date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Erase everything kept of which sites a device used, in whichever group. Only the root account may.",
+        "operationId": "erase_device_sites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "It is erased"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/devices/{id}/split": {
       "post": {
         "tags": [
@@ -1565,6 +1722,163 @@
           },
           "422": {
             "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{id}/sites": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Read which sites an access group's devices used, while they were in it, in a day, a week or a month,\nand for how long. Counted while the group's `count_sites` is on. Only the root account may.",
+        "operationId": "group_sites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The group's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "description": "A day, a week from Monday, or a calendar month.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How long a [`SitesUsed`] covers.",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ]
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Any day in it, in the appliance's time zone. Today when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "2030-01-07"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SitesUsed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such period or date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Erase everything kept of which sites an access group's devices used while they were in it. Only the\nroot account may.",
+        "operationId": "erase_group_sites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The group's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "It is erased"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -7807,6 +8121,31 @@
         ],
         "description": "One item a changeset would change, before and after."
       },
+      "DomainUsed": {
+        "type": "object",
+        "description": "One of a service's domains, and its part of what the service carried.",
+        "required": [
+          "domain",
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "example": "googlevideo.com"
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "Download": {
         "type": "object",
         "description": "The admin password, typed again for the configuration file, which is encrypted with it.",
@@ -8229,9 +8568,14 @@
         "required": [
           "name",
           "paused",
-          "management"
+          "management",
+          "count_sites"
         ],
         "properties": {
+          "count_sites": {
+            "type": "boolean",
+            "description": "Whether the appliance counts which sites its devices use, and for how long (`GET\n/groups/{id}/sites`). Off until someone turns it on."
+          },
           "icon": {
             "type": [
               "string",
@@ -8277,6 +8621,13 @@
         "type": "object",
         "description": "A change to an access group's spec, as a client writes it. A field left out stays as it is.",
         "properties": {
+          "count_sites": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` has the appliance count which sites the group's devices use, `false` stops it: what was\ncounted stays until it is a year old, or erased. Every group's but the Black hole's, which\nreaches nothing."
+          },
           "icon": {
             "type": [
               "string",
@@ -12147,6 +12498,155 @@
           }
         },
         "additionalProperties": false
+      },
+      "SiteDevice": {
+        "type": "object",
+        "description": "How much one device used a site.",
+        "required": [
+          "device",
+          "minutes",
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/DeviceId"
+          },
+          "minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SiteUsed": {
+        "type": "object",
+        "description": "How much one site was used.",
+        "required": [
+          "site",
+          "name",
+          "minutes",
+          "received_bytes",
+          "sent_bytes",
+          "domains",
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SiteDevice"
+            },
+            "description": "For an access group, each device that used it, the longest first; one forgotten since is left\nout. Empty for a device."
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainUsed"
+            },
+            "description": "The service's domains that were used, what carried the most first. Empty for a domain."
+          },
+          "minutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many minutes it was used; for an access group, each device's together.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "What it is called: a service's name, or the domain itself.",
+            "example": "YouTube"
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "site": {
+            "type": "string",
+            "description": "A well-known service's id, such as `youtube`, or a domain, such as `example.com`: only a domain has\na dot.",
+            "example": "youtube"
+          }
+        }
+      },
+      "SitesPeriod": {
+        "type": "string",
+        "description": "How long a [`SitesUsed`] covers.",
+        "enum": [
+          "day",
+          "week",
+          "month"
+        ]
+      },
+      "SitesUsed": {
+        "type": "object",
+        "description": "Which sites a device, or an access group's devices, used in a day, a week or a month, in the\nappliance's time zone, and for how long.",
+        "required": [
+          "period",
+          "from",
+          "until",
+          "today",
+          "sites",
+          "other"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "The period's first day.",
+            "example": "2030-01-07"
+          },
+          "kept_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The first day anything is kept of, of any period: a year ago at most. Null while there is\nnothing.",
+            "example": "2029-11-20"
+          },
+          "other": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "Everything else together: adverts, servers without a name, and sites used for less."
+          },
+          "period": {
+            "$ref": "#/components/schemas/SitesPeriod"
+          },
+          "sites": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SiteUsed"
+            },
+            "description": "Each site that was used for a minute at least on one of its days, the longest used first."
+          },
+          "today": {
+            "type": "string",
+            "format": "date",
+            "description": "The appliance's day as it answered.",
+            "example": "2030-01-10"
+          },
+          "until": {
+            "type": "string",
+            "format": "date",
+            "description": "The day after its last.",
+            "example": "2030-01-14"
+          }
+        }
       },
       "SpeedResult": {
         "type": "object",

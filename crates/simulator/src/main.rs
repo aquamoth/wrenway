@@ -443,6 +443,19 @@ enum Command {
         /// Bits per second it sends to the internet: its upload.
         sent_bps: u64,
     },
+    /// A device receives this much from one server on the internet and sends this much to it, in bits
+    /// per second, from now on (#390), on top of `device-traffic`: the core tells the site it is of once
+    /// it counts the sites of the device's access group. It prints it as JSON.
+    SiteTraffic {
+        /// The device, by its hardware address.
+        hardware_address: String,
+        /// The server's name, such as `www.example.com`; an IPv4 address for one nobody can name.
+        server: String,
+        /// Bits per second it receives from it. 0 stops it.
+        received_bps: u64,
+        /// Bits per second it sends to it.
+        sent_bps: u64,
+    },
     /// What the speed tests measure from now on (#417), when someone runs one: 250 Mbit/s down, 100 up
     /// and 9 ms to the internet, and 940 both ways to a switch or an access point, unless told.
     SpeedTest {
@@ -1150,6 +1163,16 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut conn = control::connect(&cli.control).await?;
             let using = conn
                 .device_traffic(&hardware_address, received_bps, sent_bps)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&using).expect("JSON"));
+            Ok(())
+        }
+        Command::SiteTraffic { hardware_address, server, received_bps, sent_bps } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let using = conn
+                .site_traffic(&hardware_address, &server, received_bps, sent_bps)
                 .await
                 .map_err(|e| e.to_string())?
                 .map_err(|e| format!("{e:?}"))?;

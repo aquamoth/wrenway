@@ -36,7 +36,7 @@ pub use core_end::Core;
 pub use testbed::{
     Client, DEAD_MODEM, Direction, Down, EXAMPLE_AT, FACTORY_ROUTER, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Flow,
     HeardDisconnect, Https, INTERNET, IPERF, ISP_DNS, ISP_ROUTER, OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK,
-    OpenWrtSwitch, Os, Probe, RadiusAnswer, Refusal, Switch, Testbed,
+    OpenWrtSwitch, Os, Probe, RadiusAnswer, Refusal, SPEED_SERVER, Switch, Testbed,
 };
 
 /// A reachability area with one group, Home, which every device is in by default: it reaches
@@ -51,6 +51,7 @@ pub fn everyone_at_home() -> wrenway_hal::Reachability {
             internet: true,
             management: true,
             captive: false,
+            sites: false,
         }],
         default_group: "home".into(),
         black_hole: vec![],

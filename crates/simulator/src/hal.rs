@@ -8,7 +8,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
     InstallPhase, InternetOff, NameFilters, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, SpeedPhase, SpeedProgress, UpgradeProgress,
+    Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress, UpgradeProgress,
 };
 
 use crate::world::{Power, Radio, World};
@@ -130,6 +130,11 @@ impl Hal for SimHal {
 
     async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
         let counters = self.world.device_counters();
+        counters.ok_or_else(|| HalError::Failed("the reachability area hasn't been handed yet".into()))
+    }
+
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        let counters = self.world.server_counters();
         counters.ok_or_else(|| HalError::Failed("the reachability area hasn't been handed yet".into()))
     }
 

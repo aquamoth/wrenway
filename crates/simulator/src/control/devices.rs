@@ -49,6 +49,16 @@ pub struct Using {
     pub sent_bps: u64,
 }
 
+/// What `site-traffic` set: the rate a device receives from and sends to one server on the internet, in
+/// bits per second.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct UsingSite {
+    pub hardware_address: String,
+    pub server: String,
+    pub received_bps: u64,
+    pub sent_bps: u64,
+}
+
 #[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, DhcpClient, Presence, Browser])]
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
@@ -187,6 +197,23 @@ impl DevicesInterface {
         Ok(Using { hardware_address, received_bps, sent_bps })
     }
 
+    /// A device receives this much from one server on the internet, by its name, and sends this much to
+    /// it, in bits per second, from now on (#390): the HAL tells it with the servers it counts, while
+    /// the core has the device in an access group whose sites are counted. On top of `device_traffic`.
+    async fn site_traffic(
+        &self,
+        hardware_address: String,
+        server: String,
+        received_bps: u64,
+        sent_bps: u64,
+    ) -> Result<UsingSite, DevicesError> {
+        let hardware_address =
+            normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
+        self.0.set_site_traffic(hardware_address.clone(), server.clone(), received_bps, sent_bps);
+        println!("traffic of {hardware_address} with {server}: {received_bps} received, {sent_bps} sent");
+        Ok(UsingSite { hardware_address, server, received_bps, sent_bps })
+    }
+
     /// A browser on a device that has a lease: a port on 127.0.0.1 whose connections reach the
     /// core's HTTPS port from the device's own address, so the core takes them for the device's. A
     /// device has one port, opened the first time this is asked for it.
@@ -233,6 +260,13 @@ pub trait DevicesProxy {
         received_bps: u64,
         sent_bps: u64,
     ) -> zlink::Result<Result<Using, DevicesError>>;
+    async fn site_traffic(
+        &mut self,
+        hardware_address: &str,
+        server: &str,
+        received_bps: u64,
+        sent_bps: u64,
+    ) -> zlink::Result<Result<UsingSite, DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
 }
 

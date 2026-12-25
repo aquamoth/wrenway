@@ -11,6 +11,7 @@ import { useTrafficUnit } from '../ui/trafficUnit'
 import { bytesText, periodName } from './format'
 import { ALL, DOWNLOAD, INFRASTRUCTURE, partsOf, type Part } from './groups'
 import { DELETED } from './recording'
+import { PeriodSteps } from './PeriodSteps'
 import { HOME, readUsage, type UsageOf } from './sources'
 import { Key } from './Tip'
 import { barsOf, bytesOf, comparison, highest, latestDay, PERIODS, steps, weekOf, WAYS, type Asked as AskedPeriod, type PeriodName, type Usage, type Way } from './usage'
@@ -53,11 +54,7 @@ export function UsageCards({ of, name = 'in all', colour = DOWNLOAD }: { of: Usa
     <>
       <div className="rounded-2xl bg-white p-4 shadow-sm">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex items-center gap-1">
-            <Step label="Earlier" to={step(to?.earlier)}>‹</Step>
-            <h3 className="min-w-[9.5rem] text-center font-semibold" aria-live="polite">{usage ? periodName(usage.period, usage.from) : '\u00a0'}</h3>
-            <Step label="Later" to={step(to?.later)}>›</Step>
-          </div>
+          <PeriodSteps name={usage && periodName(usage.period, usage.from)} earlier={step(to?.earlier)} later={step(to?.later)} />
           <Segmented
             small
             aria-label="Period"
@@ -148,15 +145,6 @@ function useUsage(of: UsageOf, asked: Asked): Answered {
     }
   }, [kind, id, asked])
   return state
-}
-
-/** To the period before or after, or grey where there is none. */
-function Step({ label, to, children }: { label: string; to?: () => void; children: string }) {
-  return (
-    <button type="button" aria-label={label} disabled={!to} onClick={to} className="flex size-10 items-center justify-center rounded-lg text-2xl text-slate-600 active:bg-slate-100 disabled:text-slate-300">
-      {children}
-    </button>
-  )
 }
 
 function Chip({ on, onPick, children }: { on: boolean; onPick: () => void; children: ReactNode }) {

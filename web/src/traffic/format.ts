@@ -2,7 +2,8 @@
 // the appliance's, days at home whatever zone the browser is in, so they are only ever counted in UTC.
 import type { Schemas } from '../api/client'
 
-type Period = Schemas['UsagePeriod']
+/** How long the figures are of, of traffic or of sites. */
+export type Period = Schemas['UsagePeriod'] | Schemas['SitesPeriod']
 
 /** An amount of bytes, as precise as it is small: "0", "<0.1 MB", "0.4 MB", "82 MB", "4.6 GB", "71 GB", "1.3 TB". */
 export function bytesText(bytes: number): string {
@@ -40,10 +41,18 @@ export function addMonths(date: string, months: number): string {
 const monthOf = (date: string) => MONTHS[utc(date).getUTCMonth()]
 export const dayOfMonth = (date: string) => utc(date).getUTCDate()
 
-/** A period's name, by its first day: "Thu 24 Dec 2026", "December 2026" or "2026". */
+/** The Monday of the week `date` is in. */
+export const mondayOf = (date: string) => addDays(date, -((utc(date).getUTCDay() + 6) % 7))
+
+/** A period's name, by its first day: "Thu 24 Dec 2026", "21–27 Dec 2026", "30 Nov – 6 Dec 2026", "December 2026" or "2026". */
 export function periodName(period: Period, from: string): string {
   const year = from.slice(0, 4)
   if (period === 'year') return year
+  if (period === 'week') {
+    const last = addDays(from, 6)
+    const [first, end] = [from, last].map((day) => `${dayOfMonth(day)} ${monthOf(day).slice(0, 3)}`)
+    return last.slice(0, 7) === from.slice(0, 7) ? `${dayOfMonth(from)}–${end} ${year}` : `${first} – ${end} ${last.slice(0, 4)}`
+  }
   if (period === 'month') return `${monthOf(from)} ${year}`
   return `${WEEKDAYS[(utc(from).getUTCDay() + 6) % 7].slice(0, 3)} ${dayOfMonth(from)} ${monthOf(from).slice(0, 3)} ${year}`
 }

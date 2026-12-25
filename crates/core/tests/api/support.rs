@@ -265,6 +265,7 @@ impl TestCore {
         let engine = Engine::with_snmp(store, snmp);
         if let Some(files) = files {
             engine.keeps_usage_in(&files.usage());
+            engine.keeps_sites_in(&files.sites());
             engine.keeps_floor_plans_in(&files.floor_plans());
             engine.name_lists_in(&files.name_lists(), Some(&lists_beside(&files.name_lists()))).unwrap();
             engine.erases(files);
@@ -313,6 +314,11 @@ impl TestCore {
         };
         eventually("the core to hand the mock HAL its areas", || core.mock.reachability().is_some()).await;
         core
+    }
+
+    /// It counts the sites as the program does, more often: a test moves the clock.
+    pub fn counts_sites(&mut self) {
+        self.tasks.push(tokio::spawn(self.engine.clone().keep_counting_sites(COUNT_AGAIN)));
     }
 
     /// Plugins come from what `plugins` published, and run on its host, as a box's do: this core's mock

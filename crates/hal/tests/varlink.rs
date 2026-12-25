@@ -12,8 +12,8 @@ use wrenway_hal::{
     FileRefusal, Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
     InternetOffGroup, Lease, NameFilter, NameFilters, NameInstead, Networks, Observation, OtherSlot, OtherState,
     PluginActivity, PluginOnDisk, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence,
-    Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, SpeedPhase, SpeedProgress, Time, UpgradeFile,
-    UpgradeProgress, Upstream, UpstreamLease,
+    Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress,
+    Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -263,6 +263,7 @@ async fn the_hal_gets_the_whole_reachability_area() {
                 internet: true,
                 management: true,
                 captive: false,
+                sites: false,
             },
             AccessGroup {
                 id: "setup".into(),
@@ -271,6 +272,7 @@ async fn the_hal_gets_the_whole_reachability_area() {
                 internet: false,
                 management: true,
                 captive: true,
+                sites: false,
             },
         ],
         default_group: "setup".into(),
@@ -1303,6 +1305,26 @@ async fn each_devices_byte_counts_cross_the_socket_with_its_group() {
 
     assert_eq!(served.client().device_counters().await.unwrap(), devices);
     assert_eq!(mock.calls(), vec![Call::DeviceCounters]);
+}
+
+#[tokio::test]
+async fn what_devices_carried_to_and_from_each_server_crosses_the_socket_once() {
+    let carried = |server: &str| ServerCounters {
+        hardware_address: "02:00:00:00:00:01".into(),
+        group: "home".into(),
+        server: server.into(),
+        sent_bytes: 1_000,
+        received_bytes: u64::from(u32::MAX) * 1_000,
+    };
+    let mock = MockHal::new();
+    let servers = [carried("www.example.com"), carried("192.0.2.1")];
+    servers.iter().for_each(|s| mock.carry(s.clone()));
+    let served = Served::start(mock.clone());
+    let client = served.client();
+
+    assert_eq!(client.server_counters().await.unwrap(), servers);
+    assert_eq!(client.server_counters().await.unwrap(), []);
+    assert_eq!(mock.calls(), vec![Call::ServerCounters, Call::ServerCounters]);
 }
 
 #[tokio::test]

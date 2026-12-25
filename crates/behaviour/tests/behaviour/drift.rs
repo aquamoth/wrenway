@@ -137,7 +137,10 @@ async fn a_routing_rule_added_by_hand_is_removed_within_the_hals_own_30_s() {
 async fn nothing_drifts_untouched_and_a_networkd_file_put_there_by_hand_is_removed() {
     let bed = Testbed::start().await;
     let core = bed.core();
-    the_box(&bed, &core, Some(SOON), everyone_at_home()).await;
+    // With its sites counted, for the rules that copy.
+    let mut reachability = everyone_at_home();
+    reachability.groups.iter_mut().for_each(|group| group.sites = true);
+    the_box(&bed, &core, Some(SOON), reachability).await;
     let laptop = bed.plug_client(3, "laptop", LAPTOP, &format!("{}/24", at(11)), LAN).await;
     assert!(answers_again(&bed, &laptop, LAN).await, "the laptop reaches the box");
 

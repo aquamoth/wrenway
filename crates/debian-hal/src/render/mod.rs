@@ -44,6 +44,7 @@ pub mod nftables;
 pub mod other_servers;
 pub mod radius;
 pub mod rate_limits;
+pub mod servers;
 pub mod unbound;
 
 use std::{

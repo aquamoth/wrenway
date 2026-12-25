@@ -17,8 +17,8 @@ use wrenway_hal::{
     AccessGroup, Alarm, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans,
     FactoryAnswer, FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease,
     LldpNeighbour, LldpNeighbours, NameAnswer, NameFilter, NameFilters, NameInstead, Networks, Observation, Plugins,
-    PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, Time, Transport,
-    Upstream, UpstreamLease, VlanServer, VlanServers,
+    PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters, Time,
+    Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -289,6 +289,9 @@ struct Inner {
     /// The bits per second each device receives from and sends to the internet, by its hardware
     /// address, as `device-traffic` set it (#386).
     device_traffic: BTreeMap<String, [u64; 2]>,
+    /// What each device carries to and from each server on the internet, by its hardware address and
+    /// the server's name, as `site-traffic` set it (#390), and how much of it the core was told.
+    site_traffic: BTreeMap<(String, String), (Carried, [u64; 2])>,
     /// What each device carried in each access group it was in, by its hardware address and the group.
     device_carried: BTreeMap<(String, String), Carried>,
     /// Whether the box runs live, from the install stick.
@@ -353,6 +356,7 @@ impl Default for Inner {
             speeds: BTreeMap::new(),
             carried: BTreeMap::new(),
             device_traffic: BTreeMap::new(),
+            site_traffic: BTreeMap::new(),
             device_carried: BTreeMap::new(),
             live: false,
             ports: DEFAULT_PORTS,
@@ -1395,6 +1399,35 @@ impl World {
         count_in_groups(&mut inner);
     }
 
+    /// The device at `hardware_address` receives `received_bps` from `server` on the internet, by its
+    /// name, and sends `sent_bps` to it from now on (#390), on top of what
+    /// [`World::set_device_traffic`] has it carry.
+    pub fn set_site_traffic(&self, hardware_address: String, server: String, received_bps: u64, sent_bps: u64) {
+        let mut inner = self.lock();
+        let (carried, _) = inner.site_traffic.entry((hardware_address, server)).or_default();
+        carried.go_on_at([received_bps, sent_bps]);
+        count_in_groups(&mut inner);
+    }
+
+    /// What each device in a group whose sites are counted carried to and from each server since this
+    /// was last asked. `None` until the core handed the reachability area.
+    pub fn server_counters(&self) -> Option<Vec<ServerCounters>> {
+        let mut inner = self.lock();
+        inner.areas.reachability.as_ref()?;
+        let counted = with_sites_counted(&inner);
+        let mut servers = Vec::new();
+        for ((device, server), (carried, told)) in &mut inner.site_traffic {
+            let now = carried.now();
+            let [received_bytes, sent_bytes] = [now[0] - told[0], now[1] - told[1]];
+            *told = now;
+            if let Some(group) = counted.get(device).filter(|_| received_bytes > 0 || sent_bytes > 0) {
+                let (hardware_address, group, server) = (device.clone(), group.clone(), server.clone());
+                servers.push(ServerCounters { hardware_address, group, server, sent_bytes, received_bytes });
+            }
+        }
+        Some(servers)
+    }
+
     /// Each device's byte counters now, by hardware address, then by access group: one that moved is
     /// there for each group it was in, but for groups the core no longer lists. `None` until the core
     /// handed the reachability area.
@@ -1509,7 +1542,13 @@ impl World {
 
     pub fn handed_reachability(&self, desired: Reachability) {
         let mut inner = self.lock();
+        let counted = with_sites_counted(&inner);
         inner.areas.reachability = Some(desired);
+        // What a device carried before its group's sites were counted is never told.
+        let counts = with_sites_counted(&inner);
+        let new =
+            inner.site_traffic.iter_mut().filter(|((d, _), _)| counts.contains_key(d) && !counted.contains_key(d));
+        new.for_each(|(_, (carried, told))| *told = carried.now());
         count_in_groups(&mut inner);
     }
 
@@ -2234,12 +2273,25 @@ fn count_in_groups(inner: &mut Inner) {
     let groups = inner.areas.reachability.iter().flat_map(|r| &r.groups);
     let mut placed: BTreeMap<(String, String), [u64; 2]> = groups
         .flat_map(|g| g.devices.iter().map(|device| (device.to_ascii_lowercase(), g.id.clone())))
-        .filter_map(|at| inner.device_traffic.get(&at.0).map(|bps| (at.clone(), *bps)))
+        .filter_map(|at| carries(inner, &at.0).map(|bps| (at.clone(), bps)))
         .collect();
     for (at, carried) in &mut inner.device_carried {
         carried.go_on_at(placed.remove(at).unwrap_or_default());
     }
     inner.device_carried.extend(placed.into_iter().map(|(at, bps)| (at, Carried { bps, ..Carried::default() })));
+}
+
+/// The devices whose sites the core has counted, each with its access group.
+fn with_sites_counted(inner: &Inner) -> BTreeMap<String, String> {
+    let groups = inner.areas.reachability.iter().flat_map(|r| &r.groups).filter(|g| g.sites);
+    groups.flat_map(|g| g.devices.iter().map(|d| (d.to_ascii_lowercase(), g.id.clone()))).collect()
+}
+
+/// What `device` receives from and sends to the internet, in bits per second: what `device-traffic` set,
+/// and to each server `site-traffic` did. `None` for one nobody set any for.
+fn carries(inner: &Inner, device: &str) -> Option<[u64; 2]> {
+    let sites = inner.site_traffic.iter().filter(|((of, _), _)| of == device).map(|(_, (carried, _))| carried.bps);
+    inner.device_traffic.get(device).copied().into_iter().chain(sites).reduce(|a, b| [a[0] + b[0], a[1] + b[1]])
 }
 
 /// A name for a boot that no other has: when the simulated box started, by the OS's clock.
@@ -2595,6 +2647,7 @@ mod tests {
             internet: true,
             management: false,
             captive: false,
+            sites: false,
         };
         let groups = ["home", "iot", "infrastructure"].map(group).into();
         Reachability { groups, default_group: "iot".into(), ..Reachability::default() }
@@ -2634,6 +2687,44 @@ mod tests {
         world.set_device_traffic(TABLET.into(), 0, 0);
         a_while(&world);
         assert_eq!(counted(&world, TABLET, "home"), Some((1, 2)), "stopped, it keeps what it counted");
+    }
+
+    #[test]
+    fn what_a_device_carries_with_a_server_is_told_once_and_only_while_its_groups_sites_are_counted() {
+        let world = world();
+        let counting = |counting: bool| {
+            let mut placed = placed(&[(TABLET, "home"), (LAPTOP, "iot")]);
+            placed.groups[0].sites = counting;
+            world.handed_reachability(placed);
+        };
+        let on_for_a_while = || {
+            for (carried, _) in world.lock().site_traffic.values_mut() {
+                carried.at = [0, 1].map(|way| carried.at[way] + carried.bps[way] / 8 * 100);
+            }
+        };
+        let told = || {
+            let megabytes = |s: ServerCounters| (s.group, s.server, s.received_bytes / 1_000_000);
+            world.server_counters().expect("the core handed the groups").into_iter().map(megabytes).collect::<Vec<_>>()
+        };
+        assert!(world.server_counters().is_none(), "no groups yet");
+        world.set_site_traffic(TABLET.into(), "www.example.com".into(), 80_000, 0);
+        world.set_site_traffic(LAPTOP.into(), "www.example.com".into(), 80_000, 0);
+        counting(false);
+        on_for_a_while();
+        counting(true);
+        on_for_a_while();
+
+        assert_eq!(told(), [("home".into(), "www.example.com".into(), 1)], "only since its sites are counted");
+        on_for_a_while();
+        on_for_a_while();
+        assert_eq!(told(), [("home".into(), "www.example.com".into(), 2)]);
+        counting(false);
+        on_for_a_while();
+        assert_eq!(told(), []);
+
+        world.set_device_traffic(LAPTOP.into(), 80_000, 0);
+        a_while(&world);
+        assert_eq!(counted(&world, LAPTOP, "iot"), Some((2, 0)), "a device's own counters have both");
     }
 
     #[test]

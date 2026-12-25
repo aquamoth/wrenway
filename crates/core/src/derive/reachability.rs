@@ -62,6 +62,8 @@ pub fn reachability(
                 // Its management access is in its spec: Home's can be turned off.
                 management: group.spec.management,
                 captive: false,
+                // Nothing is counted of a household that is still setting up.
+                sites: state.activated && group.spec.count_sites,
                 id: group.id.0.clone(),
             })
         })
@@ -145,6 +147,7 @@ pub fn admitting(mut reach: Reachability, state: &State, admitted: Option<&str>)
         internet: false,
         management: true,
         captive: false,
+        sites: false,
     });
     reach
 }
@@ -175,6 +178,7 @@ fn infrastructure_network() -> AccessGroup {
         internet: true,
         management: false,
         captive: false,
+        sites: false,
     }
 }
 
@@ -187,6 +191,7 @@ fn setup_group() -> AccessGroup {
         internet: false,
         management: true,
         captive: true,
+        sites: false,
     }
 }
 
@@ -218,6 +223,7 @@ mod tests {
             internet: true,
             management,
             captive: false,
+            sites: false,
         }
     }
 
@@ -257,6 +263,7 @@ mod tests {
             internet: false,
             management: true,
             captive: true,
+            sites: false,
         });
         all
     }
@@ -701,6 +708,7 @@ mod tests {
             internet: false,
             management: true,
             captive: false,
+            sites: false,
         }
     }
 

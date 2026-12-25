@@ -326,6 +326,7 @@ fn build_with(
         &about,
         &key,
         signers.as_deref().unwrap_or_default(),
+        release.is_some(),
         &out.join(&file_name),
     )?;
     Ok(raw)
@@ -517,13 +518,19 @@ pub(crate) fn programs_build(root: &Path, cache: &Path) -> Result<Command, Strin
 }
 
 /// The command that builds the Rust programs the Raspberry Pi image ships, for arm64, as
-/// [`programs_build`] does for x86-64, into `target/trixie-arm64/`: in a container of
-/// [`CROSS_CONTAINERFILE`], built first if it isn't there yet. `lab deploy` builds them with it for
-/// the lab's Raspberry Pi box.
+/// [`programs_build`] does for x86-64, into `target/trixie-arm64/`: natively in [`RUST_IMAGE`] on
+/// an arm64 host, or cross-compiled in a container of [`CROSS_CONTAINERFILE`] (built first if it
+/// isn't there yet) on other hosts. `lab deploy` builds them with it for the lab's Raspberry Pi box.
 pub(crate) fn programs_build_arm64(root: &Path, cache: &Path) -> Result<Command, String> {
-    let image = container(root, "rust-arm64", CROSS_CONTAINERFILE, "cross-compiles for arm64")?;
+    let (image, cross) = if cfg!(target_arch = "aarch64") {
+        (RUST_IMAGE.to_string(), false)
+    } else {
+        (container(root, "rust-arm64", CROSS_CONTAINERFILE, "cross-compiles for arm64")?, true)
+    };
     let mut command = rust_build(root, cache, &root.join("target/trixie-arm64"), &image, |_| ())?;
-    command.args(["--target", "aarch64-unknown-linux-gnu"]);
+    if cross {
+        command.args(["--target", "aarch64-unknown-linux-gnu"]);
+    }
     for package in PACKAGES {
         command.args(["-p", package]);
     }
@@ -612,7 +619,11 @@ pub(crate) fn programs_dir(root: &Path) -> PathBuf {
 
 /// Where [`programs_build_arm64`] leaves the programs.
 pub(crate) fn programs_dir_arm64(root: &Path) -> PathBuf {
-    root.join("target/trixie-arm64/aarch64-unknown-linux-gnu/release")
+    if cfg!(target_arch = "aarch64") {
+        root.join("target/trixie-arm64/release")
+    } else {
+        root.join("target/trixie-arm64/aarch64-unknown-linux-gnu/release")
+    }
 }
 
 /// The web UI, built into static files, into the tree at /usr/share/wrenway/web, with the notices of the

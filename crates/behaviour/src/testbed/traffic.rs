@@ -420,6 +420,18 @@ impl Testbed {
             .unwrap_or_else(|| panic!("iperf3 for {} moved nothing: {}", client.name, json["error"]))
     }
 
+    /// `client` opens a TLS connection to the fake internet's port 443, asking for the server `name`, and
+    /// sends it `bytes`, which it sends back.
+    pub async fn send_over_https(&self, client: &Client, name: &str, bytes: u64) {
+        let client = &client.name;
+        self.run(&format!(
+            "[ $(head -c {bytes} /dev/zero | nsenter --net=/run/netns/{client} timeout 20 \
+                 socat -t 2 - OPENSSL:{INTERNET}:443,verify=0,snihost={name} | wc -c) = {bytes} ] \
+               || {{ echo {client} never got its bytes back from {name}; exit 1; }}\n"
+        ))
+        .await;
+    }
+
     /// Has the fake internet run at least `servers` iperf3 servers, from port [`IPERF`] up.
     async fn serve_iperf(&self, servers: usize) {
         let mut running = self.iperf_servers.lock().await;

@@ -8,7 +8,7 @@
 //! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
 //! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_traffic`] has one of them carry
-//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_device_counters`] says what each device's byte counts are, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_refusing_name_filters`] makes it refuse the name filters, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_plugins`] whether it runs plugins, [`MockHal::set_disks`] gives it disks to list then,
+//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_device_counters`] says what each device's byte counts are, [`MockHal::carry`] what one carried to and from a server, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_refusing_name_filters`] makes it refuse the name filters, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_plugins`] whether it runs plugins, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
 //! [`MockHal::set_firmware`] says what the box runs and what its sticks hold, which an upgrade and
@@ -38,7 +38,8 @@ use tokio::sync::broadcast;
 use crate::{
     Alarm, CONTRACT_VERSION, CardProblem, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal,
     HalError, Handshake, Heard, InstallPhase, InternetOff, NameFilters, Networks, Observation, OtherState, Plugins,
-    PortCounters, Radius, RateLimits, Reachability, Relay, SpeedPhase, SpeedProgress, UpgradeFile, UpgradeProgress,
+    PortCounters, Radius, RateLimits, Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress, UpgradeFile,
+    UpgradeProgress,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -65,6 +66,7 @@ pub enum Call {
     DropFromWifi(String),
     PortCounters,
     DeviceCounters,
+    ServerCounters,
     ApplyInternetOff(InternetOff),
     ApplyNameFilters(NameFilters),
     ApplyRadius(Radius),
@@ -146,6 +148,8 @@ struct Inner {
     counters: BTreeMap<u32, Counting>,
     /// What each device's byte counts are ([`MockHal::set_device_counters`]).
     device_counters: Vec<DeviceCounters>,
+    /// What each device carried to and from each server since that was last asked ([`MockHal::carry`]).
+    server_counters: Vec<ServerCounters>,
     /// Whether the box has a radio of its own that can be an access point, and whether that radio can
     /// serve the setup Wi-Fi's two networks at once, as the handshake says.
     radio: (bool, bool),
@@ -207,6 +211,7 @@ impl MockHal {
                 ports: vec![1, 2, 3, 4],
                 counters: BTreeMap::new(),
                 device_counters: vec![],
+                server_counters: vec![],
                 radio: (false, false),
                 refusing_wifi: None,
                 box_id: MOCK_BOX.into(),
@@ -302,6 +307,11 @@ impl MockHal {
     /// What each device sent to and received from the internet, as [`Hal::device_counters`] tells it.
     pub fn set_device_counters(&self, counters: Vec<DeviceCounters>) {
         self.lock().device_counters = counters;
+    }
+
+    /// A device carried this to and from a server, as the next [`Hal::server_counters`] tells it, once.
+    pub fn carry(&self, carried: ServerCounters) {
+        self.lock().server_counters.push(carried);
     }
 
     /// What the box runs and what the USB sticks plugged in hold, as [`Hal::firmware`] answers it
@@ -697,6 +707,13 @@ impl Hal for MockHal {
         let mut inner = self.lock();
         inner.calls.push(Call::DeviceCounters);
         Ok(inner.device_counters.clone())
+    }
+
+    /// What tests had carried since it was last asked ([`MockHal::carry`]).
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::ServerCounters);
+        Ok(std::mem::take(&mut inner.server_counters))
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
