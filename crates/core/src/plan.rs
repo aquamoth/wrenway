@@ -106,8 +106,9 @@ pub struct Facts<'a> {
 pub struct Reported {
     pub id: InfrastructureId,
     pub kind: InfrastructureKind,
-    /// Whether it has asked the appliance's RADIUS server: it puts devices on their group's VLAN.
-    pub asked_radius: bool,
+    /// Whether it puts devices on their group's VLAN: it has asked the appliance's RADIUS server, or
+    /// the appliance adopted it and sets its Wi-Fi so itself (#434).
+    pub places_devices: bool,
     /// Whether a device connected on it (a new lease, or it came online) while it had never asked the
     /// appliance's RADIUS server: the evidence that it doesn't put devices on their group's VLAN.
     pub connected_unasked: bool,
@@ -375,7 +376,7 @@ fn no_group_vlan(facts: &Facts) -> Vec<Found> {
     facts
         .reported
         .iter()
-        .filter(|r| !r.asked_radius && r.connected_unasked)
+        .filter(|r| !r.places_devices && r.connected_unasked)
         .map(|r| {
             let (what, fix) = match (r.kind, r.mac_authentication) {
                 (InfrastructureKind::AccessPoint, MacAuthentication::Unsupported) => (
@@ -723,8 +724,8 @@ mod tests {
         }
     }
 
-    fn reported(id: InfrastructureId, kind: InfrastructureKind, asked_radius: bool) -> Reported {
-        Reported { id, kind, asked_radius, connected_unasked: false, mac_authentication: MacAuthentication::Unknown }
+    fn reported(id: InfrastructureId, kind: InfrastructureKind, places_devices: bool) -> Reported {
+        Reported { id, kind, places_devices, connected_unasked: false, mac_authentication: MacAuthentication::Unknown }
     }
 
     /// `reported`, where a device has connected without it asking RADIUS.
@@ -838,7 +839,7 @@ mod tests {
         reported.push(super::Reported {
             id: landing.clone(),
             kind: InfrastructureKind::AccessPoint,
-            asked_radius: false,
+            places_devices: false,
             connected_unasked: false,
             mac_authentication: MacAuthentication::Unknown,
         });
@@ -933,7 +934,7 @@ mod tests {
         let no_group_vlan = |plan: &Plan| -> Vec<String> {
             plan.anomalies.iter().filter(|a| a.key.kind == AnomalyKind::NoGroupVlan).map(|a| a.key.id()).collect()
         };
-        let the_hall = |asked_radius| reported(hall(), InfrastructureKind::Switch, asked_radius);
+        let the_hall = |places_devices| reported(hall(), InfrastructureKind::Switch, places_devices);
 
         let fresh = planned(&household(), &[the_hall(false)], &[]);
         let connected_unasked = planned(&household(), &[connected(the_hall(false))], &[]);

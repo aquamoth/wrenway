@@ -480,6 +480,13 @@ impl OpenWrt {
         sections.iter().find(|(n, _)| n == name).and_then(|(_, s)| s.options.get(option).cloned())
     }
 
+    /// The names of the sections of type `kind` in `config`, as it runs.
+    pub fn names(&self, config: &str, kind: &str) -> Vec<String> {
+        let inner = self.inner();
+        let sections = inner.running.get(config).into_iter().flatten();
+        sections.filter(|(_, s)| s.kind == kind).map(|(name, _)| name.clone()).collect()
+    }
+
     /// Whether it runs a section `name` in `config`.
     pub fn runs(&self, config: &str, name: &str) -> bool {
         self.inner().running.get(config).is_some_and(|s| s.iter().any(|(n, _)| n == name))
@@ -879,6 +886,18 @@ impl OpenWrt {
                     })),
                 )
             }
+            // One with a radio (`lay_out_as_an_access_point`) has the basic `wpad` of OpenWrt's own images,
+            // with no RADIUS client (#434), and its radio is up as soon as it is configured.
+            ("luci", "getFeatures") => {
+                let full = inner.packages.contains("wpad-openssl");
+                Called::Result(0, Some(json!({ "hostapd": { "eap": full, "11r": true, "sae": true, "acs": true } })))
+            }
+            ("luci-rpc", "getWirelessDevices") => Called::Result(0, Some(inner.radios())),
+            ("iwinfo", "assoclist") => Called::Result(0, Some(json!({ "results": [] }))),
+            (_, "del_client") if object.starts_with("hostapd.") => {
+                inner.log.push(format!("{object} del_client {}", arg("addr")));
+                Called::Result(0, None)
+            }
             ("rpc-sys", "packagelist")
                 if inner.faults.contains(&Fault::NoPackageList)
                     && !inner.packages.contains("luci-app-attendedsysupgrade") =>
@@ -924,14 +943,6 @@ impl OpenWrt {
                     return Called::Lost;
                 }
                 Called::Result(0, Some(json!({ "result": true })))
-            }
-            // One with a radio (`lay_out_as_an_access_point`) has full wpad, and its radio is up as soon as
-            // it is configured.
-            ("luci", "getFeatures") if inner.running.contains_key("wireless") => {
-                Called::Result(0, Some(json!({ "hostapd": { "eap": true, "11r": true, "acs": true } })))
-            }
-            ("luci-rpc", "getWirelessDevices") if inner.running.contains_key("wireless") => {
-                Called::Result(0, Some(inner.radios()))
             }
             ("uci", method) => inner.uci(session, method, args),
             _ => Called::Denied,
@@ -1012,8 +1023,10 @@ impl Inner {
         }
         let members: Vec<String> = (1..=PORTS).map(|p| format!("lan{p}")).collect();
         let total: u64 = self.received.values().sum();
+        let named = |(_, s): &&(String, Section)| s.options.get("name") == Some(&json!("br-lan"));
+        let router = self.running.get("network").is_some_and(|all| all.iter().find(named).is_some());
         all.insert(
-            "switch".into(),
+            if router { "br-lan" } else { "switch" }.into(),
             json!({
                 "type": "bridge",
                 "up": true,
