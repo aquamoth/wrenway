@@ -58,7 +58,7 @@ pub const CONFIRMED_MODEL: &str = "GS1900-10HP";
 /// Family prefix covering untested GS1900 siblings (e.g. `GS1900-8`, `GS1900-24E`, `GS1900-48`).
 pub const FAMILY_PREFIX: &str = "GS1900";
 /// Firmware versions proven on a real `GS1900-10HP` unit (`pages/`).
-pub const CONFIRMED_FIRMWARE: &[&str] = &["V2.90(AAZI.3)"];
+pub const CONFIRMED_FIRMWARE: &[&str] = &["V2.90(AAZI.3)", "V2.90(AAZI.4)"];
 
 /// Its system group as it comes from the factory.
 pub const FACTORY: Factory = Factory { name: "GS1900", location: "Location", contact: "Contact" };

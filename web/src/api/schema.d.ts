@@ -678,8 +678,6 @@ export interface paths {
          * Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
          *     hand. Offered for a trusted device reached by cable whose model has a registered driver and is
          *     at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
-         *     Models or firmware not yet tested carry `status.adoption.untested` and require
-         *     `{ "confirm_untested": true }`.
          * @description It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
          *     (`status.steps`, `status.step`, `status.step_label`), committing only once the device answers
          *     on the management network. A step that fails stops it with why (`status.error`) and recovers
@@ -687,8 +685,8 @@ export interface paths {
          *     (`GET /infrastructure/{id}/admin-password`), and checks it.
          *
          *     **Try again** (#258): where the last adoption failed after it changed the device
-         *     (`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label
-         *     password needed: a step `resume` ("Sign in again") signs in with the admin password that
+         *     (`status.adoption.retry`), the same request picks it up where it failed, no label password
+         *     needed: a step `resume` ("Sign in again") signs in with the admin password that
          *     adoption set, wherever the router knew the device, and the steps it finds done on the device are
          *     skipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't
          *     recognise, or a step that may have run be neither readable nor safe to repeat, it stops there and
@@ -1877,8 +1875,6 @@ export interface components {
         };
         /** @description Optional body for `POST /infrastructure/{id}/adopt`. */
         AdoptRequest: {
-            /** @description Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set). */
-            confirm_untested?: boolean;
             /**
              * @description The password on the device's label, for a model whose adoption asks for it
              *     (`status.adoption.asks_label_password`). Used once, to sign in; never kept.
@@ -1933,7 +1929,6 @@ export interface components {
              */
             sets_poe?: boolean;
             state: components["schemas"]["AdoptionState"];
-            untested?: components["schemas"]["UntestedAdoption"] | null;
             upgrade?: components["schemas"]["DeviceUpgrade"] | null;
             /**
              * @description The user the admin password the router gives it signs in as, on its own settings page:
@@ -5196,20 +5191,6 @@ export interface components {
             /** @description Bytes sent to the internet; on a port, bytes the port sent. */
             sent_bytes: number[];
         };
-        /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
-        UntestedAdoption: {
-            kind: components["schemas"]["UntestedKind"];
-            /**
-             * @description Plain one-line warning for the owner.
-             * @example Untested firmware (V2.80): adopt anyway, or set it up by hand.
-             */
-            warning: string;
-        };
-        /**
-         * @description Why an offered adoption is untested and needs an explicit go-ahead.
-         * @enum {string}
-         */
-        UntestedKind: "untested_model" | "untested_firmware";
         /** @description Which upgrade file to upgrade from. */
         Upgrade: {
             /**
@@ -7192,7 +7173,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Optional confirmation for an untested model or firmware, and the password on its label where it asks for one */
+        /** @description The password on its label, where it asks for one */
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["AdoptRequest"] | null;
@@ -7225,7 +7206,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
+            /** @description It isn't offered for adoption (`not_adoptable`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

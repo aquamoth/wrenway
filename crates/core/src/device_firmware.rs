@@ -13,8 +13,7 @@ use std::{
 };
 
 use wrenway_adoption::{
-    FirmwareFile, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, ModelSpec, ModelSupport, Page,
-    firmware_token,
+    FirmwareFile, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, ModelSpec, Page, firmware_token,
 };
 
 use crate::{
@@ -140,9 +139,7 @@ fn suits(release: &FirmwareRelease, ring: Ring, model: Option<&ModelSpec>) -> bo
     let fix = release.step == FirmwareStep::Fix;
     match ring {
         Ring::Stable => fix,
-        Ring::Nightly => {
-            fix || model.is_some_and(|m| m.support(Some(&release.version), false) == ModelSupport::Confirmed)
-        }
+        Ring::Nightly => fix || model.is_some_and(|m| m.tested_with(&release.version)),
         Ring::Canary => true,
     }
 }
