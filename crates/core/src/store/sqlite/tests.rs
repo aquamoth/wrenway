@@ -1236,7 +1236,10 @@ fn what_is_kept_of_a_plugin_reads_back_and_a_removal_marks_it_with_its_revision(
     let kept = KeptPlugin {
         version: Some("1.1.0".parse().unwrap()),
         failed: "1.2.0".parse().ok(),
-        filter: Some(wrenway_plugin::Filter { groups: "groups".into(), ..Default::default() }),
+        filter: Some(crate::name_lists::KeptFilter {
+            said: wrenway_plugin::Filter { groups: "groups".into(), ..Default::default() },
+            before: vec![wrenway_plugin::NameList { urls: vec!["https://example.com/list.txt".into()] }],
+        }),
         erase: false,
     };
     store.keep_plugin(&example, &kept).unwrap();

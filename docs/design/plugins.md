@@ -165,11 +165,12 @@ A name stands for all under it, and the nearest one decides. **The plugin filter
 | A group is chosen or taken away while it doesn't run | goes by the setting, at once: the core knows which setting it is |
 | A list can't be fetched again, or what came isn't one | the last good one |
 | The first list hasn't come | the plugin's own names alone, and the pages say so |
+| An update names lists at other addresses | the lists before too, until all the new ones have come |
 | The router starts, with or without the internet | the same as before, from before any device gets through |
-| The resolver can't take it | what it took last; it is tried again, and the pages say so |
+| The resolver can't take it | what it took last since the router started; it is tried again, and the pages say so |
 | The plugin is removed, or no group is chosen | nothing |
 
-**What the owner sees** is the router's word, since the plugin can't know: its State is "Fetching the list…", "The list couldn't be fetched" or "The list couldn't be used" until all of it holds, and then what the plugin says, such as "On for Kids". Under it is the list, with how many sites it has and from which day. A filtered group's sheet has a row with the plugin's name, and what is wrong while something is; a tap opens the plugin.
+**What the owner sees** is the router's word, since the plugin can't know: its State is "Fetching the list…", "The list couldn't be fetched", "The list couldn't be used" or "Taking effect…" until the resolver goes by all of it, and then what the plugin says, such as "On for Kids". Under it is the list, with how many sites it has and from which day. A filtered group's sheet has a row with the plugin's name, and what is wrong while something is; a tap opens the plugin.
 
 **A plugin that filters counts the resolver's memory as its own** in what it says it needs: about 0.55 MiB for each thousand names.
 

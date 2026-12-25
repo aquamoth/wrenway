@@ -183,7 +183,7 @@ pub struct PluginFilter {
     /// The ids of the access groups whose devices are refused them.
     #[schema(example = json!(["children"]))]
     pub groups: Vec<String>,
-    /// How many names are on its lists that the router has.
+    /// How many names are on the lists that hold now.
     #[schema(example = 316000)]
     pub names: usize,
     /// When the oldest of those lists was fetched; null while the router has none.
@@ -196,10 +196,14 @@ pub struct PluginFilter {
 pub enum PluginFilterStage {
     /// No access group is chosen, so nothing is refused.
     Off,
-    /// A list is being fetched for the first time. The rest holds.
+    /// A list the router doesn't have is being fetched. The rest holds, and so do the lists it had in its
+    /// place.
     Fetching,
-    /// A list the router never had couldn't be fetched, and is tried again. The rest holds.
+    /// A list the router doesn't have couldn't be fetched, and is tried again. What holds is as while it is
+    /// fetched.
     NotFetched,
+    /// The router has all of it and is changing over to it: what held before does still.
+    TakingEffect,
     /// All of it holds.
     On,
     /// The router couldn't take it: what held before does still. It is tried again.

@@ -27,7 +27,7 @@ use memory::Shares;
 pub use source::{DEFAULT_SOURCE, Source};
 
 use crate::{
-    name_lists::{Kept, ListId},
+    name_lists::{Kept, ListId, Made},
     refusal::Refusal,
     resources::PluginUndoneWhy,
     state::{Plugin, PluginId, PluginSpecPatch, PluginVersion, State},
@@ -136,6 +136,8 @@ pub struct Live {
     pub lists: BTreeMap<ListId, Kept>,
     /// The lists that couldn't be had the last time. The one before, if there was one, holds meanwhile.
     pub lists_later: BTreeMap<ListId, Later>,
+    /// What the HAL that is connected last took of each plugin's filter.
+    pub filters_taken: BTreeMap<PluginId, Made>,
     /// When the HAL is handed the name filters again, which it couldn't take.
     pub filters_later: Option<Later>,
 }
@@ -344,6 +346,7 @@ impl Live {
         self.told = None;
         self.handed = None;
         self.wrenway_on_trial = None;
+        self.filters_taken.clear();
         self.filters_later = None;
         self.answers.clear();
         for update in self.updates.values_mut() {

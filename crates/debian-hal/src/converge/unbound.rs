@@ -17,7 +17,10 @@ use wrenway_upgrade_file::Sha256;
 
 use crate::{
     readback,
-    render::unbound::{CONFIG, CONTROL, CONTROL_CONFIG, UNIT, Unbound, VIEW, ZONES, restarting_part},
+    render::{
+        name_filters::Filtered,
+        unbound::{CONFIG, CONTROL, CONTROL_CONFIG, FILTERED, UNIT, Unbound, VIEW, ZONES, restarting_part},
+    },
     services, tools,
 };
 
@@ -138,8 +141,11 @@ pub fn write_zones(zones: &str) -> Result<String, String> {
     Ok(path)
 }
 
-/// Deletes every file of zones but the one at `used`, which may be none.
-pub fn forget_zones(used: &str) {
+/// Remembers that Unbound filters as `filtered`, for a HAL that is started again ([`filtered_before`]), and
+/// deletes every file of zones but its.
+pub fn keep_filtered(filtered: &Filtered) -> Result<(), String> {
+    write_whole(FILTERED, &serde_json::to_string(filtered).map_err(|e| e.to_string())?)?;
+    let used = filtered.zones.as_str();
     let folder = std::path::Path::new(ZONES).parent().expect("the zones are in a folder");
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -147,6 +153,14 @@ pub fn forget_zones(used: &str) {
             let _ = std::fs::remove_file(&path);
         }
     }
+    Ok(())
+}
+
+/// The name filters an earlier run of the HAL left Unbound with: none when it has none of them now.
+pub fn filtered_before() -> Filtered {
+    let kept = std::fs::read_to_string(FILTERED).ok().and_then(|text| serde_json::from_str::<Filtered>(&text).ok());
+    let now = std::fs::read_to_string(CONFIG).unwrap_or_default();
+    kept.filter(|kept| !kept.zones.is_empty() && now.contains(&kept.zones)).unwrap_or_default()
 }
 
 /// Whether Unbound filters names now, by its file: the name filters of an earlier run of the HAL.

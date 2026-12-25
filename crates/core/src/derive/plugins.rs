@@ -11,7 +11,7 @@ use wrenway_plugin_file::{
 };
 
 use crate::{
-    name_lists::ListId,
+    name_lists::{KeptFilter, ListId, Made},
     plugins::{Known, Live, Offer, Trouble, memory},
     resources::{
         Plugin, PluginFilter, PluginFilterStage, PluginHealth, PluginLink, PluginSays, PluginSetting, PluginSpec,
@@ -142,10 +142,9 @@ pub fn plugin(state: &State, kept: &BTreeMap<PluginId, KeptPlugin>, live: &Live,
             undone: undone.map(|undone| PluginUndone { version: undone.version.to_string(), why: undone.why }),
             ruled_out: refused.err().map(|refusal| refusal.message().to_owned()),
             says: answer.filter(|_| stage == PluginStage::Running).and_then(|answer| answer.said.as_ref()).map(says),
-            filter: kept
-                .and_then(|k| k.filter.as_ref())
-                .filter(|_| set.is_some())
-                .map(|filter| filter_now(filtered_groups(state, id, filter), filter, live)),
+            filter: kept.and_then(|k| k.filter.as_ref()).filter(|_| set.is_some()).map(|filter| {
+                filter_now(filtered_groups(state, id, &filter.said), filter, live.filters_taken.get(id), live)
+            }),
             withdrawn,
             version_withdrawn: set.is_some() && here.is_some_and(|here| live.is_withdrawn(id, here)),
             successor,
@@ -291,23 +290,30 @@ fn values(state: &State, declared: &[Setting], set: &BTreeMap<String, Value>) ->
     declared.iter().map(|setting| PluginSetting::at(setting, value(setting))).collect()
 }
 
-/// How `filter` is, for the access groups `groups`.
-fn filter_now(groups: Vec<String>, filter: &Filter, live: &Live) -> PluginFilter {
-    let lists: Vec<ListId> = filter.lists.iter().map(ListId::of).collect();
-    let here: Vec<_> = lists.iter().filter_map(|id| live.lists.get(id)).collect();
-    let mut missing = lists.iter().filter(|id| !live.lists.contains_key(id)).peekable();
-    let stage = if groups.is_empty() {
+/// How a filter that is `kept` is, for the access groups `groups`, of which the HAL last took `taken`.
+fn filter_now(groups: Vec<String>, kept: &KeptFilter, taken: Option<&Made>, live: &Live) -> PluginFilter {
+    let wanted = (!groups.is_empty()).then(|| Made::of(kept, groups.clone(), &live.lists));
+    let holds = match (&wanted, taken) {
+        (Some(wanted), Some(taken)) => wanted.is_as(taken),
+        (wanted, taken) => wanted.is_none() && taken.is_none(),
+    };
+    let lists = kept.said.lists.iter().map(ListId::of).filter(|_| wanted.is_some());
+    let missing: Vec<ListId> = lists.filter(|id| !live.lists.contains_key(id)).collect();
+    let stage = if wanted.is_none() && holds {
         PluginFilterStage::Off
     } else if live.filters_later.is_some() {
         PluginFilterStage::NotTaken
-    } else if missing.peek().is_none() {
-        PluginFilterStage::On
-    } else if missing.any(|id| live.lists_later.contains_key(id)) {
+    } else if missing.iter().any(|id| live.lists_later.contains_key(id)) {
         PluginFilterStage::NotFetched
-    } else {
+    } else if !missing.is_empty() {
         PluginFilterStage::Fetching
+    } else if !holds {
+        PluginFilterStage::TakingEffect
+    } else {
+        PluginFilterStage::On
     };
-    let (names, fetched) = (here.iter().map(|kept| kept.names).sum(), here.iter().map(|kept| kept.fetched).min());
+    let lists = || taken.into_iter().flat_map(|taken| &taken.lists).map(|(_, kept)| kept);
+    let (names, fetched) = (lists().map(|kept| kept.names).sum(), lists().map(|kept| kept.fetched).min());
     PluginFilter { stage, groups, names, fetched }
 }
 

@@ -14,12 +14,12 @@ use std::{path::Path, sync::OnceLock, time::Duration};
 use jiff::Timestamp;
 use tokio::{sync::watch, time::Instant};
 use wrenway_hal::NameFilters;
-use wrenway_plugin::{Filter, NameList};
+use wrenway_plugin::NameList;
 
 use super::{plugins::until, *};
 use crate::{
     fetching::{self, Place},
-    name_lists::{self, Folder, Kept, ListId, MOST_BYTES, MOST_NAMES},
+    name_lists::{self, AllMade, Folder, Kept, ListId, MOST_BYTES, MOST_NAMES, Made},
     plugins::{Later, Timing, Trouble},
     state::PluginId,
     store::KeptPlugin,
@@ -33,24 +33,15 @@ const FAR: Duration = Duration::from_secs(3600);
 #[derive(Default)]
 pub(super) struct NameFiltering {
     setup: OnceLock<Setup>,
-    /// The filters made last, and what of: made again only when that changed, for they may name a million
+    /// The filters made last: made again only when what they are of changed, for they may name a million
     /// names. Never held with another lock.
-    made: Mutex<(Vec<Made>, Arc<NameFilters>)>,
+    made: Mutex<Arc<AllMade>>,
 }
 
 struct Setup {
     folder: Folder,
     /// The web, or a folder on this computer in its place.
     from: Place,
-}
-
-/// What one plugin's filter is made of.
-#[derive(Clone, PartialEq)]
-struct Made {
-    filter: Filter,
-    groups: Vec<String>,
-    /// Its lists that the router has.
-    lists: Vec<(ListId, Kept)>,
 }
 
 /// A list to fetch, how many names it may have, and the time.
@@ -78,19 +69,17 @@ impl Engine {
     }
 
     /// What the HAL is handed in `state`, of what is `kept` of the plugins.
-    pub(super) fn name_filters(&self, state: &state::State, kept: &BTreeMap<PluginId, KeptPlugin>) -> Arc<NameFilters> {
+    pub(super) fn name_filters(&self, state: &state::State, kept: &BTreeMap<PluginId, KeptPlugin>) -> Arc<AllMade> {
         let Some(setup) = self.name_filtering.setup.get() else { return Arc::default() };
         let have = self.live_plugins().lists.clone();
         let of = |id: &PluginId| {
-            let filter = kept.get(id)?.filter.clone()?;
-            let groups = derive::filtered_groups(state, id, &filter);
-            let lists = filter.lists.iter().map(ListId::of).filter_map(|id| Some((id.clone(), *have.get(&id)?)));
-            let lists = lists.collect();
-            (!groups.is_empty()).then_some(Made { filter, groups, lists })
+            let filter = kept.get(id)?.filter.as_ref()?;
+            let groups = derive::filtered_groups(state, id, &filter.said);
+            (!groups.is_empty()).then(|| (id.clone(), Made::of(filter, groups, &have)))
         };
-        let of: Vec<Made> = self.installed_plugins(state).iter().filter_map(of).collect();
+        let of: BTreeMap<PluginId, Made> = self.installed_plugins(state).iter().filter_map(of).collect();
         let mut made = lock(&self.name_filtering.made);
-        if made.0 != of {
+        if made.of != of {
             let names = |(id, _): &(ListId, Kept)| {
                 setup.folder.names(id).unwrap_or_else(|e| {
                     tracing::error!("a list of names can't be read: {e}");
@@ -101,22 +90,25 @@ impl Engine {
                 let lists: Vec<String> = made.lists.iter().map(names).collect();
                 name_lists::handed(&made.filter, made.groups.clone(), &lists)
             };
-            let filters = NameFilters { filters: of.iter().map(filter).collect() };
+            let filters = NameFilters { filters: of.values().map(filter).collect() };
             for filter in &filters.filters {
                 tracing::info!("names refused in {}: {}", filter.groups.join(", "), filter.refused.lines().count());
             }
-            *made = (of, Arc::new(filters));
+            *made = Arc::new(AllMade { of, filters });
         }
-        made.1.clone()
+        made.clone()
     }
 
-    /// Notes how the HAL took the name filters. What it couldn't take is tried again later, and is an error
-    /// of nothing else: only a HAL that is gone is one here.
-    pub(super) fn name_filters_taken(&self, taken: Result<(), HalError>) -> Result<(), HalError> {
+    /// Notes how the HAL took the name filters `handed`, of which clients are told. What it couldn't take is
+    /// tried again later, and is an error of nothing else: only a HAL that is gone is one here.
+    pub(super) fn name_filters_taken(&self, handed: &AllMade, taken: Result<(), HalError>) -> Result<(), HalError> {
         let again = self.plugin_timing().again;
         let mut live = self.live_plugins();
         let later = match taken {
-            Ok(()) => None,
+            Ok(()) => {
+                live.filters_taken.clone_from(&handed.of);
+                None
+            }
             Err(e @ HalError::Unreachable(_)) => return Err(e),
             Err(HalError::Failed(why)) => {
                 let later = Later::after(live.filters_later.as_ref(), Trouble::Failed, Instant::now(), again);
@@ -125,6 +117,8 @@ impl Engine {
             }
         };
         live.filters_later = later;
+        drop(live);
+        self.plugins_changed();
         Ok(())
     }
 
@@ -143,8 +137,14 @@ impl Engine {
                 tracing::warn!("the name filters couldn't be brought up to date: {e}");
             }
             self.announce_plugins();
-            let next = self.live_plugins().filters_later.map(|later| later.at);
-            until(&mut changed, next.unwrap_or(Instant::now() + FAR)).await;
+            let (now, next) = (Instant::now(), self.live_plugins().filters_later.map(|later| later.at));
+            let next = match next {
+                // Still due: the HAL is gone, or failed at another area, and is handed every one again.
+                Some(at) if at <= now => now + self.plugin_timing().again.0,
+                Some(at) => at,
+                None => now + FAR,
+            };
+            until(&mut changed, next).await;
         }
     }
 
@@ -202,17 +202,19 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.kept_plugins()?)
         };
-        // One of a plugin that was removed is kept until the plugin is erased: the change may revert.
-        let filters = || kept.values().filter_map(|kept| kept.filter.as_ref());
-        let named: Vec<ListId> = filters().flat_map(|filter| filter.lists.iter().map(ListId::of)).collect();
-        setup.folder.sweep(&named);
         let now = Instant::now();
         let mut next = now + FAR;
         let mut live = self.live_plugins();
-        live.lists.retain(|id, _| named.contains(id));
-        live.lists_later.retain(|id, _| named.contains(id));
+        // One of a plugin that was removed is kept until the plugin is erased: the change may revert.
+        let filters = kept.values().filter_map(|kept| kept.filter.as_ref());
+        let used = filters.flat_map(|filter| filter.said.lists.iter().chain(filter.holding(&live.lists)));
+        let used: Vec<ListId> = used.map(ListId::of).collect();
+        setup.folder.sweep(&used);
+        live.lists.retain(|id, _| used.contains(id));
+        live.lists_later.retain(|id, _| used.contains(id));
         for plugin in self.installed_plugins(&state) {
             let Some(filter) = kept.get(&plugin).and_then(|kept| kept.filter.as_ref()) else { continue };
+            let filter = &filter.said;
             // Nobody waits for it before a group is chosen.
             if derive::filtered_groups(&state, &plugin, filter).is_empty() {
                 continue;
@@ -263,7 +265,7 @@ impl Engine {
             loop {
                 until(changed, Instant::now() + FAR).await;
                 let kept = self.store().kept_plugins().unwrap_or_default();
-                let mut lists = kept.values().filter_map(|kept| kept.filter.as_ref()).flat_map(|f| &f.lists);
+                let mut lists = kept.values().filter_map(|kept| kept.filter.as_ref()).flat_map(|f| &f.said.lists);
                 if !lists.any(|list| ListId::of(list) == wanted.id) {
                     return;
                 }

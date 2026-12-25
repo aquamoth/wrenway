@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use wrenway_fakes::{
     name_lists::{ADULT, NameLists, UNSAFE_SEARCH, VPN},
-    plugins::{Listing, Program},
+    plugins::{Listing, Program, elsewhere},
 };
 use wrenway_hal::{NameAnswer, mock::Call};
 use wrenway_plugin_family_filter_hagezi::{ID, lists};
@@ -210,6 +210,66 @@ async fn a_list_is_fetched_again_and_one_that_cant_be_used_leaves_the_one_before
     home.lists.has(&adult.urls[0], &["new.example.com"], 0).unwrap();
     refused(&core, "visitors", "new.example.com").await;
     assert_eq!(answered(&core, "visitors", ADULT), NameAnswer::AsEver);
+}
+
+#[tokio::test]
+async fn lists_an_update_has_at_other_addresses_take_the_place_of_those_before_once_all_have_come() {
+    let home = Home::new();
+    let id: PluginId = ID.parse().unwrap();
+    {
+        let core = home.installed().await;
+        set(&core, json!({ "groups": ["visitors"], "blocked": "games.example.org" })).await;
+        refused(&core, "visitors", "games.example.org").await;
+        at(&core, "on").await;
+
+        home.plugins.host.behaves(&id, Some(Program::Elsewhere));
+        assert_eq!(at(&core, "not_fetched").await["names"], 4, "those before hold");
+        assert_eq!(answered(&core, "visitors", ADULT), NameAnswer::Refused);
+        // What the owner changes meanwhile holds at once.
+        set(&core, json!({ "blocked": "chat.example.org" })).await;
+        refused(&core, "visitors", "chat.example.org").await;
+        assert_eq!(answered(&core, "visitors", "games.example.org"), NameAnswer::AsEver);
+        // One of the new ones came: it adds to them.
+        home.lists.has(&elsewhere(&lists()[1].urls[0]), &["new-vpn.example.com"], 0).unwrap();
+        refused(&core, "visitors", "new-vpn.example.com").await;
+        assert_eq!(answered(&core, "visitors", ADULT), NameAnswer::Refused);
+        core.stops();
+    }
+
+    // A router that starts in the middle of it goes on as it was.
+    let mut core = TestCore::start_on(&home.db()).await;
+    for name in [ADULT, VPN, "new-vpn.example.com"] {
+        assert_eq!(answered(&core, "visitors", name), NameAnswer::Refused, "{name}");
+    }
+    core.takes_plugins(&home.plugins).await;
+    home.lists.has(&elsewhere(&lists()[0].urls[0]), &["new.example.com"], 0).unwrap();
+    home.lists.has(&elsewhere(&lists()[2].urls[0]), &["new-search.example.com"], 0).unwrap();
+
+    eventually("the new ones alone to hold", || answered(&core, "visitors", ADULT) == NameAnswer::AsEver).await;
+    for name in ["new.example.com", "new-vpn.example.com", "new-search.example.com"] {
+        assert_eq!(answered(&core, "visitors", name), NameAnswer::Refused, "{name}");
+    }
+    let kept = home.folder.path().join("name-lists");
+    eventually("the ones before to be deleted", || files_in(&kept) == 3).await;
+}
+
+#[tokio::test]
+async fn a_filter_is_on_only_once_the_hal_has_taken_it() {
+    let home = Home::new();
+    let core = home.installed().await;
+    // Every area fails, so the hand-over never comes to the filters.
+    core.mock.set_failing(true);
+    core.report_lease("02:00:00:00:00:01", "tablet").await;
+
+    set(&core, json!({ "groups": ["visitors"] })).await;
+    let waits = at(&core, "taking_effect").await;
+    assert_eq!((&waits["groups"], &waits["names"]), (&json!(["visitors"]), &json!(0)));
+    assert_eq!(answered(&core, "visitors", ADULT), NameAnswer::AsEver);
+
+    core.mock.set_failing(false);
+    core.report_lease("02:00:00:00:00:02", "phone").await;
+    assert_eq!(at(&core, "on").await["names"], 4);
+    assert_eq!(answered(&core, "visitors", ADULT), NameAnswer::Refused);
 }
 
 #[tokio::test]

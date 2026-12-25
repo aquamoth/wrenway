@@ -1035,7 +1035,7 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     }
     // Before the reachability, which opens the box to its devices: none is ever answered without them.
     if was.map(|was| &was.name_filters) != Some(name_filters) || engine.name_filters_due() {
-        engine.name_filters_taken(hal.apply_name_filters(name_filters.as_ref().clone()).await)?;
+        engine.name_filters_taken(name_filters, hal.apply_name_filters(name_filters.filters.clone()).await)?;
     }
     if was.map(|was| &was.reachability) != Some(reachability) {
         hal.apply_reachability(reachability.clone()).await?;

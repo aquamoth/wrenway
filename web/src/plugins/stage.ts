@@ -29,6 +29,7 @@ const FILTERS: Record<Schemas['PluginFilterStage'], Line | null> = {
   fetching: { tone: 'busy', text: 'Fetching the list…' },
   not_fetched: { tone: 'attention', text: "The list couldn't be fetched" },
   not_taken: { tone: 'bad', text: "The list couldn't be used" },
+  taking_effect: { tone: 'busy', text: 'Taking effect…' },
   on: null,
 }
 

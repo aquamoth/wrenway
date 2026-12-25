@@ -36,6 +36,11 @@ pub(super) const TRAFFIC: [Part; 2] = [Part::Firewall, Part::Shaping];
 /// How soon [`DebianHal::keep_internet_off`] tries again when the firewall failed to converge.
 pub const RETRY_EVERY: Duration = Duration::from_secs(1);
 
+/// How long the resolver may take with other name filters, a few seconds as a rule, before it goes back to
+/// those it had: less than the core waits for the call, or it would take the HAL for gone and never come to
+/// the areas after this one.
+const FILTERS_WITHIN: Duration = Duration::from_secs(45);
+
 /// What the core has handed this run, and what the HAL remembers of converging it.
 #[derive(Default)]
 pub(super) struct Areas {
@@ -174,8 +179,10 @@ impl DebianHal {
         let mut areas = self.areas.lock().await;
         let taken = match filtered {
             Ok(filtered) => {
-                let before = areas.name_filters.replace(filtered).unwrap_or_default();
-                let taken = self.converge_resolver(&mut areas).await;
+                let before = areas.name_filters.replace(filtered);
+                let before = before.unwrap_or_else(converge::unbound::filtered_before);
+                let taken = tokio::time::timeout(FILTERS_WITHIN, self.converge_resolver(&mut areas)).await;
+                let taken = taken.unwrap_or_else(|_| Err(failed("the resolver took too long to start".into())));
                 if let Err(e) = &taken {
                     tracing::error!("the resolver doesn't take the name filters, and answers as before: {e}");
                     areas.name_filters = Some(before);
@@ -186,12 +193,15 @@ impl DebianHal {
             }
             Err(e) => {
                 // Handed in this run all the same: nothing waits for it any longer.
-                areas.name_filters.get_or_insert_default();
+                areas.name_filters.get_or_insert_with(converge::unbound::filtered_before);
                 self.converge_resolver(&mut areas).await?;
                 Err(e)
             }
         };
-        converge::unbound::forget_zones(areas.name_filters.as_ref().map_or("", |f| f.zones.as_str()));
+        let filtered = areas.name_filters.clone().unwrap_or_default();
+        if let Err(e) = converge::unbound::keep_filtered(&filtered) {
+            tracing::warn!("a HAL that is started again won't know the name filters: {e}");
+        }
         self.converge(&mut areas, &[Part::Firewall]).await?;
         taken
     }

@@ -144,6 +144,36 @@ async fn a_filtered_group_is_refused_its_names_whichever_resolver_it_asks_and_ev
 }
 
 #[tokio::test]
+async fn two_filters_answer_each_of_their_groups_by_its_own() {
+    let mut filters = filter(&["home"]);
+    filters.filters.push(NameFilter {
+        groups: all(&["visitors"]),
+        refused: "example.com".into(),
+        allowed: all(&["search.example.com"]),
+        instead: vec![NameInstead { names: all(&["bad.example.com"]), by: "other.example.com".into() }],
+        ..NameFilter::default()
+    });
+    let (bed, core, tablet, phone) = the_box(networks(), filters).await;
+
+    let expected = [
+        (&tablet, HOME, "bad.example.com", Is::Refused),
+        (&tablet, HOME, "search.example.com", EXAMPLE),
+        (&tablet, HOME, "www.example.com", EXAMPLE),
+        (&phone, VISITORS, "bad.example.com", EXAMPLE),
+        (&phone, VISITORS, "search.example.com", EXAMPLE),
+        (&phone, VISITORS, "www.example.com", Is::Refused),
+    ];
+    look_ups(&bed, "each by its own", &expected).await;
+
+    let asked = bed.asked_upstream().await;
+    for name in ["safe.example.com", "other.example.com", "search.example.com"] {
+        assert!(asked.contains(&name.to_string()), "{name}: {asked:?}");
+    }
+    assert!(!asked.contains(&"bad.example.com".to_string()), "{asked:?}");
+    drop(core);
+}
+
+#[tokio::test]
 async fn a_filtered_group_reaches_no_resolver_over_tls_nor_an_unreachable_address_open_connections_included() {
     let (bed, core, tablet, phone) = the_box(networks(), NameFilters::default()).await;
     let over_tls = async || (talks(&bed, &tablet, 853).await, talks(&bed, &phone, 853).await);
@@ -225,11 +255,16 @@ async fn a_filter_the_box_cant_carry_changes_nothing_and_the_others_are_answered
     let mut broken = filter(&["home", "visitors"]);
     broken.filters[0].allowed = all(&["example.com\" always_null"]);
 
-    let handed = core.apply_name_filters(broken).await;
+    assert!(core.apply_name_filters(broken.clone()).await.is_err());
 
-    assert!(handed.is_err());
-    let (home, visitors) = ((&tablet, HOME), (&phone, VISITORS));
-    let expected =
-        [(home.0, home.1, "bad.example.com", Is::Refused), (visitors.0, visitors.1, "bad.example.com", EXAMPLE)];
+    let expected = [(&tablet, HOME, "bad.example.com", Is::Refused), (&phone, VISITORS, "bad.example.com", EXAMPLE)];
     look_ups(&bed, "the last one stands", &expected).await;
+
+    // A HAL that is started again has it from the run before.
+    bed.restart_hal().await;
+    core.connect().await.unwrap();
+    core.apply_networks(networks()).await.unwrap();
+    assert!(core.apply_name_filters(broken).await.is_err());
+    core.apply_reachability(reachability(&[TABLET, LAPTOP], &[PHONE])).await.unwrap();
+    look_ups(&bed, "after the HAL started again", &expected).await;
 }

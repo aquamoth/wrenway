@@ -10185,7 +10185,7 @@
           },
           "names": {
             "type": "integer",
-            "description": "How many names are on its lists that the router has.",
+            "description": "How many names are on the lists that hold now.",
             "example": 316000,
             "minimum": 0
           },
@@ -10200,6 +10200,7 @@
           "off",
           "fetching",
           "not_fetched",
+          "taking_effect",
           "on",
           "not_taken"
         ]

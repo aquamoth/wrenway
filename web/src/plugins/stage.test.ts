@@ -73,6 +73,7 @@ describe('a filter', () => {
     expect(stateLine(filters('fetching'))).toEqual({ tone: 'busy', text: 'Fetching the list…' })
     expect(stateLine(filters('not_fetched'))).toEqual({ tone: 'attention', text: "The list couldn't be fetched" })
     expect(stateLine(filters('not_taken'))).toEqual({ tone: 'bad', text: "The list couldn't be used" })
+    expect(stateLine(filters('taking_effect'))).toEqual({ tone: 'busy', text: 'Taking effect…' })
     expect(stateLine(filters('fetching', { stage: 'not_working' })).text).toBe('Not working')
     expect(stateLine(filters('off', { says: { health: 'attention', text: 'Choose the access groups', link: null, steps: [] } })).text).toBe('Choose the access groups')
   })

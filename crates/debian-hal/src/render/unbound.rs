@@ -42,6 +42,9 @@ pub const CONFIG: &str = "/run/wrenway-hal/unbound.conf";
 /// so another list is another file, which restarts Unbound.
 pub const ZONES: &str = "/run/wrenway-hal/names-";
 
+/// What the HAL last had Unbound filter, but for the names, for a HAL that is started again.
+pub const FILTERED: &str = "/run/wrenway-hal/filtered.json";
+
 /// The file that tells `unbound-control` where the control socket is, and nothing else: with [`CONFIG`]
 /// it would read every name of the filters at each call.
 pub const CONTROL_CONFIG: &str = "/run/wrenway-hal/unbound-control.conf";

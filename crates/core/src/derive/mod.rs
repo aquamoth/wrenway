@@ -77,7 +77,7 @@ pub struct Desired {
     pub networks: Networks,
     /// What the plugins have some access groups refused (#383). The engine keeps it, for it may be a
     /// million names.
-    pub name_filters: std::sync::Arc<wrenway_hal::NameFilters>,
+    pub name_filters: std::sync::Arc<crate::name_lists::AllMade>,
     pub reachability: Reachability,
     pub rate_limits: RateLimits,
     pub dhcp: Dhcp,

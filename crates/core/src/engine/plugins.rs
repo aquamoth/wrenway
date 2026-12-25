@@ -22,6 +22,7 @@ use wrenway_plugin_file::ListedVersion;
 
 use super::*;
 use crate::{
+    name_lists::{Kept, KeptFilter, ListId},
     plugins::{
         Answer, Fetch, Known, Later, Live, Offer, Offers, Source, Timing, Trouble, Update,
         reconcile::{self, Plan, Trial},
@@ -877,7 +878,7 @@ impl Engine {
             let mut live = self.live_plugins();
             let runs = live.running(id).as_ref() == Some(version);
             if let Some(said) = answer.said.as_ref().filter(|_| runs)
-                && let Err(e) = keep_filter(&mut **store, id, said)
+                && let Err(e) = keep_filter(&mut **store, id, said, &live.lists)
             {
                 tracing::warn!("what plugin {id} has refused can't be kept: {e}");
             }
@@ -913,13 +914,20 @@ impl Engine {
     }
 }
 
-/// Keeps the filter plugin `id` just said, unless it is the one it said before.
-fn keep_filter(store: &mut dyn Store, id: &PluginId, said: &wrenway_plugin::Status) -> Result<(), StoreError> {
+/// Keeps the filter plugin `id` just said, unless it is the one it said before, on a router that has the lists
+/// `have`.
+fn keep_filter(
+    store: &mut dyn Store,
+    id: &PluginId,
+    said: &wrenway_plugin::Status,
+    have: &BTreeMap<ListId, Kept>,
+) -> Result<(), StoreError> {
     let kept = store.kept_plugins()?.remove(id).unwrap_or_default();
-    match kept.filter == said.filter {
-        true => Ok(()),
-        false => store.keep_plugin(id, &KeptPlugin { filter: said.filter.clone(), ..kept }),
+    if kept.filter.as_ref().map(|filter| &filter.said) == said.filter.as_ref() {
+        return Ok(());
     }
+    let filter = said.filter.as_ref().map(|said| KeptFilter::after(kept.filter.as_ref(), said, have));
+    store.keep_plugin(id, &KeptPlugin { filter, ..kept })
 }
 
 /// One version of a plugin that runs, and what it is to run with.

@@ -17,11 +17,15 @@ use std::{
 };
 
 use jiff::{SignedDuration, Timestamp, Zoned};
-use wrenway_hal::{NameFilter, NameInstead, and_above, is_a_name};
+use serde::{Deserialize, Serialize};
+use wrenway_hal::{NameFilter, NameFilters, NameInstead, and_above, is_a_name};
 use wrenway_plugin::{Filter, NameList};
 use wrenway_upgrade_file::Sha256;
 
-use crate::releases::{at_night, until_night};
+use crate::{
+    releases::{at_night, until_night},
+    state::PluginId,
+};
 
 /// The folder's name, beside the store.
 pub const DIR: &str = "name-lists";
@@ -80,6 +84,65 @@ impl Kept {
         let night = left(OLD) + if age >= OLD { until_night(now) } else { std::time::Duration::ZERO };
         night.min(left(TOO_OLD))
     }
+}
+
+/// What the router keeps of a plugin's filter.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct KeptFilter {
+    /// What the plugin last said.
+    #[serde(flatten)]
+    pub said: Filter,
+    /// The lists it named before and doesn't now, as after its update: they hold until all of those it names
+    /// have come.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<NameList>,
+}
+
+impl KeptFilter {
+    /// What is kept in place of `was` once the plugin says `said`, on a router that has the lists `have`.
+    pub fn after(was: Option<&KeptFilter>, said: &Filter, have: &BTreeMap<ListId, Kept>) -> KeptFilter {
+        let named = |list: &NameList| said.lists.iter().any(|now| ListId::of(now) == ListId::of(list));
+        let before = was.into_iter().flat_map(|was| was.holding(have)).filter(|list| !named(list));
+        KeptFilter { before: before.cloned().collect(), said: said.clone() }
+    }
+
+    /// The lists that hold now, of those the router has, `have`.
+    pub fn holding(&self, have: &BTreeMap<ListId, Kept>) -> Vec<&NameList> {
+        let here = |list: &&NameList| have.contains_key(&ListId::of(list));
+        let whole = self.said.lists.iter().all(|list| here(&list));
+        let before = self.before.iter().filter(|_| !whole);
+        self.said.lists.iter().chain(before).filter(here).collect()
+    }
+}
+
+/// What one plugin has refused, and of which lists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    pub filter: Filter,
+    pub groups: Vec<String>,
+    pub lists: Vec<(ListId, Kept)>,
+}
+
+impl Made {
+    /// Of what is `kept` of its filter, for the access groups `groups`, on a router that has the lists `have`.
+    pub fn of(kept: &KeptFilter, groups: Vec<String>, have: &BTreeMap<ListId, Kept>) -> Made {
+        let holding = kept.holding(have).into_iter().map(ListId::of);
+        let lists = holding.filter_map(|id| Some((id.clone(), *have.get(&id)?))).collect();
+        Made { filter: kept.said.clone(), groups, lists }
+    }
+
+    /// Whether it is the same as `other`, but for how new the lists are.
+    pub fn is_as(&self, other: &Made) -> bool {
+        let ids = |made: &Made| made.lists.iter().map(|(id, _)| id.clone()).collect::<Vec<_>>();
+        (&self.filter, &self.groups, ids(self)) == (&other.filter, &other.groups, ids(other))
+    }
+}
+
+/// What the HAL is handed for the filters of all plugins, and what each is made of.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AllMade {
+    pub of: BTreeMap<PluginId, Made>,
+    pub filters: NameFilters,
 }
 
 /// The folder the lists are kept in.

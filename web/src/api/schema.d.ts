@@ -4225,14 +4225,14 @@ export interface components {
              */
             groups: string[];
             /**
-             * @description How many names are on its lists that the router has.
+             * @description How many names are on the lists that hold now.
              * @example 316000
              */
             names: number;
             stage: components["schemas"]["PluginFilterStage"];
         };
         /** @enum {string} */
-        PluginFilterStage: "off" | "fetching" | "not_fetched" | "on" | "not_taken";
+        PluginFilterStage: "off" | "fetching" | "not_fetched" | "taking_effect" | "on" | "not_taken";
         /** @enum {string} */
         PluginHealth: "well" | "attention" | "problem";
         /** @description A link a plugin gives, always `https`. Show `host` beside it: where it leads is the plugin's word. */
