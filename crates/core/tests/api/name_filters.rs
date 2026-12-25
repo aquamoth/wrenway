@@ -213,6 +213,27 @@ async fn a_list_is_fetched_again_and_one_that_cant_be_used_leaves_the_one_before
 }
 
 #[tokio::test]
+async fn the_newer_lists_of_a_night_are_handed_over_together() {
+    let home = Home::new();
+    let core = home.installed().await;
+    set(&core, json!({ "groups": ["visitors"] })).await;
+    refused(&core, "visitors", UNSAFE_SEARCH).await;
+    at(&core, "on").await;
+    let handed = || core.mock.calls().iter().filter(|call| matches!(call, Call::ApplyNameFilters(_))).count();
+    let before = handed();
+    for (list, name) in lists().iter().zip(["a.example.com", "b.example.com", "c.example.com"]) {
+        home.lists.has(&list.urls[0], &[name], 0).unwrap();
+    }
+
+    core.mock.jump_to("2030-01-05T12:00:00Z".parse().unwrap());
+    core.post("/api/v1/plugins/check", json!({})).await;
+
+    refused(&core, "visitors", "a.example.com").await;
+    assert_eq!(answered(&core, "visitors", "c.example.com"), NameAnswer::Refused);
+    assert_eq!(handed(), before + 1, "the resolver starts again each time");
+}
+
+#[tokio::test]
 async fn filters_the_hal_cant_take_are_told_and_tried_again_and_hold_up_nothing_else() {
     let home = Home::new();
     let core = home.installed().await;

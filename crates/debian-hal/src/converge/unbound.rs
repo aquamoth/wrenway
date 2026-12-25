@@ -2,8 +2,9 @@
 //!
 //! - The file is written only when it differs, whole, in one rename.
 //! - Unbound is started through PID 1 when it isn't running, and restarted only when the part of
-//!   the file that isn't the forwarders changed (the LAN subnet, a group subnet, or the name filters). It runs in Debian's unit, not
-//!   tied to the HAL, so a HAL restart doesn't stop it, and the unit restarts it after a crash.
+//!   the file that isn't the forwarders changed (the LAN subnet, a group subnet, or the name filters).
+//!   It runs in Debian's unit, not tied to the HAL, so a HAL restart doesn't stop it, and the unit
+//!   restarts it after a crash.
 //! - New forwarders reach a running Unbound through `unbound-control forward`, which keeps the
 //!   cache.
 //!

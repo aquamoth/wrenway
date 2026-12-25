@@ -165,6 +165,7 @@ impl Engine {
     pub(super) async fn keep_fetching_name_lists(&self, timing: &Timing) {
         let Some(setup) = self.name_filtering.setup.get() else { return std::future::pending().await };
         let mut changed = self.plugins.changed.subscribe();
+        let mut untold = false;
         loop {
             changed.borrow_and_update();
             // Without the time nobody can tell how old a list is.
@@ -174,10 +175,17 @@ impl Engine {
             };
             match self.next_name_list(setup, &home) {
                 Ok(Ok(wanted)) => {
+                    let first = !self.live_plugins().lists.contains_key(&wanted.id);
                     let came = self.fetch_name_list(setup, &wanted, timing, &mut changed).await;
                     self.note_name_list(&wanted.id, came, timing);
-                    self.plugins_changed();
+                    // One the router never had is waited for. The newer ones of a night are handed over
+                    // together: each time the resolver starts again, and the household waits a second.
+                    match first {
+                        true => self.plugins_changed(),
+                        false => untold = true,
+                    }
                 }
+                Ok(Err(_)) if std::mem::take(&mut untold) => self.plugins_changed(),
                 Ok(Err(next)) => until(&mut changed, next).await,
                 Err(e) => {
                     tracing::warn!("which list of names to fetch can't be told: {e}");
