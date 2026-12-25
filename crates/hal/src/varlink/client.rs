@@ -15,8 +15,8 @@ use zlink::Call;
 use super::{Connection, Endpoint, names};
 use crate::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
-    InstallPhase, InstallProgress, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, SpeedProgress, Time, UpgradeProgress,
+    InstallPhase, InstallProgress, InternetOff, NameFilters, Networks, Observation, Plugins, PortCounters, Radius,
+    RateLimits, Reachability, Relay, SpeedProgress, Time, UpgradeProgress,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -233,6 +233,11 @@ impl Hal for VarlinkHal {
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.Apply", names::INTERNET_OFF), json!({ "desired": desired })).await?;
+        Ok(())
+    }
+
+    async fn apply_name_filters(&self, desired: NameFilters) -> Result<(), HalError> {
+        let _: Value = self.call(&format!("{}.Apply", names::NAME_FILTERS), json!({ "desired": desired })).await?;
         Ok(())
     }
 

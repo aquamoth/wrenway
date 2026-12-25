@@ -37,8 +37,8 @@ use tokio::sync::broadcast;
 
 use crate::{
     Alarm, CONTRACT_VERSION, CardProblem, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal,
-    HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Plugins, PortCounters,
-    Radius, RateLimits, Reachability, Relay, SpeedPhase, SpeedProgress, UpgradeFile, UpgradeProgress,
+    HalError, Handshake, Heard, InstallPhase, InternetOff, NameFilters, Networks, Observation, OtherState, Plugins,
+    PortCounters, Radius, RateLimits, Reachability, Relay, SpeedPhase, SpeedProgress, UpgradeFile, UpgradeProgress,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -66,6 +66,7 @@ pub enum Call {
     PortCounters,
     DeviceCounters,
     ApplyInternetOff(InternetOff),
+    ApplyNameFilters(NameFilters),
     ApplyRadius(Radius),
     ApplyPlugins(Plugins),
     RadiusDisconnect {
@@ -539,6 +540,14 @@ impl MockHal {
         })
     }
 
+    /// The last name filters area the core handed over, if any.
+    pub fn name_filters(&self) -> Option<NameFilters> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyNameFilters(n) => Some(n.clone()),
+            _ => None,
+        })
+    }
+
     /// The last RADIUS area the core handed over, if any.
     pub fn radius(&self) -> Option<Radius> {
         self.lock().calls.iter().rev().find_map(|c| match c {
@@ -684,6 +693,10 @@ impl Hal for MockHal {
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         self.applied(Call::ApplyInternetOff(desired))
+    }
+
+    async fn apply_name_filters(&self, desired: NameFilters) -> Result<(), HalError> {
+        self.applied(Call::ApplyNameFilters(desired))
     }
 
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {

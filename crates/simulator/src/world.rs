@@ -14,10 +14,11 @@ use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer,
-    FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour,
-    LldpNeighbours, Networks, Observation, Plugins, PortCounters, PortSpeed, Presence, Radius, RadiusRequest,
-    RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
+    AccessGroup, Alarm, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans,
+    FactoryAnswer, FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease,
+    LldpNeighbour, LldpNeighbours, NameAnswer, NameFilter, NameFilters, NameInstead, Networks, Observation, Plugins,
+    PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, Time, Transport,
+    Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -229,6 +230,8 @@ struct Inner {
     offset: SignedDuration,
     /// The desired state the core last handed each area; `None` until it has.
     areas: Areas,
+    /// The name filters the core last handed, whole.
+    name_filters: NameFilters,
     /// The port of each device's browser that has one, by the device's hardware address: what
     /// `browse` opened for it.
     browsers: BTreeMap<String, u16>,
@@ -327,6 +330,7 @@ impl Default for Inner {
             held: Vec::new(),
             vlan_servers: Vec::new(),
             offset: SignedDuration::ZERO,
+            name_filters: NameFilters::default(),
             areas: Areas::default(),
             browsers: BTreeMap::new(),
             snmp: Vec::new(),
@@ -394,6 +398,8 @@ pub enum Power {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, zlink::introspect::Type)]
 pub struct Areas {
     pub networks: Option<Networks>,
+    // The name filters, with how many names each refuses.
+    pub name_filters: Option<HandedNameFilters>,
     pub reachability: Option<Reachability>,
     pub rate_limits: Option<RateLimits>,
     pub dhcp: Option<Dhcp>,
@@ -405,6 +411,37 @@ pub struct Areas {
     pub plugins: Option<Plugins>,
     // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
     pub alarm: Option<Alarm>,
+}
+
+/// The name filters the core handed, without the names they refuse: there may be a million of those.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zlink::introspect::CustomType)]
+pub struct HandedNameFilters {
+    pub filters: Vec<HandedNameFilter>,
+}
+
+/// One of them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zlink::introspect::CustomType)]
+pub struct HandedNameFilter {
+    // The ids of the access groups it is for.
+    pub groups: Vec<String>,
+    // How many names it refuses.
+    pub refused: u32,
+    pub allowed: Vec<String>,
+    pub instead: Vec<NameInstead>,
+    pub unreachable: Vec<String>,
+}
+
+impl From<&NameFilters> for HandedNameFilters {
+    fn from(handed: &NameFilters) -> Self {
+        let filter = |filter: &NameFilter| HandedNameFilter {
+            groups: filter.groups.clone(),
+            refused: u32::try_from(filter.refused.lines().count()).unwrap_or(u32::MAX),
+            allowed: filter.allowed.clone(),
+            instead: filter.instead.clone(),
+            unreachable: filter.unreachable.clone(),
+        };
+        HandedNameFilters { filters: handed.filters.iter().map(filter).collect() }
+    }
 }
 
 /// The Wi-Fi the core handed the box's own radio.
@@ -1443,6 +1480,26 @@ impl World {
 
     pub fn handed_networks(&self, desired: Networks) {
         self.lock().areas.networks = Some(desired);
+    }
+
+    /// The core handed the name filters: how many names each refuses, and the rest of them.
+    pub fn handed_name_filters(&self, desired: NameFilters) -> HandedNameFilters {
+        let handed = HandedNameFilters::from(&desired);
+        let mut inner = self.lock();
+        inner.areas.name_filters = Some(handed.clone());
+        inner.name_filters = desired;
+        handed
+    }
+
+    /// What the box's resolver answers the device `hardware_address` for `name`, by the group it is in as
+    /// the reachability area the core last handed has it. `None` for one that has no address yet.
+    pub fn answered(&self, hardware_address: &str, name: &str) -> Option<NameAnswer> {
+        let inner = self.lock();
+        inner.leases.iter().find(|lease| lease.hardware_address == hardware_address)?;
+        let Some(reachability) = &inner.areas.reachability else { return Some(NameAnswer::AsEver) };
+        let has = |group: &&AccessGroup| group.devices.iter().any(|device| device == hardware_address);
+        let group = reachability.groups.iter().find(has).map_or(&reachability.default_group, |group| &group.id);
+        Some(inner.name_filters.answer(group, name))
     }
 
     pub fn handed_reachability(&self, desired: Reachability) {

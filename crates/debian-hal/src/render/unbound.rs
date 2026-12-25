@@ -20,6 +20,8 @@
 //!   It is always there, whether a group is captive or not, so Activate doesn't restart Unbound.
 //!   The redirect lands on the bridge's first address, which is the LAN address unless the LAN
 //!   moved after the group subnets were added, so every address has one.
+//! - **The name filters** ([`super::name_filters`]) add a listener for each filtered group, and a file of
+//!   zones. With none, nothing of them is here.
 //! - **The forwarders** are written into the file too, so an Unbound that restarts by itself after
 //!   a crash comes back forwarding to them. The HAL changes them with `unbound-control forward`, so
 //!   the cache survives; it restarts Unbound only when the rest of the file changes, which is when
@@ -35,6 +37,14 @@ use crate::platform::Platform;
 
 /// Where the HAL writes Unbound's configuration: its own runtime directory.
 pub const CONFIG: &str = "/run/wrenway-hal/unbound.conf";
+
+/// The start of the name of each file of the name filters' zones, beside [`CONFIG`]: the rest says what is in it,
+/// so another list is another file, which restarts Unbound.
+pub const ZONES: &str = "/run/wrenway-hal/names-";
+
+/// The file that tells `unbound-control` where the control socket is, and nothing else: with [`CONFIG`]
+/// it would read every name of the filters at each call.
+pub const CONTROL_CONFIG: &str = "/run/wrenway-hal/unbound-control.conf";
 
 /// Unbound's control socket, which only root and Unbound's group may use.
 pub const CONTROL: &str = "/run/unbound.ctl";
@@ -75,6 +85,13 @@ pub struct Unbound {
 }
 
 impl Unbound {
+    /// The same resolver with `listeners` for the groups the name filters are for
+    /// ([`super::name_filters::listeners`]), whose tags go before all else in the file that names them.
+    pub fn filtering(mut self, listeners: &str) -> Unbound {
+        self.config = self.config.replacen("server:\n", &format!("server:\n{listeners}"), 1);
+        self
+    }
+
     /// The same resolver as `platform`'s own build of Unbound takes it: OpenWrt's looks for its files in a
     /// directory of its own, as its root, unless told not to.
     pub fn on(mut self, platform: Platform) -> Unbound {

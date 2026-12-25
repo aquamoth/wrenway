@@ -65,7 +65,8 @@ impl Testbed {
     /// Plugs the ISP into `port`: a namespace, `isp`, whose DHCP server ([`ISP_ROUTER`]) hands out
     /// two-minute leases from `198.51.100.100` up, naming itself the router and the first of
     /// [`ISP_DNS`] the DNS server, and behind which lie those DNS servers and the fake internet:
-    /// [`INTERNET`], whose port 7 answers each line with the line and where it came from (`hello
+    /// [`INTERNET`], whose port 853 takes a connection, as a resolver over TLS does, and whose port 7 answers
+    /// each line with the line and where it came from (`hello
     /// from 198.51.100.150`), so a test sees the address NAT gave it, and whose port 443 serves
     /// HTTPS for [`CHECK_HOST`] with a certificate from the run's test CA ([`Https::Trusted`]).
     /// Its port 80 serves the internet speed test ([`SPEED_SERVER`]).
@@ -140,6 +141,8 @@ impl Testbed {
              systemd-run --quiet --unit=wrenway-internet nsenter --net=/run/netns/isp \
                socat TCP-LISTEN:7,bind={INTERNET},reuseaddr,fork \
                'SYSTEM:while read line; do echo \"$line from $SOCAT_PEERADDR\"; done'\n\
+             systemd-run --quiet --unit=wrenway-dns-over-tls nsenter --net=/run/netns/isp \
+               socat TCP-LISTEN:853,bind={INTERNET},reuseaddr,fork PIPE\n\
              systemd-run --quiet --unit=wrenway-speed nsenter --net=/run/netns/isp \
                socat TCP-LISTEN:80,bind={INTERNET},reuseaddr,fork EXEC:'sh {INTERNET_FILES}/speed'\n\
              {}{}",

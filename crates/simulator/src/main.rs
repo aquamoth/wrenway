@@ -26,8 +26,8 @@ use wrenway_hal::{
 
 use control::{
     areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, firmware::FirmwareProxy, install::InstallProxy,
-    makers::MakersProxy, plugins::PluginsProxy, ports::PortsProxy, releases::ReleasesProxy, snmp::SnmpProxy,
-    speed_tests::SpeedTestsProxy,
+    makers::MakersProxy, name_filters::NameFiltersProxy, plugins::PluginsProxy, ports::PortsProxy,
+    releases::ReleasesProxy, snmp::SnmpProxy, speed_tests::SpeedTestsProxy,
 };
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
@@ -192,6 +192,14 @@ enum Command {
     Browse {
         /// The device's hardware address, such as 02:00:00:00:00:01.
         hardware_address: String,
+    },
+    /// A device looks a name up: what the box's resolver answers it, by the name filters the core handed
+    /// for the access group it is in. It prints it as JSON.
+    LookUp {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// The name, such as www.example.com.
+        name: String,
     },
     /// A cable to a router that hands out addresses goes into a port, and its DHCP server gives the
     /// appliance a lease, which the simulator reports to the core. It may be the modem, a router
@@ -1056,6 +1064,13 @@ async fn run(cli: Cli) -> Result<(), String> {
             let browsing =
                 conn.browse(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
+            Ok(())
+        }
+        Command::LookUp { hardware_address, name } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let answered = conn.look_up(&hardware_address, &name).await.map_err(|e| e.to_string())?;
+            let answered = answered.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&answered).expect("JSON"));
             Ok(())
         }
         Command::Upstream { port, vlan: Some(vlan), server, .. } => {
