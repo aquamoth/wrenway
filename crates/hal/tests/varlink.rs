@@ -10,10 +10,10 @@ use futures_util::StreamExt;
 use wrenway_hal::{
     AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer,
     FileRefusal, Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
-    InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PluginActivity, PluginOnDisk, PluginRefusal,
-    PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest,
-    RateLimits, Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress, Time, UpgradeFile, UpgradeProgress,
-    Upstream, UpstreamLease,
+    InternetOffGroup, Lease, NameFilter, NameFilters, NameInstead, Networks, Observation, OtherSlot, OtherState,
+    PluginActivity, PluginOnDisk, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence,
+    Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress,
+    Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -183,6 +183,26 @@ async fn the_hal_gets_the_whole_internet_off_area() {
 
     assert_eq!(mock.calls(), vec![Call::ApplyInternetOff(desired.clone())]);
     assert_eq!(mock.internet_off(), Some(desired));
+}
+
+#[tokio::test]
+async fn the_hal_gets_the_whole_name_filters_area_with_a_list_of_a_million_names() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let names: Vec<String> = (0..1_000_000).map(|n| format!("site-{n:07}.example.com")).collect();
+    let desired = NameFilters {
+        filters: vec![NameFilter {
+            groups: vec!["kids".into()],
+            refused: names.join("\n"),
+            allowed: vec!["ok.example.com".into()],
+            instead: vec![NameInstead { names: vec!["example.org".into()], by: "safe.example.org".into() }],
+            unreachable: vec!["192.0.2.53".into()],
+        }],
+    };
+
+    served.client().apply_name_filters(desired.clone()).await.unwrap();
+
+    assert!(mock.name_filters() == Some(desired), "it comes as it was sent");
 }
 
 #[tokio::test]

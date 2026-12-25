@@ -172,6 +172,12 @@ impl wrenway_core::locating::Traffic for Bursts {
     }
 }
 
+/// Where a core whose lists of names are kept in `folder` fetches them from: a folder beside it, in place of
+/// the web.
+pub fn lists_beside(folder: &Path) -> std::path::PathBuf {
+    folder.with_file_name("lists-on-the-web")
+}
+
 impl TestCore {
     /// A fresh appliance: a core connected to a fresh mock HAL, with an in-memory store, serving
     /// on a free port.
@@ -261,6 +267,7 @@ impl TestCore {
             engine.keeps_usage_in(&files.usage());
             engine.keeps_sites_in(&files.sites());
             engine.keeps_floor_plans_in(&files.floor_plans());
+            engine.name_lists_in(&files.name_lists(), Some(&lists_beside(&files.name_lists()))).unwrap();
             engine.erases(files);
         }
         let mock = MockHal::new();

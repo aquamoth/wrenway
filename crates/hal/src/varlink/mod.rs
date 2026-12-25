@@ -29,6 +29,7 @@ mod names {
     pub const COUNTERS: &str = "org.wrenway.hal.Counters";
     pub const DHCP: &str = "org.wrenway.hal.Dhcp";
     pub const INTERNET_OFF: &str = "org.wrenway.hal.InternetOff";
+    pub const NAME_FILTERS: &str = "org.wrenway.hal.NameFilters";
     pub const RADIUS: &str = "org.wrenway.hal.Radius";
     pub const PLUGINS: &str = "org.wrenway.hal.Plugins";
     pub const FACTORY: &str = "org.wrenway.hal.Factory";

@@ -3,6 +3,7 @@
 use std::{fmt, future::pending, str::FromStr, sync::Mutex};
 
 use wrenway_plugin::{Configuration, Info, Plugin, Status, Step, async_trait};
+use wrenway_plugin_family_filter_hagezi::FamilyFilter;
 
 /// How a version of the example plugin behaves: what its file `plugin` says, in one word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,14 +16,18 @@ pub enum Program {
     Hangs,
     /// It answers with whatever might harm the page that shows it.
     Hostile,
+    /// The family filter as a later version might be: its lists are at other addresses ([`elsewhere`]). The
+    /// example works.
+    Elsewhere,
 }
 
 impl Program {
-    const ALL: [(Program, &str); 4] = [
+    const ALL: [(Program, &str); 5] = [
         (Program::Works, "works"),
         (Program::Stops, "stops"),
         (Program::Hangs, "hangs"),
         (Program::Hostile, "hostile"),
+        (Program::Elsewhere, "elsewhere"),
     ];
 }
 
@@ -40,6 +45,32 @@ impl FromStr for Program {
         let found = Self::ALL.iter().find(|(_, name)| *name == s.trim());
         let names = Self::ALL.map(|(_, name)| name).join(", ");
         found.map(|(program, _)| *program).ok_or_else(|| format!("a plugin's program is one of {names}"))
+    }
+}
+
+/// Where the list at `address` is for [`Program::Elsewhere`].
+pub fn elsewhere(address: &str) -> String {
+    address.replacen("https://", "https://lists.example.com/", 1)
+}
+
+/// The family filter with its lists [`elsewhere`].
+pub(super) struct FilterElsewhere(pub FamilyFilter);
+
+#[async_trait]
+impl Plugin for FilterElsewhere {
+    fn info(&self) -> Info {
+        self.0.info()
+    }
+
+    async fn configure(&self, configuration: Configuration) -> Result<(), String> {
+        self.0.configure(configuration).await
+    }
+
+    async fn status(&self) -> Status {
+        let mut status = self.0.status().await;
+        let lists = status.filter.iter_mut().flat_map(|filter| &mut filter.lists);
+        lists.flat_map(|list| &mut list.urls).for_each(|url| *url = elsewhere(url));
+        status
     }
 }
 

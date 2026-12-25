@@ -44,6 +44,8 @@
 //!   beside the store.
 //! - [`floor_plans`]: the home's floor plans behind the network map, and where items are placed on it,
 //!   in a file of their own beside the store (ADR 0020).
+//! - [`name_lists`]: the lists of names that some access groups are refused, kept in a folder beside the
+//!   store, and what the HAL is handed of them.
 //! - [`own_file`]: what the SQLite files beside the store have in common.
 //! - [`factory_reset`]: what a factory reset erases of the core's, and how it is finished, after a
 //!   power cut too.
@@ -84,6 +86,7 @@ pub mod likely_os;
 pub mod lldp;
 pub mod locating;
 pub mod moves;
+pub mod name_lists;
 pub mod observations;
 pub mod open_door;
 pub mod own_file;

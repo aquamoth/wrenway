@@ -26,8 +26,8 @@ use wrenway_hal::{
 
 use control::{
     areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, firmware::FirmwareProxy, install::InstallProxy,
-    makers::MakersProxy, plugins::PluginsProxy, ports::PortsProxy, releases::ReleasesProxy, snmp::SnmpProxy,
-    speed_tests::SpeedTestsProxy,
+    makers::MakersProxy, name_filters::NameFiltersProxy, plugins::PluginsProxy, ports::PortsProxy,
+    releases::ReleasesProxy, snmp::SnmpProxy, speed_tests::SpeedTestsProxy,
 };
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
@@ -121,6 +121,11 @@ enum Command {
         /// (device-firmware).
         #[arg(long, value_name = "DIR", default_value_os_t = default_device_firmware())]
         device_firmware: PathBuf,
+        /// The folder the lists of names a plugin has refused are published in, for a core started with
+        /// --name-lists-from on it: made anew as the simulator starts, with a made-up name on each
+        /// (name-lists).
+        #[arg(long, value_name = "DIR", default_value_os_t = default_name_lists())]
+        name_lists: PathBuf,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -192,6 +197,24 @@ enum Command {
     Browse {
         /// The device's hardware address, such as 02:00:00:00:00:01.
         hardware_address: String,
+    },
+    /// A device looks a name up: what the box's resolver answers it, by the name filters the core handed
+    /// for the access group it is in. It prints it as JSON.
+    LookUp {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// The name, such as www.example.com.
+        name: String,
+    },
+    /// What the lists of names have, from the next time the core fetches them: adult.example.com on that of
+    /// adult sites, vpn.example.com and search.example.com on the others.
+    NameLists {
+        /// As many made-up adult sites more: site-1.adult.example and up.
+        #[arg(long, value_name = "COUNT", default_value_t = 0, value_parser = clap::value_parser!(u32).range(..=2_000_000))]
+        made_up: u32,
+        /// None of them can be fetched instead.
+        #[arg(long, conflicts_with = "made_up")]
+        unreachable: bool,
     },
     /// A cable to a router that hands out addresses goes into a port, and its DHCP server gives the
     /// appliance a lease, which the simulator reports to the core. It may be the modem, a router
@@ -554,10 +577,11 @@ enum Command {
     },
     /// What is on offer of the example plugin, from the next time the core asks for the list: its versions
     /// up to 1.0.0 (as the simulator starts), 1.1.0 or 1.2.0, which never works; others, beside it one that
-    /// takes 100 MiB of memory and one for a Raspberry Pi; newer-wrenway, versions
-    /// for a newer Wrenway alone; withdrawn, another plugin took its place; or unreachable, no list.
+    /// takes 100 MiB of memory and one for a Raspberry Pi; family-filter, Family filter (HaGeZi) in its
+    /// place, as a box runs it; newer-wrenway, versions for a newer Wrenway alone; withdrawn, another
+    /// plugin took its place; or unreachable, no list.
     PluginList {
-        #[arg(value_name = "VERSION|others|newer-wrenway|withdrawn|unreachable")]
+        #[arg(value_name = "VERSION|others|family-filter|newer-wrenway|withdrawn|unreachable")]
         listing: String,
     },
     /// How the example plugin does from now on, whichever version runs, started again to do so: it works,
@@ -791,6 +815,11 @@ fn default_device_firmware() -> PathBuf {
     in_target("simulator-device-firmware")
 }
 
+/// `target/simulator-name-lists`, beside it.
+fn default_name_lists() -> PathBuf {
+    in_target("simulator-name-lists")
+}
+
 fn in_target(folder: &str) -> PathBuf {
     let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     crate_dir.ancestors().nth(2).unwrap_or(crate_dir).join("target").join(folder)
@@ -841,6 +870,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         no_plugins: false,
         releases: default_releases(),
         device_firmware: default_device_firmware(),
+        name_lists: default_name_lists(),
     };
     match cli.command.unwrap_or(run) {
         Command::Run {
@@ -861,6 +891,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             no_plugins,
             releases,
             device_firmware,
+            name_lists,
         } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
@@ -878,6 +909,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 plugins: (!no_plugins).then_some(plugins),
                 releases,
                 device_firmware,
+                name_lists,
             };
             let ports = Ports {
                 snmp: snmp_port,
@@ -1073,6 +1105,19 @@ async fn run(cli: Cli) -> Result<(), String> {
             let browsing =
                 conn.browse(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&browsing.browser).expect("JSON"));
+            Ok(())
+        }
+        Command::LookUp { hardware_address, name } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let answered = conn.look_up(&hardware_address, &name).await.map_err(|e| e.to_string())?;
+            let answered = answered.map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&answered).expect("JSON"));
+            Ok(())
+        }
+        Command::NameLists { made_up, unreachable } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let said = if unreachable { conn.lose_lists().await } else { conn.publish_lists(made_up).await };
+            println!("{}", said.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?.now);
             Ok(())
         }
         Command::Upstream { port, vlan: Some(vlan), server, .. } => {
@@ -1362,6 +1407,8 @@ struct Says {
     releases: PathBuf,
     /// Where the firmware of switches and access points is published (`run --device-firmware`).
     device_firmware: PathBuf,
+    /// Where the lists of names are published (`run --name-lists`).
+    name_lists: PathBuf,
 }
 
 /// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
@@ -1398,6 +1445,7 @@ async fn serve(
         plugins,
         releases,
         device_firmware,
+        name_lists,
     } = says;
     world.set_live(live);
     world.set_firmware(&firmware);
@@ -1419,6 +1467,9 @@ async fn serve(
     let failed = |e: std::io::Error| format!("--device-firmware {}: {e}", device_firmware.display());
     let device_firmware = std::path::absolute(&device_firmware).map_err(failed)?;
     world.publishes_device_firmware(&device_firmware).map_err(failed)?;
+    let failed = |e: std::io::Error| format!("--name-lists {}: {e}", name_lists.display());
+    let name_lists = std::path::absolute(&name_lists).map_err(failed)?;
+    world.publishes_name_lists(&name_lists).map_err(failed)?;
     let hal: Arc<dyn Hal> =
         Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card, plugins: plugins.is_some() });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
@@ -1433,6 +1484,7 @@ async fn serve(
     }
     println!("releases: start the core with --releases-from {}", releases.display());
     println!("device firmware: start the core with --device-firmware-from {}", device_firmware.display());
+    println!("lists of names: start the core with --name-lists-from {}", name_lists.display());
     let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
 
     // The box: its HAL serves until the core asks it to turn off. A restart closes the HAL's socket,

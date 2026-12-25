@@ -5,12 +5,12 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{
     AccessGroup, Alarm, Dhcp, DhcpGroup, Disk, Drift, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup,
-    Networks, PluginActivity, PluginOnDisk, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins, Radius,
-    RadiusDevice, RadiusRequest, RateLimits, Reachability,
+    NameInstead, Networks, PluginActivity, PluginOnDisk, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins,
+    Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability,
 };
 
 use super::snmp::Answering;
-use crate::world::{Areas, Disconnected, HandedWifi, World};
+use crate::world::{Areas, Disconnected, HandedNameFilter, HandedNameFilters, HandedWifi, World};
 
 /// What a drift can be in: each area by its hook's name, and the standing rules.
 const DRIFT_AREAS: [&str; 7] =
@@ -57,7 +57,7 @@ pub struct Asked {
 
 #[zlink::interface(
     "org.wrenway.simulator.Areas",
-    types = [Networks, GroupNetwork, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected, HandedWifi, RadiusRequest, Plugins, PluginRun, PluginStates, PluginState, PluginOnDisk, PluginActivity, PluginRefusal]
+    types = [Networks, GroupNetwork, HandedNameFilters, HandedNameFilter, NameInstead, Reachability, AccessGroup, RateLimits, GroupRateLimit, Dhcp, DhcpGroup, InternetOff, InternetOffGroup, Radius, RadiusDevice, Alarm, Answering, Drift, Disk, Disconnected, HandedWifi, RadiusRequest, Plugins, PluginRun, PluginStates, PluginState, PluginOnDisk, PluginActivity, PluginRefusal]
 )]
 impl AreasInterface {
     /// The desired state the core last handed each area, and what answers SNMP.

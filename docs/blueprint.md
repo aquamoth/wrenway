@@ -173,7 +173,6 @@ The decisions the first build doesn't need. Too much for one map, so it is split
 - **Wi-Fi:** renaming the household's Wi-Fi after first boot, when every device must rejoin, and **per-device Wi-Fi keys**, delivered as a one-time QR code that changes every few seconds, only if it never feels complicated or unstable ([Research: one Wi-Fi code while each device keeps its own access group](https://github.com/aquamoth/wrenway/issues/22)). Together because both change what devices join with, and both wait for adopted access points (map 5).
 - **WAN:** troubleshooting beyond "no cable" and "no internet", and PPPoE, including listening for an upstream PPPoE server at first boot.
 - **IPv6**, on the WAN and beyond: a map of its own, since it reaches into the LAN, the firewall and DNS.
-- **Filtering per access group:** which categories, where the lists come from while offline, who may change it, and whether it shows in the daily view.
 - **Watching devices:** what any device talks to, honeypots and tripwires; which parts are HAL features and which are plugins, and where the data goes. The pro hooks under Room to grow in [`design/hal.md`](design/hal.md) come with it.
 - **Security model:** the threat model, the supply chain of Rust and npm dependencies, and root access only behind an explicit developer mode.
 - **The source-available project:** the license (PolyForm Noncommercial 1.0.0 for now, `LICENSE.md`), the final name, how others contribute HALs and plugins, and when to go public.

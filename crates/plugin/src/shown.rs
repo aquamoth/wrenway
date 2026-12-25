@@ -3,7 +3,7 @@
 
 use std::net::Ipv4Addr;
 
-use crate::{Link, Status, Step};
+use crate::{Filter, Link, NameList, Status, Step};
 
 /// The most characters of a plugin's text, or of its link's label, that are shown.
 pub const MOST_TEXT: usize = 100;
@@ -13,6 +13,9 @@ pub const MOST_STEPS: usize = 20;
 
 /// The most lines of how a step is done that are shown.
 pub const MOST_HOW: usize = 5;
+
+/// The most lists a filter may name, and the most addresses of one.
+pub const MOST_LISTS: usize = 10;
 
 /// The longest address a link may have, in bytes.
 pub const MOST_URL: usize = 2048;
@@ -36,7 +39,20 @@ impl Status {
             text: self.text.and_then(|text| words(&text)),
             link: self.link.and_then(Link::shown),
             steps: self.steps.into_iter().filter_map(Step::shown).take(MOST_STEPS).collect(),
+            filter: self.filter.map(Filter::cleaned),
         }
+    }
+}
+
+impl Filter {
+    /// This filter with only the addresses of lists that the core takes, as it takes a link's. Its names
+    /// are the core's to check, by what the resolver takes.
+    fn cleaned(self) -> Filter {
+        let clean = |list: NameList| NameList {
+            urls: list.urls.into_iter().filter(|url| site(url).is_some()).take(MOST_LISTS).collect(),
+        };
+        let lists = self.lists.into_iter().map(clean).filter(|list| !list.urls.is_empty()).take(MOST_LISTS);
+        Filter { lists: lists.collect(), ..self }
     }
 }
 
@@ -66,16 +82,21 @@ impl Link {
     /// take: one that isn't `https`, is longer than [`MOST_URL`], has a user name in it (`https://a@b`
     /// reads as if it led to `a`), or has a character or a host that a browser might read otherwise.
     pub fn host(&self) -> Option<&str> {
-        let rest = self.url.strip_prefix("https://").filter(|_| self.url.len() <= MOST_URL)?;
-        if !rest.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
-            return None;
-        }
-        let authority = rest.split(['/', '?', '#']).next()?;
-        let (host, port) = authority.split_once(':').unwrap_or((authority, "443"));
-        // Digits alone: a u16 reads from "+443" too.
-        let port_ok = port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok();
-        (port_ok && is_host(host)).then_some(host)
+        site(&self.url)
     }
+}
+
+/// The site that `url` leads to; none of one that [`Link::host`] says the core doesn't take.
+fn site(url: &str) -> Option<&str> {
+    let rest = url.strip_prefix("https://").filter(|_| url.len() <= MOST_URL)?;
+    if !rest.bytes().all(|b| b.is_ascii_graphic() && b != b'\\') {
+        return None;
+    }
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let (host, port) = authority.split_once(':').unwrap_or((authority, "443"));
+    // Digits alone: a u16 reads from "+443" too.
+    let port_ok = port.bytes().all(|b| b.is_ascii_digit()) && port.parse::<u16>().is_ok();
+    (port_ok && is_host(host)).then_some(host)
 }
 
 /// Whether `host` is the name of a site, or an IPv4 address, that a browser reads as it is written.
@@ -283,6 +304,21 @@ mod tests {
         assert_eq!(shown.link, None, "a link with nothing to press");
         let shown = Status::well("Fine").with_link("Sign\nin", "https://example.com").shown();
         assert_eq!(shown.link.unwrap().label, "Sign in");
+    }
+
+    #[test]
+    fn a_filter_keeps_only_the_addresses_of_lists_that_the_core_takes() {
+        let list = |urls: &[&str]| NameList { urls: urls.iter().map(ToString::to_string).collect() };
+        let whole = "https://example.com/list.txt";
+        let filter =
+            |lists| Filter { groups: "groups".into(), lists, allowed: vec!["a b".into()], ..Filter::default() };
+        let said = filter(vec![list(&["http://example.com", whole]), list(&["file:///etc/passwd"]), list(&[])]);
+        let shown = Status::well("Fine").with_filter(said).shown();
+        assert_eq!(shown.filter, Some(filter(vec![list(&[whole])])));
+
+        let many = filter(vec![list(&[whole; MOST_LISTS + 1]); MOST_LISTS + 1]);
+        let lists = Status::well("Fine").with_filter(many).shown().filter.unwrap().lists;
+        assert_eq!((lists.len(), lists[0].urls.len()), (MOST_LISTS, MOST_LISTS));
     }
 
     #[test]

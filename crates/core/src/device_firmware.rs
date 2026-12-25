@@ -6,11 +6,7 @@
 //! they have been out as long as the router's own wait; on Nightly also a new release line this Wrenway
 //! was tested with; on Canary everything. The owner may install the rest by hand.
 
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    time::Duration,
-};
+use std::{collections::BTreeMap, path::Path, time::Duration};
 
 use wrenway_adoption::{
     FirmwareFile, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, ModelSpec, Page, firmware_token,
@@ -44,17 +40,16 @@ impl Makers {
     }
 
     /// The folder on this computer at the absolute path `folder`, where the file of each address is at
-    /// its host and path ([`file_of`]): the hardware simulator's, or a test's.
+    /// its host and path ([`Place::name_of`]): the hardware simulator's, or a test's.
     pub fn in_folder(folder: &Path, stalled: Duration) -> Result<Makers, String> {
         Ok(Makers { from: Place::named(&folder.to_string_lossy())?, stalled })
     }
 
     /// What `address` is called where it comes from.
     fn name(&self, address: &str) -> Result<String, FirmwareTrouble> {
-        match (address.starts_with("https://"), self.from.is_web()) {
-            (false, _) => Err(FirmwareTrouble::Internet(format!("{address} isn't an https:// address"))),
-            (true, true) => Ok(address.into()),
-            (true, false) => Ok(file_of(address).to_string_lossy().into_owned()),
+        match address.starts_with("https://") {
+            true => Ok(self.from.name_of(address)),
+            false => Err(FirmwareTrouble::Internet(format!("{address} isn't an https:// address"))),
         }
     }
 
@@ -109,15 +104,6 @@ impl Internet for Makers {
     async fn post(&self, address: &str, body: String) -> Result<Page, FirmwareTrouble> {
         self.page(address, Some(body)).await
     }
-}
-
-/// The file in a folder for `address`: its host, then its path, a query part of the last name, and
-/// `_` for whatever a file name is better without.
-fn file_of(address: &str) -> PathBuf {
-    let plain = |c: char| if c.is_ascii_alphanumeric() || ".-_()".contains(c) { c } else { '_' };
-    let address = address.strip_prefix("https://").unwrap_or(address);
-    let parts = address.split('/').map(|part| part.chars().map(plain).collect::<String>());
-    parts.filter(|part| !matches!(part.as_str(), "" | "." | "..")).collect()
 }
 
 /// What the router found of one adopted item's newer firmware since it started: live state, in memory.
@@ -304,6 +290,5 @@ mod tests {
         assert!(matches!(makers.file(&gone, &to, |_| {}).await, Err(Trouble::Unreachable(_))));
         assert_eq!(makers.get("https://example.com/none").await.unwrap().status, 404);
         assert!(makers.get("http://example.com/").await.is_err(), "HTTPS alone");
-        assert_eq!(file_of("https://example.com/../../etc/passwd?a=b"), Path::new("example.com/etc/passwd_a_b"));
     }
 }

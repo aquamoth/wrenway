@@ -82,6 +82,7 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 [dev-dependencies]
 # A GS1900 to adopt, its SNMP agent and its web UI (adoption/gs1900).
 wrenway-fakes.workspace = true
+wrenway-plugin-family-filter-hagezi.workspace = true
 wrenway-hal = { workspace = true, features = ["mock"] }
 wrenway-snmp = { workspace = true, features = ["agent"] }
 reqwest = { workspace = true, features = ["rustls-no-provider", "multipart"] }

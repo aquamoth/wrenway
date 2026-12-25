@@ -759,7 +759,7 @@ pub(super) fn ether(field: &str) -> Value {
     payload("ether", field)
 }
 
-fn ct(key: &str) -> Value {
+pub(super) fn ct(key: &str) -> Value {
     json!({"ct": {"key": key}})
 }
 
@@ -772,7 +772,7 @@ fn is_not(left: Value, right: Value) -> Value {
 }
 
 /// One value, or an anonymous set of several.
-fn set<T: Into<Value> + Copy>(values: &[T]) -> Value {
+pub(super) fn set<T: Into<Value> + Copy>(values: &[T]) -> Value {
     match values {
         [one] => (*one).into(),
         many => json!({"set": many.iter().map(|v| (*v).into()).collect::<Vec<Value>>()}),

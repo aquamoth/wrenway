@@ -48,7 +48,8 @@ The contract between the core and the hardware access layer, as settled by [Gril
 | Reachability | which groups reach which other groups and the appliance's management; which groups are captive; the default group for an address in no list; pauses of groups and devices; the black hole, and the box's ports that carry nothing |
 | Internet off | the groups and devices whose internet is off, each with an optional end time the HAL keeps by itself |
 | Rate limits | speed per access group, for each of its devices on its own, including Untrusted's throttle |
-| DNS | filtering per access group, and logging the lookups of devices in Untrusted |
+| Name filters | for some access groups: the names their devices are refused, the names they are answered all the same, the names answered as another, and the addresses they can't reach ([below](#name-filters)) |
+| DNS | logging the lookups of devices in Untrusted |
 | DHCP | the ports it serves; from Activate on, the devices it serves from each access group's subnet, by hardware address, every other from the LAN subnet; how long its leases last on each; later reservations. It refuses a device an address it is no longer served from, naming the server that address came from |
 | RADIUS | the VLAN for each hardware address (the Infrastructure network's for a trusted switch or access point, none, on the LAN untagged, for one not trusted yet), and one for any other address; the switches and access points allowed to ask, by address, and the secret they share with the appliance. One call besides: send one of them a RADIUS Disconnect for one hardware address |
 | Counters | traffic per device and per access group; what each device carried with each server, by its name, in the groups that count their sites |
@@ -224,6 +225,20 @@ The contract between the core and the hardware access layer, as settled by [Gril
 - **In the behaviour suite** (`factory.rs`): two OpenWrt switches at their first boot on two served ports are both found, each on its port; a relay to each reaches that one (its ubus, over HTTPS, signed in as root with the empty first-boot password, tells its own bridge's hardware address); one for a hardware address that didn't answer is refused; with nothing there, nobody answers; an address off the list, or the factory address once the LAN is in its subnet, isn't probed.
 - **The core's part** (`crates/core/src/engine/factory.rs`, and Adoption in `docs/development/features.md`): it probes each factory address a model it adopts sits at as it starts reading, with every reading of the switches, and soon after it hears an address nobody knew, 30 seconds at most for the probes and what follows; asks each device that answered, through a relay, a few at a time, whether it is that model as it comes (OpenWrt answers ubus's JSON-RPC without signing in; its switch build at its first boot signs root in with the empty password and lays its ports out in a VLAN-aware bridge), pins the certificate it showed, and records it as a switch at no LAN address; anything else is logged once and left alone. It reads it and adopts it through the relay, while it is there.
 
+## Name filters
+
+Which names the resolver refuses the devices of some access groups, and answers them otherwise ([#383](https://github.com/aquamoth/wrenway/issues/383)). A plugin says what to filter, the core fetches the lists and puts them together, and hands the HAL names alone: data, never a resolver of anyone's ([`plugins.md`](plugins.md#filters)).
+
+- **The rules** are in the contract (`crates/hal/src/areas/name_filters.rs`), with a function that answers by them: the nearest entry to a name decides, and a group in several filters is refused what any of them refuses. A refused name is answered as one that doesn't exist, and no page of the box's takes its place: over HTTPS it could only show a warning.
+- **Every other group is answered as if there were no filter.**
+- **The ways past the resolver are closed for a filtered group:** its DNS to any address is answered by the box, and DNS over TLS and QUIC (port 853) and the filter's `unreachable` addresses are refused, not dropped, so that a device goes on to the box's resolver at once. Connections open since before are refused too. DNS over HTTPS and VPNs are closed by the names on the lists.
+- **The order:** the core hands it after the networks and before reachability, so no device of a filtered group gets through without its filter as the box starts. A HAL started again leaves a resolver that filters as it is until it is handed.
+- **A filter the HAL can't carry** leaves the one before it, also when the HAL itself was started again since, and holds up no other area: a resolver that takes too long with one goes back to the one before it well before the core stops waiting.
+
+**On the Debian HAL** a filtered group has a listener of its own on Unbound, on the box's address in the group's subnet at port 5054, and the firewall sends the group's DNS there by the connection's mark, whether it came in untagged or on the group's VLAN. A device reaches its own group's listener alone. The names are local zones, each tagged with the groups it is for and how each is answered, in a file beside Unbound's own (`/run/wrenway-hal`), and the listener has its group's tags, with the answer to give for each. So a list is there once however many groups it is for. The list of 316,000 names the family filter uses takes about 175 MiB in Unbound, and a start of the resolver a second and a half longer, measured on a small x86-64 box.
+
+`unbound-control` reads a small configuration of its own: the whole one, with the lists, took it seconds.
+
 ## Plugins
 
 What a plugin is and how it runs is in [`plugins.md`](plugins.md) and [ADR 0017](../adr/0017-a-plugin-runs-in-a-root-folder-of-its-own.md); this is the HAL's part.
@@ -282,7 +297,6 @@ None of this is needed in the first version, but the hooks must leave room for i
 - sets the HAL owns and fills at runtime, such as addresses learnt from DNS answers;
 - ways in from the internet (port forwards, exposed services) with a registry of who uses which port;
 - an inspect hook for intrusion prevention, which lets traffic through when the inspector fails;
-- block lists handed over as DNS data;
 - discovery (mDNS and the like) between access groups in the reachability matrix;
 - plugins that truly need privileges, with extra warnings for the owner at install time;
 - a hardware watchdog.

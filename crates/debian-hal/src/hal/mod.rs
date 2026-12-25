@@ -52,8 +52,8 @@ use futures_util::stream::BoxStream;
 use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError,
-    Handshake, InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, ServerCounters, SpeedProgress, UpgradeProgress,
+    Handshake, InstallPhase, InternetOff, NameFilters, Networks, Observation, Plugins, PortCounters, Radius,
+    RateLimits, Reachability, Relay, ServerCounters, SpeedProgress, UpgradeProgress,
 };
 
 use crate::{
@@ -544,6 +544,13 @@ impl Hal for DebianHal {
         areas.internet_off = Some(off);
         self.internet_off_handed.notify_one();
         self.converge(&mut areas, &TRAFFIC).await
+    }
+
+    /// Has Unbound answer each filtered group by its filters, on a listener of its own, and the firewall send
+    /// the group's DNS there and refuse it other resolvers ([`render::name_filters`]). The resolver waits
+    /// for the networks area and the firewall for the reachability area, as ever.
+    async fn apply_name_filters(&self, desired: NameFilters) -> Result<(), HalError> {
+        self.filter_names(desired).await
     }
 
     /// Converges FreeRADIUS: its clients and their secret, and the VLAN for each hardware address. It

@@ -23,10 +23,22 @@ const WAITS: Record<Schemas['PluginWait'], Line | null> = {
   hardware: null,
 }
 
+/** What of a plugin's filter doesn't hold yet, by the router's word, which wins over the plugin's: it can't know. */
+const FILTERS: Record<Schemas['PluginFilterStage'], Line | null> = {
+  off: null,
+  fetching: { tone: 'busy', text: 'Fetching the list…' },
+  not_fetched: { tone: 'attention', text: "The list couldn't be fetched" },
+  not_taken: { tone: 'bad', text: "The list couldn't be used" },
+  taking_effect: { tone: 'busy', text: 'Taking effect…' },
+  on: null,
+}
+
 /** How it is: the value of its State row, the same place in every state. */
 export function stateLine({ status }: Plugin): Line {
   const waits = status.waits_for && WAITS[status.waits_for]
   if (waits) return waits
+  const filter = status.stage === 'running' && status.filter && FILTERS[status.filter.stage]
+  if (filter) return filter
   switch (status.stage) {
     case 'on_offer':
       return { tone: 'plain', text: 'Not installed' }
@@ -75,6 +87,23 @@ export function versionLine({ status }: Plugin): Line {
   if (failed && status.stage === 'running') return { tone: 'attention', text: `${failed} didn't work. ${version} runs.` }
   if (status.version_withdrawn) return withdrawn(version)
   return { tone: 'plain', text: version }
+}
+
+const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
+const COUNT = new Intl.NumberFormat()
+
+/** What its filter refuses, and of when that is, whether the plugin runs or not: the value of its List row. */
+export function listLine({ status }: Plugin): string | null {
+  const { filter } = status
+  if (filter?.stage !== 'on' || !filter.fetched) return null
+  return `${COUNT.format(filter.names)} sites, ${WHEN.format(new Date(filter.fetched))}`
+}
+
+/** Those that filter what the devices of access group `group` reach, each with what of it doesn't hold yet. */
+export function filtersOf(plugins: Plugin[], group: string): { plugin: Plugin; trouble: Line | null }[] {
+  return sections(plugins)
+    .installed.filter(({ status }) => status.filter?.groups.includes(group))
+    .map((plugin) => ({ plugin, trouble: plugin.status.filter && FILTERS[plugin.status.filter.stage] }))
 }
 
 /**
