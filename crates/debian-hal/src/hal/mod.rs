@@ -53,7 +53,7 @@ use tokio::sync::{Mutex, Notify};
 use wrenway_hal::{
     Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError,
     Handshake, InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, SpeedProgress, UpgradeProgress,
+    Reachability, Relay, ServerCounters, SpeedProgress, UpgradeProgress,
 };
 
 use crate::{
@@ -166,6 +166,9 @@ pub struct DebianHal {
     /// Test-only timer overrides from the HAL's environment (never set in the shipped image).
     reachable_for_ms: Option<u32>,
     dhcp_t1_t2: Option<(u32, u32)>,
+    /// What the devices carry with each server, in the groups whose sites are counted.
+    #[cfg(target_os = "linux")]
+    sites: crate::servers::follow::Counting,
     /// The probe namespace and the relays, from the first probe on.
     #[cfg(target_os = "linux")]
     factory: Arc<factory::Factory>,
@@ -205,6 +208,8 @@ impl DebianHal {
             plugins_at_work: Default::default(),
             reachable_for_ms: None,
             dhcp_t1_t2: None,
+            #[cfg(target_os = "linux")]
+            sites: Default::default(),
             #[cfg(target_os = "linux")]
             factory: Arc::default(),
         }
@@ -269,6 +274,13 @@ impl DebianHal {
             Err(e) => tracing::warn!("can't list the network interfaces: {e}"),
         }
         last.clone()
+    }
+
+    /// Counts what the devices carry with each server, for as long as the HAL runs, in the groups whose
+    /// sites the reachability area counts ([`crate::servers`]).
+    #[cfg(target_os = "linux")]
+    pub async fn count_sites(&self) {
+        self.sites.run().await
     }
 
     /// Its clock, which the program runs on the box's timer ([`Clock::run`]).
@@ -406,6 +418,18 @@ impl Hal for DebianHal {
         render::counters::devices(&up, &down, groups).map_err(HalError::Failed)
     }
 
+    /// What each device carried with each server since this was last asked, in the groups whose sites the
+    /// reachability area counts ([`crate::servers`]).
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        if self.areas.lock().await.reachability.is_none() {
+            return Err(HalError::Failed("the reachability area hasn't been handed yet".into()));
+        }
+        #[cfg(target_os = "linux")]
+        return self.sites.carried().await.map_err(HalError::Failed);
+        #[cfg(not(target_os = "linux"))]
+        Ok(Vec::new())
+    }
+
     /// Takes a device off the box's own Wi-Fi, so that it joins again.
     async fn drop_from_wifi(&self, hardware_address: String) -> Result<(), HalError> {
         let address: HardwareAddress = hardware_address
@@ -453,6 +477,8 @@ impl Hal for DebianHal {
         let mut areas = self.areas.lock().await;
         let before = areas.reachability.as_ref().map(|r| r.black_hole.clone()).unwrap_or_default();
         let newly = newly_black_holed(&before, &desired.black_hole);
+        #[cfg(target_os = "linux")]
+        self.sites.of(render::servers::counted(&desired));
         areas.reachability = Some(desired);
         self.converge(&mut areas, &TRAFFIC).await?;
         for address in newly {

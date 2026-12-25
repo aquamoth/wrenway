@@ -1,6 +1,7 @@
 //! DNS (pure): the one question the internet check asks, an A record for the check host, and the
-//! addresses in the answer. A hand-built query on a socket bound to the port is all the check
-//! needs, so the HAL carries no resolver library.
+//! addresses in the answer; and what an answer to a device says ([`looked_up`]), for the names of the
+//! servers it uses ([`crate::servers`]). A hand-built query on a socket bound to the port is all the
+//! check needs, so the HAL carries no resolver library.
 
 use std::net::Ipv4Addr;
 
@@ -44,16 +45,41 @@ pub fn answer(id: u16, message: &[u8]) -> Result<Option<Vec<Ipv4Addr>>, String> 
         5 => return Err("the server refused (REFUSED)".into()),
         code => return Err(format!("the server answered with error {code}")),
     }
+    let addresses = addresses(message).ok_or_else(short)?;
+    if addresses.is_empty() {
+        return Err("the answer holds no address".into());
+    }
+    Ok(Some(addresses))
+}
+
+/// The name asked for in `message`, lowercase, and the addresses it was answered with, those its aliases
+/// have included. `None` when it is no answer, or one with no address.
+pub fn looked_up(message: &[u8]) -> Option<(String, Vec<Ipv4Addr>)> {
+    let is_response = message.get(2)? & 0x80 != 0;
+    let addresses = addresses(message).filter(|found| is_response && !found.is_empty())?;
+    let mut labels = Vec::new();
+    let mut at = 12;
+    // The question comes first, so its name is written out: no pointer in it.
+    while let length @ 1..=63 = usize::from(*message.get(at)?) {
+        labels.push(std::str::from_utf8(message.get(at + 1..at + 1 + length)?).ok()?);
+        at += 1 + length;
+    }
+    Some((labels.join(".").to_ascii_lowercase(), addresses))
+}
+
+/// The A records in `message`. `None` when it is cut short.
+fn addresses(message: &[u8]) -> Option<Vec<Ipv4Addr>> {
+    let u16_at = |at: usize| message.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
     let (questions, answers) = (u16_at(4)?, u16_at(6)?);
     let mut at = 12;
     for _ in 0..questions {
-        at = skip_name(message, at).ok_or_else(short)? + 4;
+        at = skip_name(message, at)? + 4;
     }
     let mut addresses = Vec::new();
     for _ in 0..answers {
-        at = skip_name(message, at).ok_or_else(short)?;
+        at = skip_name(message, at)?;
         let (kind, class, length) = (u16_at(at)?, u16_at(at + 2)?, usize::from(u16_at(at + 8)?));
-        let data = message.get(at + 10..at + 10 + length).ok_or_else(short)?;
+        let data = message.get(at + 10..at + 10 + length)?;
         if (kind, class) == (A, IN)
             && let Ok(octets) = <[u8; 4]>::try_from(data)
         {
@@ -61,10 +87,7 @@ pub fn answer(id: u16, message: &[u8]) -> Result<Option<Vec<Ipv4Addr>>, String> 
         }
         at += 10 + length;
     }
-    if addresses.is_empty() {
-        return Err("the answer holds no address".into());
-    }
-    Ok(Some(addresses))
+    Some(addresses)
 }
 
 /// Where the name at `at` ends: after its labels and the empty one, or after a pointer to the rest.
@@ -138,5 +161,19 @@ mod tests {
         assert_eq!(answer(0x1234, &refused), Err("the server refused (REFUSED)".into()));
         assert_eq!(answer(0x1234, &empty), Err("the answer holds no address".into()));
         assert_eq!(answer(0x1234, &cut[..cut.len() - 2]), Err("the answer is cut short".into()));
+    }
+
+    #[test]
+    fn an_answer_to_a_device_gives_the_name_it_asked_for_lowercase_and_every_address() {
+        let mut message = answered([0x81, 0x80], &[CNAME, FIRST, SECOND]);
+        message[13] = b'G';
+
+        let (name, addresses) = looked_up(&message).unwrap();
+
+        assert_eq!(name, "github.com", "not the alias's");
+        assert_eq!(addresses, ["203.0.113.10".parse::<Ipv4Addr>().unwrap(), "203.0.113.11".parse().unwrap()]);
+        assert_eq!(looked_up(QUERY), None, "a query");
+        assert_eq!(looked_up(&answered([0x81, 0x83], &[])), None, "no such name");
+        assert_eq!(looked_up(&message[..message.len() - 1]), None, "cut short");
     }
 }

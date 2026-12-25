@@ -37,6 +37,7 @@ mod rate_limits;
 mod reachability;
 mod replug;
 mod resolver;
+mod sites;
 mod speed;
 mod system;
 mod vlan_dhcp_server;

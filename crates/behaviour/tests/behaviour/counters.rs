@@ -12,19 +12,19 @@ use wrenway_hal::{AccessGroup, DeviceCounters, Dhcp, Hal, Reachability};
 use crate::group_subnets::networks;
 
 /// The box's address in Home's subnet and in Visitors'.
-const HOME: &str = "192.168.42.1";
+pub(crate) const HOME: &str = "192.168.42.1";
 const VISITORS: &str = "192.168.43.1";
 
-const TABLET: &str = "02:00:00:00:00:01";
-const LAPTOP: &str = "02:00:00:00:00:02";
+pub(crate) const TABLET: &str = "02:00:00:00:00:01";
+pub(crate) const LAPTOP: &str = "02:00:00:00:00:02";
 /// In no list: the default group's.
 const STRANGER: &str = "02:00:00:00:00:09";
 
 /// How much each transfer moves.
-const MOVED: u64 = 20_000_000;
+pub(crate) const MOVED: u64 = 20_000_000;
 
 /// Home, which reaches Visitors, and Visitors, the default group; both have the internet.
-fn reachability(home: &[&str], visitors: &[&str]) -> Reachability {
+pub(crate) fn reachability(home: &[&str], visitors: &[&str]) -> Reachability {
     let group = |id: &str, devices: &[&str], reaches: &[&str]| AccessGroup {
         id: id.into(),
         devices: devices.iter().map(|d| d.to_string()).collect(),
@@ -43,7 +43,7 @@ fn reachability(home: &[&str], visitors: &[&str]) -> Reachability {
 
 /// The box with the ISP on port 1 as the WAN, ports 2 and 3 served, the tablet in Home and the
 /// laptop in Visitors.
-async fn the_box(bed: &Testbed) -> Core {
+pub(crate) async fn the_box(bed: &Testbed) -> Core {
     let core = bed.core();
     bed.plug_isp(1).await;
     core.connect().await.unwrap();
@@ -60,11 +60,11 @@ async fn hand_every_area(core: &Core) {
     core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
 }
 
-async fn plug_tablet(bed: &Testbed) -> Client {
+pub(crate) async fn plug_tablet(bed: &Testbed) -> Client {
     bed.plug_client(2, "tablet", TABLET, "192.168.42.10/24", HOME).await
 }
 
-async fn plug_laptop(bed: &Testbed) -> Client {
+pub(crate) async fn plug_laptop(bed: &Testbed) -> Client {
     bed.plug_client(3, "laptop", LAPTOP, "192.168.43.10/24", VISITORS).await
 }
 
@@ -75,7 +75,7 @@ fn of(counted: &[DeviceCounters], hardware_address: &str, group: &str) -> (u64, 
 }
 
 /// Whether `counted` is `moved` bytes with their headers: IP and TCP add under 4 % to a full packet.
-fn is_about(counted: u64, moved: u64) -> bool {
+pub(crate) fn is_about(counted: u64, moved: u64) -> bool {
     (moved..=moved + moved / 20).contains(&counted)
 }
 
