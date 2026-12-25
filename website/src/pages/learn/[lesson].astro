@@ -28,7 +28,7 @@ const media = to(`/media/lessons/${lesson.id}`)
       </a>
       <h1 class="text-title mt-2 leading-[0.95] font-bold">{lesson.title}</h1>
       <p class="story text-lede mt-4 mb-9 max-w-2xl leading-snug text-milk/85">{lesson.summary}</p>
-      {facts && <Player id="film" title={lesson.title} src={`${media}/film.mp4`} poster={`${media}/poster.webp`} captions={`${media}/captions.vtt`} length={facts.length} chapters={facts.steps} />}
+      {facts && <Player id="film" title={lesson.title} src={`${media}/film.mp4`} poster={`${media}/poster.webp`} captions={`${media}/captions.vtt`} length={facts.length} chapters={facts.steps} printed />}
       {!facts && picture && <Image src={picture} alt="" widths={[640, 1280]} sizes="(max-width: 1200px) 100vw, 1150px" loading="eager" class="aspect-[21/9] w-full rounded-[1.75rem] object-cover" />}
     </div>
   </section>

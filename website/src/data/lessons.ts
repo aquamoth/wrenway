@@ -29,7 +29,8 @@ export const LESSONS: Lesson[] = [
       { title: 'Join the new Wi-Fi', say: 'Tap Activate, then Copy password. Join Red Cottage on your phone and come back to this page.' },
     ],
     more: [
-      'The film shows a box with a radio of its own, as a Raspberry Pi 5 has. A PC is set up the same way, over a cable.',
+      'The film shows a box with a radio of its own, as a Raspberry Pi 5 has. A PC is set up the same way, over a cable. Its Wi-Fi page comes once there is an access point.',
+      'This box also has a second network port, with a television on it. With only the internet cable plugged in, your list may hold just your phone. Carry on, and name the rest once they have joined.',
       'Your browser warns once about the certificate, because the router makes its own. Accept it to go on.',
       'The setup Wi-Fi has no password: do the setup in one go, and the box is yours once the admin password is saved.',
       'It works with internet connections that hand out an address by themselves. A connection with a login (PPPoE) isn’t supported yet.',
@@ -47,6 +48,7 @@ export const LESSONS: Lesson[] = [
       { title: 'Pause and resume', say: 'Beside Kids, tap Pause. That stops everything passing through the router for that group until you tap Resume.' },
     ],
     more: [
+      'Kids is a group this family made earlier. To make yours, open Family and tap New group.',
       'The router enforces groups on everything that passes through it. Two devices on the same ordinary switch or access point can still reach each other: each device’s page says how well it is kept apart, Strong or Weak.',
       'Home’s devices don’t reach the other groups’ either. Keep the printer where the people who print are.',
       'A phone that changes its private Wi-Fi address counts as a new device, and lands in Untrusted.',
@@ -64,6 +66,7 @@ export const LESSONS: Lesson[] = [
       { title: 'Check the next bedtime', say: 'At seven they’re back online. And tonight’s Bedtime is still half past eight.' },
     ],
     more: [
+      'Kids is a group this family made earlier. To make yours, open Family and tap New group.',
       'You can also delay tonight by 30 minutes at a time, skip it, or end it early.',
       'Only the internet goes off: what the group could reach at home, it still reaches.',
       'It is a habit, not a lock. A phone that changes its private Wi-Fi address counts as new, so let the schedule cover Untrusted too.',
@@ -98,6 +101,8 @@ export const LESSONS: Lesson[] = [
       { title: 'Stop managing the switch', say: 'To stop Wrenway looking after this switch, tap Un-adopt. Read the message, then tap Un-adopt again.' },
     ],
     more: [
+      'Before you turn a socket off, make sure your own phone isn’t on the access point it powers. The power doesn’t come back by itself.',
+      'Before step four, the cable of Upstairs Wi-Fi was moved from the router to socket two on the switch.',
       'Tried on real hardware: Zyxel GS1900-10HP, Netgear GS108T v1, Zyxel NWA50AX PRO, and one access point running OpenWrt 25.12. Their sibling models are offered as untested.',
       'Used equipment has to be factory reset first.',
       'Any other switch or access point still works. The router just can’t set it up for you.',
@@ -115,6 +120,7 @@ export const LESSONS: Lesson[] = [
       { title: 'Return to the later setup', say: 'To get back to the settings we just had, choose twenty-six and roll back to that one.' },
     ],
     more: [
+      'This changes the Wi-Fi that Wrenway runs: the box’s own, or an access point it has set up. Any other access point keeps its password until you change it there.',
       'There is no button to press when it worked: any page you are signed in to that reaches the router again keeps the change. After a new Wi-Fi password, that means joining again within the ninety seconds.',
       'It guards your way to the router, not the internet itself. If a change breaks something else, History is the way back.',
       'The page lets you go back to any of the last hundred changes.',
