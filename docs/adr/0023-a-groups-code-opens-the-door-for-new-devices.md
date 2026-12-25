@@ -19,5 +19,5 @@ What stays as it was: a device nobody lets in has Untrusted's rules, throttle an
 ## Consequences
 
 - No access point needs to know of it, so it works on all of them and takes no driver. A device's first address is already in the group's subnet, and RADIUS answers with the group's VLAN.
-- On an OpenWrt access point without a RADIUS client ([ADR 0022](0022-an-openwrt-access-point-gets-each-devices-vlan-in-a-list.md)) a new device joins on Untrusted's VLAN and is moved right after, so every device on those access points drops for a moment, as with any move.
+- On an OpenWrt access point without a RADIUS client ([ADR 0022](0022-an-openwrt-access-point-gets-each-devices-vlan-in-a-list.md)) a new device joins on Untrusted's VLAN and is moved right after: only that device drops and rejoins on its new group's VLAN, while every other device on the access point stays connected.
 - There is one door at a time, in memory only: a restart of the core closes it.

@@ -895,7 +895,8 @@ impl OpenWrt {
             ("luci-rpc", "getWirelessDevices") => Called::Result(0, Some(inner.radios())),
             ("iwinfo", "assoclist") => Called::Result(0, Some(json!({ "results": [] }))),
             (_, "del_client") if object.starts_with("hostapd.") => {
-                inner.log.push(format!("{object} del_client {}", arg("addr")));
+                let ban = args.get("ban_time").and_then(Value::as_u64).unwrap_or(0);
+                inner.log.push(format!("{object} del_client {} ban {ban}", arg("addr")));
                 Called::Result(0, None)
             }
             ("rpc-sys", "packagelist")
@@ -1042,21 +1043,36 @@ impl Inner {
     /// Each radio, with the networks it serves, as LuCI tells them.
     fn radios(&self) -> Value {
         let wireless = self.running.get("wireless").into_iter().flatten();
-        let (radios, serves): (Vec<_>, Vec<_>) = wireless.partition(|(_, s)| s.kind == "wifi-device");
+        let (radios, rest): (Vec<_>, Vec<_>) = wireless.partition(|(_, s)| s.kind == "wifi-device");
+        let (serves, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, s)| s.kind == "wifi-iface");
+        let stations_all: Vec<_> = others.into_iter().filter(|(_, s)| s.kind == "wifi-station").collect();
         let on = |s: &Section| s.options.get("disabled").and_then(Value::as_str) != Some("1");
         let told = radios.into_iter().map(|(radio, device)| {
             let interfaces: Vec<Value> = serves
                 .iter()
-                .filter(|(_, s)| s.kind == "wifi-iface" && s.options.get("device") == Some(&json!(radio)) && on(s))
-                .map(|(_, s)| {
+                .filter(|(_, s)| s.options.get("device") == Some(&json!(radio)) && on(s))
+                .map(|(iface_name, s)| {
+                    let stations: Vec<Value> = stations_all
+                        .iter()
+                        .filter(|(_, st)| match st.options.get("iface") {
+                            Some(Value::Array(list)) if !list.is_empty() => {
+                                list.iter().any(|v| v.as_str() == Some(iface_name.as_str()))
+                            }
+                            Some(Value::String(one)) if !one.is_empty() => one == iface_name,
+                            _ => true,
+                        })
+                        .map(|(name, st)| json!({ "section": name, "config": st.options }))
+                        .collect();
                     json!({
+                        "section": iface_name,
                         "ifname": format!("{radio}-ap0"),
                         "config": s.options,
+                        "stations": stations,
                         "iwinfo": { "ssid": s.options.get("ssid"), "channel": 6 },
                     })
                 })
                 .collect();
-            (radio.clone(), json!({ "up": on(device), "interfaces": interfaces }))
+            (radio.clone(), json!({ "up": on(device), "pending": false, "interfaces": interfaces }))
         });
         Value::Object(told.collect())
     }
