@@ -13,8 +13,9 @@
 # together from them, "or router.local or http://" and then a digit or a dot at a time, centred
 # under the pill.
 # White at 75%, 32.64 pixels, for a 1920 by 1080 screen, as the SVGs are. The running version is
-# put together the same way, from version-<c>.png: half the size of "Wrenway" in the logo (21.12
-# pixels, SemiBold), right-aligned under it, a digit, a dot, a dash or a lowercase letter at a time.
+# put together the same way, from version-<c>.png: SemiBold, 21.12 pixels, about half the size of
+# "Wrenway" in the logo, right-aligned under it, a digit, a dot, a dash or a lowercase letter at a
+# time.
 set -eu
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
