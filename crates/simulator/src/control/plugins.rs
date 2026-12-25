@@ -21,8 +21,8 @@ pub struct Done {
 #[zlink::interface("org.wrenway.simulator.Plugins", types = [PluginRefusal])]
 impl PluginsInterface {
     /// The index lists `listing` from now on: a version, for the example up to that one; `others`, the
-    /// example, one that takes more memory and one for a Raspberry Pi; `newer-wrenway`,
-    /// each version needs a newer Wrenway; `withdrawn`, another plugin took its place; or `unreachable`,
+    /// example, one that takes more memory and one for a Raspberry Pi; `family-filter`, the family
+    /// filter in its place; `newer-wrenway`, each version needs a newer Wrenway; `withdrawn`, another plugin took its place; or `unreachable`,
     /// there is no index. The core hears it when it next asks.
     async fn list(&self, listing: String) -> Result<Done, PluginsError> {
         let listing: Listing = listing.parse().map_err(|why| PluginsError::Invalid { why })?;

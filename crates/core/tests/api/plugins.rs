@@ -108,7 +108,7 @@ async fn a_plugin_is_installed_set_up_updated_and_removed() {
             "summary": "Says hello, and counts how many times it has started.",
             "stage": "on_offer",
             "waits_for": null, "version": null, "to": "1.0.0", "percent": null, "update": null, "failed": null,
-            "undone": null, "ruled_out": null, "says": null, "withdrawn": false, "version_withdrawn": false, "successor": null, "settings": []
+            "undone": null, "ruled_out": null, "says": null, "filter": null, "withdrawn": false, "version_withdrawn": false, "successor": null, "settings": []
         }
     });
     assert_eq!(list, json!({ "items": [on_offer], "offers": "known" }));

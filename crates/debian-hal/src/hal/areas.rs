@@ -4,7 +4,7 @@
 
 use std::{collections::BTreeSet, io, net::Ipv4Addr, time::Duration, time::Instant};
 
-use wrenway_hal::{Dhcp, HalError, Networks, Radius, RateLimits, Reachability};
+use wrenway_hal::{Dhcp, HalError, NameFilters, Networks, Radius, RateLimits, Reachability};
 
 use super::{DebianHal, failed};
 use crate::{
@@ -15,7 +15,7 @@ use crate::{
     listening, platform,
     ports::Port,
     radius_disconnect, readback,
-    render::{self, Desired, Os, nftables::Family},
+    render::{self, Desired, Os, name_filters::Filtered, nftables::Family},
     services, tools,
 };
 
@@ -36,6 +36,11 @@ pub(super) const TRAFFIC: [Part; 2] = [Part::Firewall, Part::Shaping];
 /// How soon [`DebianHal::keep_internet_off`] tries again when the firewall failed to converge.
 pub const RETRY_EVERY: Duration = Duration::from_secs(1);
 
+/// How long the resolver may take with other name filters, a few seconds as a rule, before it goes back to
+/// those it had: less than the core waits for the call, or it would take the HAL for gone and never come to
+/// the areas after this one.
+const FILTERS_WITHIN: Duration = Duration::from_secs(45);
+
 /// What the core has handed this run, and what the HAL remembers of converging it.
 #[derive(Default)]
 pub(super) struct Areas {
@@ -55,6 +60,9 @@ pub(super) struct Areas {
     /// The internet off area, once handed, as the HAL keeps it: a group leaves it when its `until`
     /// comes. Until it is handed the firewall keeps the groups it has, as after a restart.
     pub(super) internet_off: Option<Off>,
+    /// The name filters area, once handed, rendered, with its zones in their file. Until it is handed the
+    /// resolver stays as it is while it filters, as after a restart.
+    pub(super) name_filters: Option<Filtered>,
     /// The RADIUS area, once handed: FreeRADIUS answers nobody until then, and needs no other area.
     pub(super) radius: Option<Radius>,
     pub(super) converged: Converged,
@@ -156,6 +164,48 @@ impl DebianHal {
         }
     }
 
+    /// Converges the resolver and the firewall to the name filters `desired`. When the resolver doesn't
+    /// take them, the household goes on with it as it was before, and the call fails.
+    pub(super) async fn filter_names(&self, desired: NameFilters) -> Result<(), HalError> {
+        // A list may be a million names: rendered beside the calls, and before the areas are locked.
+        let rendered = tokio::task::spawn_blocking(move || {
+            let (mut filtered, zones) = render::name_filters::render(&desired)?;
+            if !filtered.groups.is_empty() {
+                filtered.zones = converge::unbound::write_zones(&zones)?;
+            }
+            Ok(filtered)
+        });
+        let filtered = rendered.await.unwrap_or_else(|e| Err(e.to_string())).map_err(HalError::Failed);
+        let mut areas = self.areas.lock().await;
+        let taken = match filtered {
+            Ok(filtered) => {
+                let before = areas.name_filters.replace(filtered);
+                let before = before.unwrap_or_else(converge::unbound::filtered_before);
+                let taken = tokio::time::timeout(FILTERS_WITHIN, self.converge_resolver(&mut areas)).await;
+                let taken = taken.unwrap_or_else(|_| Err(failed("the resolver took too long to start".into())));
+                if let Err(e) = &taken {
+                    tracing::error!("the resolver doesn't take the name filters, and answers as before: {e}");
+                    areas.name_filters = Some(before);
+                    services::reset_failed(render::unbound::UNIT).await.map_err(failed)?;
+                    self.converge_resolver(&mut areas).await?;
+                }
+                taken
+            }
+            Err(e) => {
+                // Handed in this run all the same: nothing waits for it any longer.
+                areas.name_filters.get_or_insert_with(converge::unbound::filtered_before);
+                self.converge_resolver(&mut areas).await?;
+                Err(e)
+            }
+        };
+        let filtered = areas.name_filters.clone().unwrap_or_default();
+        if let Err(e) = converge::unbound::keep_filtered(&filtered) {
+            tracing::warn!("a HAL that is started again won't know the name filters: {e}");
+        }
+        self.converge(&mut areas, &[Part::Firewall]).await?;
+        taken
+    }
+
     /// Converges FreeRADIUS, once the RADIUS area has been handed. It needs no other area.
     pub(super) async fn converge_radius(&self, areas: &mut Areas) -> Result<(), HalError> {
         match radius(areas)? {
@@ -255,6 +305,7 @@ impl DebianHal {
             reachability,
             rate_limits,
             internet_off,
+            name_filters,
             radius: _,
             forwarders: _,
             converged: _,
@@ -283,6 +334,7 @@ impl DebianHal {
             dhcp,
             reachability: reachability.clone(),
             internet_off,
+            name_filters: name_filters.clone().unwrap_or_default(),
             radio: crate::interfaces::radio(&self.sysfs),
             rate_limits: rate_limits.clone(),
             ssh: self.ssh,
@@ -327,12 +379,20 @@ impl DebianHal {
 /// the mDNS responder's file, answering on the bridge and each group VLAN's device.
 pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound, String)>, HalError> {
     let Some(networks) = &areas.networks else { return Ok(None) };
+    if areas.name_filters.is_none() && converge::unbound::filters() {
+        return Ok(None);
+    }
     let lan = render::lan(networks).map_err(HalError::Failed)?;
     let groups = render::group_subnets(networks).map_err(HalError::Failed)?;
     let groups: Vec<(String, Ipv4Addr)> = groups.into_iter().map(|(id, group)| (id, group.address)).collect();
     let vlans = render::group_vlans(networks).map_err(HalError::Failed)?;
     let lan_side = render::nftables::LanSide::of(&vlans);
-    let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders).on(platform::now());
+    let views = groups.iter().map(|(id, _)| (id.clone(), render::unbound::group_view(id))).collect();
+    let addresses = render::group_addresses(networks).map_err(HalError::Failed)?;
+    let filtered = areas.name_filters.as_ref();
+    let listeners = filtered.map(|f| render::name_filters::listeners(f, &addresses, &views)).unwrap_or_default();
+    let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
+    let unbound = unbound.filtering(&listeners).on(platform::now());
     Ok(Some((unbound, render::mdns::config(&lan_side.interfaces()))))
 }
 

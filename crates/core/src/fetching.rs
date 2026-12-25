@@ -118,6 +118,15 @@ impl Place {
         Ok(Place(From::Web { client, base: format!("{}/", base.trim_end_matches('/')) }))
     }
 
+    /// What the file at the https:// address `address` is called here: that address on the whole web
+    /// ([`Place::the_web`]), and in a folder that stands in for it, its path there ([`file_of`]).
+    pub fn name_of(&self, address: &str) -> String {
+        match &self.0 {
+            From::Web { .. } => address.into(),
+            From::Folder(_) => file_of(address).to_string_lossy().into_owned(),
+        }
+    }
+
     /// Whether it is on the web, and not a folder on this computer.
     pub fn is_web(&self) -> bool {
         matches!(self.0, From::Web { .. })
@@ -239,6 +248,15 @@ impl Place {
         };
         Ok(Reading::of(name, from, most, stalled))
     }
+}
+
+/// The file in a folder for `address`: its host, then its path, a query part of the last name, and
+/// `_` for whatever a file name is better without.
+fn file_of(address: &str) -> PathBuf {
+    let plain = |c: char| if c.is_ascii_alphanumeric() || ".-_()".contains(c) { c } else { '_' };
+    let address = address.strip_prefix("https://").unwrap_or(address);
+    let parts = address.split('/').map(|part| part.chars().map(plain).collect::<String>());
+    parts.filter(|part| !matches!(part.as_str(), "" | "." | "..")).collect()
 }
 
 /// The certificate authorities this computer trusts.
@@ -450,5 +468,10 @@ mod tests {
         let minute = Duration::from_secs(60);
         assert_eq!(allowed(2 << 20, minute), minute * 3 / 2);
         assert_eq!(allowed(30 << 20, minute), minute * 17 / 2);
+    }
+
+    #[test]
+    fn a_folder_that_stands_in_for_the_web_is_never_left() {
+        assert_eq!(file_of("https://example.com/../../etc/passwd?a=b"), Path::new("example.com/etc/passwd_a_b"));
     }
 }

@@ -1,0 +1,17 @@
+[package]
+name = "wrenway-plugin-family-filter-hagezi"
+description = "The family filter as a plugin: adult sites refused to the access groups an owner chooses, by HaGeZi's lists."
+version = "1.0.0"
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+wrenway-plugin.workspace = true
+idna.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+wrenway-hal.workspace = true
+wrenway-plugin-file.workspace = true

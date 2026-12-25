@@ -23,6 +23,7 @@ mod internet_off;
 mod live;
 mod lldp;
 mod moves;
+mod name_filters;
 mod networks;
 mod observations;
 mod open_door;

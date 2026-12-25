@@ -16,6 +16,7 @@ pub use sqlite::{SCHEMA_VERSION, SqliteStore};
 use wrenway_hal::Lease;
 
 use crate::{
+    name_lists::KeptFilter,
     observations::{SeenDevice, SeenInfrastructure},
     resources::{Revision, RevisionId, RevisionStatus, SpeedResult},
     snmp::Found,
@@ -89,6 +90,9 @@ pub struct KeptPlugin {
     pub failed: Option<PluginVersion>,
     /// Remove was asked, and its files and data aren't erased yet.
     pub erase: bool,
+    /// The names it last said some access groups are to be refused (#383). It holds until the plugin says
+    /// another or is removed, whether it runs or not.
+    pub filter: Option<KeptFilter>,
 }
 
 /// What saving a revision does to the confirm window.

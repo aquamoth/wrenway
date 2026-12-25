@@ -44,8 +44,9 @@ pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, 
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
 pub use open_door::{OpenDoor, OpenDoorSpec, OpenDoorStatus};
 pub use plugins::{
-    Plugin, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays, PluginSetting, PluginSettingKind,
-    PluginSpec, PluginStage, PluginStatus, PluginStep, PluginSuccessor, PluginUndone, PluginUndoneWhy, PluginWait,
+    Plugin, PluginFilter, PluginFilterStage, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays,
+    PluginSetting, PluginSettingKind, PluginSpec, PluginStage, PluginStatus, PluginStep, PluginSuccessor, PluginUndone,
+    PluginUndoneWhy, PluginWait,
 };
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};

@@ -5008,6 +5008,7 @@ dependencies = [
  "wrenway-fakes",
  "wrenway-hal",
  "wrenway-plugin",
+ "wrenway-plugin-family-filter-hagezi",
  "wrenway-plugin-file",
  "wrenway-snmp",
  "wrenway-upgrade-file",
@@ -5120,6 +5121,7 @@ dependencies = [
  "tokio-rustls",
  "wrenway-hal",
  "wrenway-plugin",
+ "wrenway-plugin-family-filter-hagezi",
  "wrenway-plugin-file",
  "wrenway-snmp",
  "wrenway-upgrade-file",
@@ -5170,6 +5172,18 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "wrenway-plugin",
+ "wrenway-plugin-file",
+]
+
+[[package]]
+name = "wrenway-plugin-family-filter-hagezi"
+version = "1.0.0"
+dependencies = [
+ "idna",
+ "serde_json",
+ "tokio",
+ "wrenway-hal",
  "wrenway-plugin",
  "wrenway-plugin-file",
 ]

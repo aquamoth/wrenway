@@ -1,0 +1,13 @@
+{
+  "id": "family-filter-hagezi",
+  "name": "Family filter (HaGeZi)",
+  "summary": "Keeps adult sites from the access groups you choose.",
+  "interface": 3,
+  "needs": { "memory": { "usual_mib": 230, "most_mib": 256 } },
+  "settings": [
+    { "name": "groups", "label": "Filter these groups", "kind": "groups", "default": [] },
+    { "name": "safe_search", "label": "Safe search", "kind": "switch", "default": true },
+    { "name": "blocked", "label": "Also blocked", "kind": "text", "default": "" },
+    { "name": "allowed", "label": "Always allowed", "kind": "text", "default": "" }
+  ]
+}

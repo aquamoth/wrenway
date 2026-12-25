@@ -2,8 +2,9 @@
 //!
 //! - The file is written only when it differs, whole, in one rename.
 //! - Unbound is started through PID 1 when it isn't running, and restarted only when the part of
-//!   the file that isn't the forwarders changed (the LAN subnet, or a group subnet). It runs in Debian's unit, not
-//!   tied to the HAL, so a HAL restart doesn't stop it, and the unit restarts it after a crash.
+//!   the file that isn't the forwarders changed (the LAN subnet, a group subnet, or the name filters).
+//!   It runs in Debian's unit, not tied to the HAL, so a HAL restart doesn't stop it, and the unit
+//!   restarts it after a crash.
 //! - New forwarders reach a running Unbound through `unbound-control forward`, which keeps the
 //!   cache.
 //!
@@ -12,9 +13,14 @@
 
 use std::collections::BTreeSet;
 
+use wrenway_upgrade_file::Sha256;
+
 use crate::{
     readback,
-    render::unbound::{CONFIG, UNIT, Unbound, VIEW, restarting_part},
+    render::{
+        name_filters::Filtered,
+        unbound::{CONFIG, CONTROL, CONTROL_CONFIG, FILTERED, UNIT, Unbound, VIEW, ZONES, restarting_part},
+    },
     services, tools,
 };
 
@@ -54,13 +60,13 @@ pub async fn converge(unbound: &Unbound) -> Result<(), String> {
     };
     for step in plan(unbound, on_disk.as_deref(), services::state(UNIT).await? == "active") {
         match step {
-            Step::Write => write(&unbound.config)?,
+            Step::Write => write_whole(CONFIG, &unbound.config)?,
             Step::Start => {
                 tracing::info!("starting Unbound");
                 services::start(UNIT).await?;
             }
             Step::Restart => {
-                tracing::info!("restarting Unbound: its listeners changed");
+                tracing::info!("restarting Unbound: its listeners or the names it filters changed");
                 services::restart(UNIT).await?;
             }
         }
@@ -123,22 +129,65 @@ pub async fn drifted(unbound: &Unbound) -> Result<Vec<String>, String> {
     Ok(differences)
 }
 
-/// `unbound-control` with the HAL's file, which names the control socket.
+/// Writes the name filters' `zones` to a file of their own, named after what is in it, unless it is there
+/// already, and answers where it is.
+pub fn write_zones(zones: &str) -> Result<String, String> {
+    let mut sha256 = Sha256::default();
+    sha256.update(zones.as_bytes());
+    let path = format!("{ZONES}{}.conf", &sha256.finish()[..16]);
+    if !std::path::Path::new(&path).exists() {
+        write_whole(&path, zones)?;
+    }
+    Ok(path)
+}
+
+/// Remembers that Unbound filters as `filtered`, for a HAL that is started again ([`filtered_before`]), and
+/// deletes every file of zones but its.
+pub fn keep_filtered(filtered: &Filtered) -> Result<(), String> {
+    write_whole(FILTERED, &serde_json::to_string(filtered).map_err(|e| e.to_string())?)?;
+    let used = filtered.zones.as_str();
+    let folder = std::path::Path::new(ZONES).parent().expect("the zones are in a folder");
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.to_str().is_some_and(|path| path.starts_with(ZONES) && path != used) {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+    Ok(())
+}
+
+/// The name filters an earlier run of the HAL left Unbound with: none when it has none of them now.
+pub fn filtered_before() -> Filtered {
+    let kept = std::fs::read_to_string(FILTERED).ok().and_then(|text| serde_json::from_str::<Filtered>(&text).ok());
+    let now = std::fs::read_to_string(CONFIG).unwrap_or_default();
+    kept.filter(|kept| !kept.zones.is_empty() && now.contains(&kept.zones)).unwrap_or_default()
+}
+
+/// Whether Unbound filters names now, by its file: the name filters of an earlier run of the HAL.
+pub fn filters() -> bool {
+    std::fs::read_to_string(CONFIG).is_ok_and(|text| text.contains(ZONES))
+}
+
+/// `unbound-control` with a file that names the control socket.
 async fn control<S: AsRef<str>>(args: &[S]) -> Result<String, String> {
-    let mut all = vec!["-c", CONFIG];
+    if !std::path::Path::new(CONTROL_CONFIG).exists() {
+        let text = format!("remote-control:\n\tcontrol-enable: yes\n\tcontrol-interface: {CONTROL}\n");
+        write_whole(CONTROL_CONFIG, &text)?;
+    }
+    let mut all = vec!["-c", CONTROL_CONFIG];
     all.extend(args.iter().map(AsRef::as_ref));
     tools::run("unbound-control", &all).await
 }
 
-/// Writes the file whole: a restart of Unbound never reads half of it.
-fn write(config: &str) -> Result<(), String> {
-    let path = std::path::Path::new(CONFIG);
+/// Writes `text` to `path` whole: a restart of Unbound never reads half of it.
+fn write_whole(path: &str, text: &str) -> Result<(), String> {
+    let path = std::path::Path::new(path);
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
     let new = path.with_extension("conf.new");
-    std::fs::write(&new, config).map_err(|e| format!("{}: {e}", new.display()))?;
-    std::fs::rename(&new, path).map_err(|e| format!("{CONFIG}: {e}"))
+    std::fs::write(&new, text).map_err(|e| format!("{}: {e}", new.display()))?;
+    std::fs::rename(&new, path).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn describe(forwarders: &BTreeSet<std::net::Ipv4Addr>) -> String {
@@ -175,6 +224,18 @@ mod tests {
         let before = unbound("192.168.37.1", 53);
 
         assert_eq!(plan(&unbound("192.168.37.1", 54), Some(&before.config), true), [Step::Write]);
+    }
+
+    #[test]
+    fn other_name_filters_restart_unbound_and_the_same_again_dont() {
+        let filtering = |zones: &str| {
+            unbound("192.168.37.1", 53).filtering(&format!("\tdefine-tag: \"kids.no\"\n\tinclude: \"{zones}\"\n"))
+        };
+        let (before, after) = (filtering("/run/names-1.conf"), filtering("/run/names-2.conf"));
+
+        assert_eq!(plan(&before, Some(&before.config), true), []);
+        assert_eq!(plan(&after, Some(&before.config), true), [Step::Write, Step::Restart]);
+        assert_eq!(unbound("192.168.37.1", 53).filtering(""), unbound("192.168.37.1", 53), "none change nothing");
     }
 
     #[test]

@@ -126,7 +126,7 @@ async fn it_says_what_its_manifest_says_it_is() {
     let running = installed.start().await;
     // The client takes no other.
     running.client(configuration(json!({}))).configure(configuration(json!({}))).await.unwrap();
-    assert_eq!(source().interface, wrenway_plugin::INTERFACE);
+    assert!(wrenway_plugin::INTERFACES.contains(&source().interface));
 }
 
 #[tokio::test]

@@ -21,6 +21,7 @@ members = [
     "crates/behaviour",
     "crates/behaviour/probe",
     "plugins/example",
+    "plugins/family-filter-hagezi",
     "plugins/tailscale",
     "xtask",
 ]
@@ -44,6 +45,7 @@ default-members = [
     "crates/simulator",
     "crates/debian-hal",
     "plugins/example",
+    "plugins/family-filter-hagezi",
     "plugins/tailscale",
 ]
 
@@ -59,6 +61,7 @@ wrenway-hal = { path = "crates/hal" }
 wrenway-upgrade-file = { path = "crates/upgrade-file" }
 wrenway-plugin-file = { path = "crates/plugin-file" }
 wrenway-plugin = { path = "crates/plugin" }
+wrenway-plugin-family-filter-hagezi = { path = "plugins/family-filter-hagezi" }
 wrenway-adoption = { path = "crates/adoption" }
 wrenway-driver-gs108t = { path = "crates/drivers/gs108t" }
 wrenway-driver-gs1900 = { path = "crates/drivers/gs1900" }
@@ -83,6 +86,7 @@ futures-util = "0.3"
 # Uploaded icons (#225): only the decoders an upload may be (PNG, JPEG, WebP) and the PNG encoder, no
 # threads of its own.
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp"] }
+idna = "1.1"
 jiff = { version = "0.2", features = ["serde"] }
 # SNMP messages, encoded as BER: the scan reads switches and access points with them.
 rasn = { version = "0.30", default-features = false }

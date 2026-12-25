@@ -164,6 +164,13 @@ The image ([#101](https://github.com/aquamoth/wrenway/issues/101)), both profile
   - **A restore at first boot, behind a "switch"**: the box's 2 s link drop doesn't reach the lab's client (the host's bridge), as it doesn't reach a device behind an unmanaged switch. The restore was kept at once (#132) with the LAN on the file's subnet, the client unable to reach it for 141 s; dropping the client's link by hand (`lab cable 2 down`/`up`, the owner's replug) got it a lease on the new subnet in about 3 s, and it signed in with the file's password through the first-boot certificate (#130).
   - **A restore on a router with History, not confirmed:** reverted exactly at the deadline, with the revert notice; confirmed, it stayed.
 
+- **The family filter** ([#383](https://github.com/aquamoth/wrenway/issues/383)), 2026-12-25, in the hands-on lab with the debug image, installed on its disk, with 2 GB of memory: the plugin itself, the real lists, a computer in Home and one in an access group of its own.
+  - **Chosen to filtering:** 3 to 7 seconds, fetching the lists included. 331,000 names; the resolver took 191 MiB, its file in `/run` 28 MiB, and 1.2 GB of the box's memory was available. A start of the resolver took a second.
+  - **150 names picked by chance from the list of adult sites:** all refused to the computer in the group, asked of the router, of `1.1.1.1` and of `8.8.8.8`, and all answered to the one in Home.
+  - **Ways around it, from the group:** port 853 and HTTPS to a public resolver's address refused in under 20 ms, a resolver over HTTPS by its name not found. Google, Bing and DuckDuckGo had the addresses of their safe searches, and ordinary sites opened.
+  - **Restarted with the ISP's cable out:** 40 of 40 refused in the group; in Home they had no answer, as without the internet. With the cable back, Home had them all and the group none.
+  - **The plugin removed:** the group had them all again within seconds.
+
 ## Checked by hand in the hands-on lab
 
 The lab ([#102](https://github.com/aquamoth/wrenway/issues/102)), as [`development/lab.md`](../development/lab.md) runs it, on the developer's computer (Ubuntu 24.04, kernel 7.0, QEMU 8.2.2, passt 2024-02), with both profiles:

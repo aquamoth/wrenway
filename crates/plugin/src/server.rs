@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use tracing_subscriber::{EnvFilter, layer::SubscriberExt, util::SubscriberInitExt};
 use wrenway_varlink::{Endpoint, Listener, QuietDisconnects};
 
-use crate::{Configuration, Group, Health, Info, Link, Status, Step};
+use crate::{Configuration, Filter, Group, Health, Info, Instead, Link, NameList, Status, Step};
 
 /// A plugin, as the core calls it. Its calls come one at a time and have 10 seconds each, so do what
 /// takes longer beside them, in a task of its own, and answer how far it is.
@@ -120,7 +120,7 @@ struct Service {
 
 struct Plugin1(Arc<dyn Plugin>);
 
-#[zlink::interface("org.wrenway.Plugin1", types = [Configuration, Group, Health, Link, Step])]
+#[zlink::interface("org.wrenway.Plugin1", types = [Configuration, Filter, Group, Health, Instead, Link, NameList, Step])]
 impl Plugin1 {
     /// Which plugin answers, and which version of it.
     async fn get_info(&self) -> Result<Info, Plugin1Error> {

@@ -13,5 +13,5 @@ mod program;
 mod published;
 
 pub use host::{FREE, Host};
-pub use program::Program;
+pub use program::{Program, elsewhere};
 pub use published::{Listing, Published, VERSIONS};
