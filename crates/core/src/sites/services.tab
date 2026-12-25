@@ -1,0 +1,81 @@
+# The well-known services: each one's id, its name, and the domains that are its own. A subdomain of one
+# is its too, and the longest that fits decides. "google.*" is google under any suffix, and
+# 192.0.2.0/24 an address block of the service's own, for its servers that have no name.
+#
+# "other" is no service: the domains of adverts and of what counts visits, which nobody chose to use.
+youtube	YouTube	youtube.com youtube-nocookie.com youtubekids.com youtubeeducation.com youtu.be googlevideo.com ytimg.com youtubei.googleapis.com youtube.googleapis.com yt3.ggpht.com yt3.googleusercontent.com
+netflix	Netflix	netflix.com netflix.net nflxvideo.net nflximg.net nflximg.com nflxext.com nflxso.net
+disney	Disney+	disneyplus.com disney-plus.net disneystreaming.com dssott.com dssedge.com bamgrid.com
+prime-video	Prime Video	primevideo.com amazonvideo.com aiv-cdn.net aiv-delivery.net pv-cdn.net
+max	HBO Max	max.com hbomax.com hbo.com hbomaxcdn.com discomax.com
+hulu	Hulu	hulu.com hulustream.com huluim.com
+paramount	Paramount+	paramountplus.com pplusstatic.com cbsivideo.com
+apple-tv	Apple TV	tv.apple.com
+bbc	BBC	bbc.co.uk bbc.com bbci.co.uk
+ard	ARD	ard.de ardmediathek.de daserste.de tagesschau.de
+svt	SVT	svt.se svtplay.se svtstatic.se
+twitch	Twitch	twitch.tv ttvnw.net jtvnw.net twitchcdn.net ext-twitch.tv live-video.net
+kick	Kick	kick.com playback.live-video.net
+vimeo	Vimeo	vimeo.com vimeocdn.com
+dailymotion	Dailymotion	dailymotion.com dmcdn.net dm-event.net
+plex	Plex	plex.tv plex.direct plexapp.com
+tiktok	TikTok	tiktok.com tiktokv.com tiktokv.eu tiktokv.us tiktokcdn.com tiktokcdn-eu.com tiktokcdn-us.com tiktokw.eu tiktokw.us ttwstatic.com ttlivecdn.com byteoversea.com ibytedtos.com ibyteimg.com muscdn.com musical.ly
+instagram	Instagram	instagram.com cdninstagram.com ig.me
+facebook	Facebook	facebook.com facebook.net fbcdn.net fbsbx.com fb.com fb.me fb.watch
+messenger	Messenger	messenger.com m.me
+whatsapp	WhatsApp	whatsapp.com whatsapp.net wa.me
+threads	Threads	threads.net threads.com
+snapchat	Snapchat	snapchat.com snap.com sc-cdn.net sc-gw.com sc-jpl.com snapkit.com feelinsonice.com
+discord	Discord	discord.com discord.gg discord.media discord.dev discordapp.com discordapp.net discordcdn.com
+x	X	x.com twitter.com twimg.com t.co
+reddit	Reddit	reddit.com redd.it redditmedia.com redditstatic.com
+pinterest	Pinterest	pinterest.* pinimg.com pin.it
+telegram	Telegram	telegram.org telegram.me t.me 91.105.192.0/23 91.108.4.0/22 91.108.8.0/22 91.108.12.0/22 91.108.16.0/22 91.108.20.0/22 91.108.56.0/22 149.154.160.0/20 185.76.151.0/24
+signal	Signal	signal.org signal.group signal.art whispersystems.org
+bereal	BeReal	bereal.com bereal.network
+teams	Microsoft Teams	teams.microsoft.com teams.live.com teams.cdn.office.net skype.com
+zoom	Zoom	zoom.us zoom.com
+spotify	Spotify	spotify.com scdn.co spotifycdn.com spotifycdn.net pscdn.co audio-ak-spotify-com.akamaized.net audio4-ak-spotify-com.akamaized.net heads-ak-spotify-com.akamaized.net
+apple-music	Apple Music	music.apple.com aod.itunes.apple.com aod-ssl.itunes.apple.com
+soundcloud	SoundCloud	soundcloud.com soundcloud.cloud sndcdn.com
+deezer	Deezer	deezer.com dzcdn.net
+tidal	TIDAL	tidal.com tidalhifi.com
+audible	Audible	audible.*
+roblox	Roblox	roblox.com rbxcdn.com rbx.com 103.140.28.0/23 103.142.220.0/23 128.116.0.0/17 141.193.3.0/24 205.201.62.0/24 209.206.40.0/21
+minecraft	Minecraft	minecraft.net mojang.com minecraftservices.com minecraft-services.net
+fortnite	Fortnite and Epic Games	fortnite.com epicgames.com epicgames.dev epicgamescdn.com unrealengine.com
+steam	Steam	steampowered.com steamcommunity.com steamcontent.com steamstatic.com steamusercontent.com steamgames.com steamserver.net steamcdn-a.akamaihd.net steamcommunity-a.akamaihd.net 155.133.224.0/19 162.254.192.0/21 185.25.180.0/22 205.196.6.0/24 208.64.200.0/22 208.78.164.0/22
+playstation	PlayStation	playstation.com playstation.net sonyentertainmentnetwork.com
+xbox	Xbox	xbox.com xboxlive.com xboxservices.com xboxab.com gamepass.com
+nintendo	Nintendo	nintendo.com nintendo.net nintendo-europe.com nintendowifi.net
+ea	EA	ea.com origin.com tnt-ea.com
+blizzard	Blizzard	battle.net blizzard.com
+riot	Riot Games	riotgames.com riotcdn.net leagueoflegends.com playvalorant.com pvp.net
+ubisoft	Ubisoft	ubisoft.com ubi.com
+supercell	Supercell	supercell.com supercell.net brawlstars.com brawlstarsgame.com clashofclans.com clashroyaleapp.com
+geforce-now	GeForce NOW	geforcenow.com nvidiagrid.net
+chess	Chess.com	chess.com chesscomfiles.com
+khan-academy	Khan Academy	khanacademy.org kastatic.org kasandbox.org
+wikipedia	Wikipedia	wikipedia.org wikimedia.org wikidata.org wiktionary.org wikibooks.org mediawiki.org
+chatgpt	ChatGPT	chatgpt.com openai.com oaistatic.com oaiusercontent.com
+claude	Claude	claude.ai claude.com anthropic.com claudeusercontent.com
+gemini	Gemini	gemini.google.com
+copilot	Copilot	copilot.microsoft.com copilot.com
+character-ai	Character.AI	character.ai c.ai
+google-classroom	Google Classroom	classroom.google.com
+google-docs	Google Docs	docs.google.com drive.google.com
+google-meet	Google Meet	meet.google.com
+google-maps	Google Maps	maps.google.com maps.googleapis.com
+google-play	Google Play	play.google.com play.googleapis.com android.clients.google.com gvt1.com
+gmail	Gmail	mail.google.com gmail.com
+google	Google	google.* googleapis.com googleusercontent.com gstatic.com ggpht.com gvt2.com goo.gl
+icloud	iCloud	icloud.com icloud-content.com apple-cloudkit.com me.com
+app-store	App Store	apps.apple.com itunes.apple.com mzstatic.com
+apple	Apple	apple.com cdn-apple.com apple-dns.net aaplimg.com
+windows-update	Windows Update	windowsupdate.com update.microsoft.com delivery.mp.microsoft.com
+microsoft	Microsoft	microsoft.com microsoftonline.com live.com outlook.com office.com office.net office365.com sharepoint.com onedrive.com 1drv.com s-microsoft.com msauth.net msn.com bing.com windows.com
+amazon	Amazon	amazon.* media-amazon.com ssl-images-amazon.com alexa.com
+samsung	Samsung	samsung.com samsungcloud.com samsungapps.com samsungcloudsolution.com samsungdm.com
+dropbox	Dropbox	dropbox.com dropboxusercontent.com dropboxstatic.com
+github	GitHub	github.com githubusercontent.com githubassets.com ghcr.io
+other		2mdn.net 3lift.com adcolony.com adform.net adjust.com adnxs.com adroll.com adsafeprotected.com adservice.google.com adsrvr.org amazon-adsystem.com amplitude.com app-measurement.com applovin.com applvn.com appsflyer.com bidswitch.net bluekai.com branch.io bugsnag.com casalemedia.com chartbeat.com chartboost.com connatix.com consensu.org cookiebot.com cookielaw.org crashlytics.com criteo.com criteo.net demdex.net doubleclick.net doubleverify.com everesttech.net flashtalking.com fyber.com google-analytics.com googleadservices.com googlesyndication.com googletagmanager.com googletagservices.com hotjar.com iads.unity3d.com innovid.com krxd.net liftoff.io media.net mixpanel.com moatads.com nr-data.net omtrdc.net onetrust.com openx.net outbrain.com privacy-mgmt.com pubmatic.com quantserve.com rubiconproject.com scorecardresearch.com segment.com segment.io sentry.io serving-sys.com sharethrough.com smartadserver.com spotxchange.com springserve.com supersonicads.com taboola.com tapjoy.com teads.tv unityads.unity3d.com vungle.com yieldmo.com

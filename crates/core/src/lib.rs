@@ -40,6 +40,8 @@
 //! - [`traffic`]: what each port carried between two readings of its byte counters (pure).
 //! - [`usage`]: what everything sent and received, kept over time in a file of its own beside the
 //!   store (ADR 0018).
+//! - [`sites`]: which sites each device used, and for how long, kept for a year in a file of its own
+//!   beside the store.
 //! - [`floor_plans`]: the home's floor plans behind the network map, and where items are placed on it,
 //!   in a file of their own beside the store (ADR 0020).
 //! - [`own_file`]: what the SQLite files beside the store have in common.
@@ -97,6 +99,7 @@ pub mod resources;
 pub mod revert_notice;
 pub mod rules;
 pub mod sealed;
+pub mod sites;
 pub mod snapshot;
 pub mod snmp;
 pub mod state;

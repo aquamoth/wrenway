@@ -43,6 +43,7 @@ mod schedules;
 mod session;
 mod setup;
 mod sign_ins;
+mod sites;
 mod speed_tests;
 mod system;
 mod traffic;
@@ -128,6 +129,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(plugins::routes())
         .merge(wifi::routes())
         .merge(traffic::routes())
+        .merge(sites::routes())
         .merge(floor_plans::routes())
         .merge(speed_tests::routes())
         .merge(open_door::routes())

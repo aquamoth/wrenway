@@ -124,6 +124,7 @@ impl GroupId {
             subnet: None,
             vlan: None,
             icon: None,
+            count_sites: false,
         })
     }
 
@@ -219,6 +220,12 @@ pub struct GroupSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "tabler:luggage")]
     pub icon: Option<String>,
+    /// Whether the appliance counts which sites its devices use, and for how long (`GET
+    /// /groups/{id}/sites`). Off until someone turns it on.
+    // Saved documents from before sites were counted have no such field: they read as off.
+    #[serde(default)]
+    #[schema(required)]
+    pub count_sites: bool,
 }
 
 /// The access groups as a saved state document holds them. A document saved before management
@@ -239,13 +246,15 @@ pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
         vlan: Option<u16>,
         #[serde(default)]
         icon: Option<String>,
+        #[serde(default)]
+        count_sites: bool,
     }
     let groups = std::collections::BTreeMap::<GroupId, Saved>::deserialize(saved)?;
     Ok(groups
         .into_iter()
-        .map(|(id, Saved { name, paused, management, subnet, vlan, icon })| {
+        .map(|(id, Saved { name, paused, management, subnet, vlan, icon, count_sites })| {
             let management = management.unwrap_or_else(|| id.has_management_by_default());
-            (id, GroupSpec { name, paused, management, subnet, vlan, icon })
+            (id, GroupSpec { name, paused, management, subnet, vlan, icon, count_sites })
         })
         .collect())
 }
@@ -294,6 +303,11 @@ pub struct GroupSpecPatch {
     #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, example = "tabler:luggage", pattern = "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$", max_length = 71)]
     pub icon: Option<Option<String>>,
+    /// `true` has the appliance count which sites the group's devices use, `false` stops it: what was
+    /// counted stays until it is a year old, or erased. Every group's but the Black hole's, which
+    /// reaches nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_sites: Option<bool>,
 }
 
 impl GroupSpec {
@@ -317,6 +331,9 @@ impl GroupSpec {
             done.push(Done::set(&item, "VLAN ID", &vlan.to_string()));
         }
         done.extend(icon_done(&item, &before.icon, &self.icon));
+        if self.count_sites != before.count_sites {
+            done.push(Done::counting_sites(&item, self.count_sites));
+        }
         // The engine saves no change that changes nothing, so this fallback is never a revision's.
         Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
     }
@@ -334,8 +351,15 @@ impl GroupSpecPatch {
                 format!("An access group's name needs 1 to {MAX_NAME} characters."),
             ));
         }
-        let fresh =
-            GroupSpec { name: String::new(), paused: false, management: false, subnet: None, vlan: None, icon: None };
+        let fresh = GroupSpec {
+            name: String::new(),
+            paused: false,
+            management: false,
+            subnet: None,
+            vlan: None,
+            icon: None,
+            count_sites: false,
+        };
         self.apply_to(id, &fresh)
     }
 
@@ -373,6 +397,15 @@ impl GroupSpecPatch {
             spec.vlan = Some(group_vlan(vlan)?);
         }
         spec.icon = changed_icon(&spec.icon, &self.icon)?;
+        if let Some(count_sites) = self.count_sites.filter(|c| *c != spec.count_sites) {
+            if *id == GroupId::black_hole() {
+                return Err(Refusal::invalid(
+                    "black_hole",
+                    format!("{} reaches nothing: it has no sites to count.", spec.name),
+                ));
+            }
+            spec.count_sites = count_sites;
+        }
         Ok(spec)
     }
 }
@@ -476,7 +509,15 @@ mod tests {
 
         assert_eq!(
             kids,
-            GroupSpec { name: "Kids".into(), paused: false, management: false, subnet: None, vlan: None, icon: None }
+            GroupSpec {
+                name: "Kids".into(),
+                paused: false,
+                management: false,
+                subnet: None,
+                vlan: None,
+                icon: None,
+                count_sites: false
+            }
         );
         assert_eq!(
             (refusal.code(), refusal.message()),
@@ -500,7 +541,15 @@ mod tests {
     }
 
     fn home() -> GroupSpec {
-        GroupSpec { name: "Home".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
+        GroupSpec {
+            name: "Home".into(),
+            paused: false,
+            management: true,
+            subnet: None,
+            vlan: None,
+            icon: None,
+            count_sites: false,
+        }
     }
 
     #[test]
@@ -509,7 +558,15 @@ mod tests {
 
         assert_eq!(
             renamed,
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
+            GroupSpec {
+                name: "Family".into(),
+                paused: false,
+                management: true,
+                subnet: None,
+                vlan: None,
+                icon: None,
+                count_sites: false
+            }
         );
     }
 
@@ -553,7 +610,8 @@ mod tests {
                 management: false,
                 subnet: None,
                 vlan: None,
-                icon: None
+                icon: None,
+                count_sites: false
             })
         );
     }
@@ -626,7 +684,15 @@ mod tests {
 
         assert_eq!(
             state.groups[&GroupId::home()],
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
+            GroupSpec {
+                name: "Family".into(),
+                paused: false,
+                management: true,
+                subnet: None,
+                vlan: None,
+                icon: None,
+                count_sites: false
+            }
         );
         assert!(!state.groups[&GroupId::untrusted()].management);
     }
@@ -634,8 +700,15 @@ mod tests {
     #[test]
     fn a_revision_says_which_group_was_paused_resumed_or_renamed() {
         let paused = GroupSpec { paused: true, ..home() };
-        let renamed_and_paused =
-            GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None, icon: None };
+        let renamed_and_paused = GroupSpec {
+            name: "Family".into(),
+            paused: true,
+            management: true,
+            subnet: None,
+            vlan: None,
+            icon: None,
+            count_sites: false,
+        };
 
         assert_eq!(paused.summary_since(&home()), "Paused access group \"Home\"");
         assert_eq!(home().summary_since(&paused), "Resumed access group \"Home\"");
@@ -659,6 +732,23 @@ mod tests {
             GroupSpec { paused: true, ..off.clone() }.summary_since(&home()),
             "Paused access group \"Home\" and turned off its management access"
         );
+    }
+
+    #[test]
+    fn every_groups_sites_are_counted_once_asked_for_but_the_black_holes() {
+        let count = |on| GroupSpecPatch { count_sites: Some(on), ..Default::default() };
+        for id in GroupId::built_in().into_iter().filter(|id| *id != GroupId::black_hole()) {
+            let spec = id.default_spec().unwrap();
+            assert!(!spec.count_sites);
+            assert_eq!(count(true).apply_to(&id, &spec).unwrap(), GroupSpec { count_sites: true, ..spec });
+        }
+        let (id, spec) = (GroupId::black_hole(), GroupId::black_hole().default_spec().unwrap());
+        assert_eq!(count(false).apply_to(&id, &spec).unwrap(), spec);
+        assert_eq!(count(true).apply_to(&id, &spec).unwrap_err().code(), "black_hole");
+
+        let on = GroupSpec { count_sites: true, ..home() };
+        assert_eq!(on.summary_since(&home()), "Turned on the counting of sites for access group \"Home\"");
+        assert_eq!(home().summary_since(&on), "Turned off the counting of sites for access group \"Home\"");
     }
 
     fn readdress(subnet: Option<&str>, vlan: Option<u64>) -> GroupSpecPatch {

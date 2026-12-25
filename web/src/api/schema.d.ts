@@ -328,6 +328,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{id}/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read which sites a device used in a day, a week or a month, and for how long. Counted while it is in
+         *     an access group with `count_sites` on, and kept for a year: minutes and bytes by the day, never a page
+         *     or a time of day. Only the root account may.
+         */
+        get: operations["device_sites"];
+        put?: never;
+        post?: never;
+        /** Erase everything kept of which sites a device used, in whichever group. Only the root account may. */
+        delete: operations["erase_device_sites"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/{id}/split": {
         parameters: {
             query?: never;
@@ -516,6 +538,30 @@ export interface paths {
          *     renewal.
          */
         patch: operations["update_group"];
+        trace?: never;
+    };
+    "/api/v1/groups/{id}/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read which sites an access group's devices used, while they were in it, in a day, a week or a month,
+         *     and for how long. Counted while the group's `count_sites` is on. Only the root account may.
+         */
+        get: operations["group_sites"];
+        put?: never;
+        post?: never;
+        /**
+         * Erase everything kept of which sites an access group's devices used while they were in it. Only the
+         *     root account may.
+         */
+        delete: operations["erase_group_sites"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/groups/{id}/traffic": {
@@ -3033,6 +3079,15 @@ export interface components {
             /** @enum {string} */
             resource: "firmware";
         };
+        /** @description One of a service's domains, and its part of what the service carried. */
+        DomainUsed: {
+            /** @example googlevideo.com */
+            domain: string;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+        };
         /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
         Download: {
             /** @example otter-maple-canyon-ember-417 */
@@ -3209,6 +3264,11 @@ export interface components {
         /** @description What people set for an access group. */
         GroupSpec: {
             /**
+             * @description Whether the appliance counts which sites its devices use, and for how long (`GET
+             *     /groups/{id}/sites`). Off until someone turns it on.
+             */
+            count_sites: boolean;
+            /**
              * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
              *     as `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,
              *     the web UI shows its built-in look.
@@ -3252,6 +3312,12 @@ export interface components {
         };
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
+            /**
+             * @description `true` has the appliance count which sites the group's devices use, `false` stops it: what was
+             *     counted stays until it is a year old, or erased. Every group's but the Black hole's, which
+             *     reaches nothing.
+             */
+            count_sites?: boolean | null;
             /**
              * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
              *     letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
@@ -4981,6 +5047,83 @@ export interface components {
             /** @example otter-maple-canyon-ember-417 */
             password?: string | null;
         };
+        /** @description How much one device used a site. */
+        SiteDevice: {
+            device: components["schemas"]["DeviceId"];
+            /** Format: int32 */
+            minutes: number;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+        };
+        /** @description How much one site was used. */
+        SiteUsed: {
+            /**
+             * @description For an access group, each device that used it, the longest first; one forgotten since is left
+             *     out. Empty for a device.
+             */
+            devices: components["schemas"]["SiteDevice"][];
+            /** @description The service's domains that were used, what carried the most first. Empty for a domain. */
+            domains: components["schemas"]["DomainUsed"][];
+            /**
+             * Format: int32
+             * @description How many minutes it was used; for an access group, each device's together.
+             */
+            minutes: number;
+            /**
+             * @description What it is called: a service's name, or the domain itself.
+             * @example YouTube
+             */
+            name: string;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+            /**
+             * @description A well-known service's id, such as `youtube`, or a domain, such as `example.com`: only a domain has
+             *     a dot.
+             * @example youtube
+             */
+            site: string;
+        };
+        /**
+         * @description How long a [`SitesUsed`] covers.
+         * @enum {string}
+         */
+        SitesPeriod: "day" | "week" | "month";
+        /**
+         * @description Which sites a device, or an access group's devices, used in a day, a week or a month, in the
+         *     appliance's time zone, and for how long.
+         */
+        SitesUsed: {
+            /**
+             * Format: date
+             * @description The period's first day.
+             * @example 2030-01-07
+             */
+            from: string;
+            /**
+             * Format: date
+             * @description The first day anything is kept of, of any period: a year ago at most. Null while there is
+             *     nothing.
+             * @example 2029-11-20
+             */
+            kept_since?: string | null;
+            /** @description Everything else together: adverts, servers without a name, and sites used for less. */
+            other: components["schemas"]["Amount"];
+            period: components["schemas"]["SitesPeriod"];
+            /** @description Each site that was used for a minute at least on one of its days, the longest used first. */
+            sites: components["schemas"]["SiteUsed"][];
+            /** @description Whether the period is still going on. */
+            so_far: boolean;
+            /**
+             * Format: date
+             * @description The day after its last.
+             * @example 2030-01-14
+             */
+            until: string;
+        };
         /** @description What a test measured. */
         SpeedResult: {
             /**
@@ -6347,6 +6490,127 @@ export interface operations {
             };
         };
     };
+    device_sites: {
+        parameters: {
+            query: {
+                /** @description A day, a week from Monday, or a calendar month. */
+                period: "day" | "week" | "month";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitesUsed"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    erase_device_sites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is erased */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     split_device: {
         parameters: {
             query?: never;
@@ -6839,6 +7103,127 @@ export interface operations {
             };
             /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    group_sites: {
+        parameters: {
+            query: {
+                /** @description A day, a week from Monday, or a calendar month. */
+                period: "day" | "week" | "month";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The group's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitesUsed"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    erase_group_sites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is erased */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

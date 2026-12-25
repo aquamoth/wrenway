@@ -62,7 +62,8 @@ pub fn reachability(
                 // Its management access is in its spec: Home's can be turned off.
                 management: group.spec.management,
                 captive: false,
-                sites: false,
+                // Nothing is counted of a household that is still setting up.
+                sites: state.activated && group.spec.count_sites,
                 id: group.id.0.clone(),
             })
         })

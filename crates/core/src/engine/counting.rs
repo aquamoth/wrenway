@@ -31,6 +31,13 @@ pub(super) struct Addresses {
     groups: BTreeSet<GroupId>,
 }
 
+impl Addresses {
+    /// The device with hardware address `address`, in lower case.
+    pub(super) fn device_of(&self, address: &str) -> Option<&DeviceId> {
+        self.devices.get(address)
+    }
+}
+
 impl Engine {
     /// Keeps the usage in the file at `path` from now on, going on from what it holds. Named before
     /// anything is counted.
@@ -38,9 +45,10 @@ impl Engine {
         *self.tally() = Tally::kept_in(path);
     }
 
-    /// Writes what was counted since the last write: as the core stops.
+    /// Writes what was counted since the last write, the sites too: as the core stops.
     pub fn write_usage(&self) {
         self.tally().write();
+        self.write_sites();
     }
 
     pub(super) fn tally(&self) -> MutexGuard<'_, Tally> {
@@ -114,7 +122,7 @@ impl Engine {
         let mut devices: BTreeMap<DeviceId, Amount> = BTreeMap::new();
         for (address, amount) in carried.addresses {
             // An address of no device, such as a switch's, is told in its group alone.
-            if let Some(device) = whose.devices.get(&address) {
+            if let Some(device) = whose.device_of(&address) {
                 *devices.entry(device.clone()).or_default() += amount;
             }
         }
@@ -157,7 +165,7 @@ impl Engine {
 
     /// Which device has each hardware address. Worked out from the store only when clients were told of
     /// a change to the devices or the groups since, since it is asked for every second.
-    fn whose_addresses(&self) -> Result<Arc<Addresses>, Error> {
+    pub(super) fn whose_addresses(&self) -> Result<Arc<Addresses>, Error> {
         // Read before the store is, so a change made meanwhile has it worked out again.
         let changed = self.devices_changed.load(Ordering::Relaxed);
         if let Some((as_of, whose)) = lock(&self.addresses).as_ref()
@@ -195,7 +203,7 @@ impl Engine {
 
     /// The time now, in the appliance's time zone, by the HAL's clock as the counting last read it, or
     /// the engine did. Refused while no HAL has connected since the core started: nobody can tell.
-    fn time_now(&self) -> Result<Zoned, Error> {
+    pub(super) fn time_now(&self) -> Result<Zoned, Error> {
         let now = self.tally().now().and_then(|now| jiff::Timestamp::from_millisecond(now).ok());
         match now {
             Some(now) => Ok(self.in_the_time_zone(now)),
@@ -204,7 +212,7 @@ impl Engine {
     }
 
     /// `of` as the tally counts it; refused for one there isn't.
-    fn whose(&self, of: &Of) -> Result<Whose, Error> {
+    pub(super) fn whose(&self, of: &Of) -> Result<Whose, Error> {
         match of {
             Of::Home => Ok(Whose::Home { groups: self.store().state()?.group_ids() }),
             Of::Group(id) => {
