@@ -28,6 +28,8 @@ How much of a service's bytes each way finds alone:
 
 **Mistaken for a service:** in 207 MB from 24 ordinary sites and 92 MB of Google's own services, only names that are the services' own: `pixels.spotify.com` (an advertising pixel on other sites, 0.03 MB), `accounts.youtube.com` (Google's sign-in) and YouTube's thumbnails among Google's search results (0.7 MB together). The first two belong on no list, and a thumbnail is why a minute needs a least amount.
 
+**A phone nobody touches:** an emulated Android phone with the YouTube app, not signed in, lay idle for an hour and moved 1.9 MB. One connection was YouTube's, 44 KB as the recording began, just after the app had been open, and nothing for the 59 minutes after. A signed-in phone gets notifications too, so it may say more.
+
 ## What ruins it
 
 - **Encrypted DNS** hides every lookup and no opening. A browser with it switched on was recognised all the same.
