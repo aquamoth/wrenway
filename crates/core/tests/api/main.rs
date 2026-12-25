@@ -32,6 +32,7 @@ mod revisions;
 mod schedules;
 mod sessions;
 mod setup;
+mod speed_tests;
 mod system;
 mod traffic;
 mod updates;

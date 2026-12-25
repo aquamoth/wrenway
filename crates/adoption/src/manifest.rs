@@ -172,6 +172,11 @@ pub struct ModelSpec {
     /// with its ports ([`crate::PortsPlan::poe_off`]). Only for a model whose ports follow the plan.
     #[serde(default)]
     pub poe: bool,
+    /// Whether, once adopted, its driver has it serve a speed test ([`crate::Driver::serve_speed_test`],
+    /// #417). Only for a model that forwards at the speed it can itself send and receive at: on any
+    /// other the test would tell how fast its processor is, not its cable.
+    #[serde(default)]
+    pub speed_test: bool,
 }
 
 /// Where an adopted model's management is (#291).
@@ -216,6 +221,7 @@ impl ModelSpec {
             ports: PortsSupport::ByHand,
             managed_on: ManagedOn::InfrastructureVlan,
             poe: false,
+            speed_test: false,
         }
     }
 
@@ -232,6 +238,7 @@ impl ModelSpec {
             ports: PortsSupport::ByHand,
             managed_on: ManagedOn::InfrastructureVlan,
             poe: false,
+            speed_test: false,
         }
     }
 

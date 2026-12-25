@@ -624,6 +624,14 @@ pub trait Driver: Send + Sync {
         Err(Failure::new("its driver doesn't install firmware"))
     }
 
+    /// Has an adopted unit serve one direction of a speed test (#417), signed in with the `password` the
+    /// router gave it: an iperf3 server at its address, on the port it answers with, which ends by
+    /// itself after one run, or when none comes within seconds. It installs what it serves with first,
+    /// where that is missing. Only for a model that says so ([`ModelSpec::speed_test`]).
+    async fn serve_speed_test(&self, _reach: &Reach, _password: &str) -> Result<u16, Failure> {
+        Err(Failure::new("its driver measures no speed"))
+    }
+
     /// Opens a counter-watching session for locating devices behind switches without a readable
     /// forwarding table. Returns `Ok(None)` when not needed.
     async fn watch(&self, _reach: &Reach, _creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {

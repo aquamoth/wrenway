@@ -73,6 +73,8 @@
 //! - [`interfaces`]: the Ethernet interfaces on the box now, from sysfs, and what each one's link
 //!   runs at (Linux).
 //! - [`internet::check`]: the internet check itself, over sockets bound to one port (Linux).
+//! - [`speed`]: the speed tests: the internet's, over HTTP on sockets bound to the WAN port, and a
+//!   node's, with `iperf3` (Linux).
 //! - [`clock`]: the time now, and the core's alarm; what the alarm and a clock jump mean (pure,
 //!   whatever the timer).
 //! - `timerfd`: the timer on the box, a timerfd with cancel-on-set, for the clock and for internet
@@ -146,6 +148,7 @@ pub mod renewal;
 pub mod screen;
 pub mod services;
 #[cfg(unix)]
+pub mod speed;
 pub mod staging;
 #[cfg(unix)]
 pub mod systemd;

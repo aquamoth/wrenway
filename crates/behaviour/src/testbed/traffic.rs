@@ -373,6 +373,34 @@ impl Testbed {
             .collect()
     }
 
+    /// How fast the box itself moves data to or from the fake internet, as [`Self::iperf3_from_the_box`]
+    /// measures it.
+    pub async fn throughput_of_the_box(&self, direction: Direction) -> u64 {
+        self.serve_iperf(1).await;
+        self.iperf3_from_the_box(INTERNET, direction).await
+    }
+
+    /// How fast the box moves data to or from the iperf3 server at `to`, in bits a second: over four
+    /// connections, measured where it is received over five seconds, after one to get going.
+    pub async fn iperf3_from_the_box(&self, to: &str, direction: Direction) -> u64 {
+        let reverse = if direction == Direction::Download { " -R" } else { "" };
+        let out = self
+            .run(&format!("iperf3 -c {to} -p {IPERF} -P 4 -t 5 -O 1 -J --connect-timeout 2000{reverse} 2>&1 || true\n"))
+            .await;
+        let json: serde_json::Value =
+            serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("iperf3 on the box: {e}: {out}"));
+        match json["end"]["sum_received"]["bits_per_second"].as_f64() {
+            Some(bits) => bits as u64,
+            None => panic!("iperf3 on the box measured nothing: {}", json["error"]),
+        }
+    }
+
+    /// How many connections the box holds to the internet speed test's server.
+    pub async fn speed_test_connections(&self) -> usize {
+        let out = self.run(&format!("ss -Htn state established dst {INTERNET} dport = :80\n")).await;
+        out.lines().count()
+    }
+
     /// `client` moves about `bytes` to or from the fake internet over TCP (iperf3), and gives how many
     /// were received at the other end: what the transfer carried, without any header.
     pub async fn transfer(&self, client: &Client, direction: Direction, bytes: u64) -> u64 {

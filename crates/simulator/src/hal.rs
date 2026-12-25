@@ -8,7 +8,7 @@ use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
     InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
-    UpgradeProgress,
+    SpeedPhase, SpeedProgress, UpgradeProgress,
 };
 
 use crate::world::{Power, Radio, World};
@@ -259,6 +259,37 @@ impl Hal for SimHal {
         Ok(stream.boxed())
     }
 
+    /// Streams each phase for about a second and a half, a step at a time, then what `speed-test` says it
+    /// measures. Dropped, it stops.
+    async fn internet_speed(&self) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        println!("measuring the speed of the internet");
+        let measures = self.world.internet_speed();
+        Ok(paced(measures.map(|m| {
+            vec![
+                SpeedProgress::delay(m.delay_us),
+                SpeedProgress::measured(SpeedPhase::Download, m.download_bps),
+                SpeedProgress::measured(SpeedPhase::Upload, m.upload_bps),
+            ]
+        })))
+    }
+
+    /// Streams one direction as [`SimulatedHal::internet_speed`] does, to the node at `address`.
+    async fn node_speed(
+        &self,
+        address: &str,
+        port: u16,
+        upload: bool,
+    ) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        println!("measuring the speed {} {address}:{port}", if upload { "from" } else { "to" });
+        let measures = self.world.node_speed(address);
+        Ok(paced(measures.map(|m| {
+            vec![match upload {
+                true => SpeedProgress::measured(SpeedPhase::Upload, m.upload_bps),
+                false => SpeedProgress::measured(SpeedPhase::Download, m.download_bps),
+            }]
+        })))
+    }
+
     /// Cancels the upgrade being written: its stream ends with an error at its next fifth.
     async fn cancel_upgrade(&self) -> Result<(), HalError> {
         self.world.cancel_upgrade().map_err(HalError::Failed)?;
@@ -273,6 +304,31 @@ impl Hal for SimHal {
         println!("going back: restarting");
         Ok(())
     }
+}
+
+/// A speed test as the HAL streams it: each phase that `measured` ends, wavering a little under what it
+/// measures until then, or why it fails after a moment.
+fn paced(measured: Result<Vec<SpeedProgress>, String>) -> BoxStream<'static, Result<SpeedProgress, HalError>> {
+    const STEP: std::time::Duration = std::time::Duration::from_millis(250);
+    // How fast it goes at each step, in percent of what it measures.
+    const GOES: [u64; 6] = [40, 85, 97, 92, 99, 95];
+    let steps = match measured {
+        Err(why) => vec![Ok(SpeedProgress::running(SpeedPhase::Download, 0)), Err(HalError::Failed(why))],
+        Ok(phases) => phases
+            .into_iter()
+            .flat_map(|end| {
+                let goes =
+                    GOES.map(|percent| Ok(SpeedProgress::running(end.phase, end.bits_per_second / 100 * percent)));
+                goes.into_iter().chain([Ok(end)])
+            })
+            .collect(),
+    };
+    futures_util::stream::iter(steps)
+        .then(|step| async move {
+            tokio::time::sleep(STEP).await;
+            step
+        })
+        .boxed()
 }
 
 #[cfg(test)]

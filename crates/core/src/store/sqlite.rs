@@ -6,7 +6,7 @@ use wrenway_hal::Lease;
 use super::{HeardItem, KeptPlugin, Store, StoreError, Window, WindowAfter};
 use crate::{
     observations::{SeenDevice, SeenInfrastructure, Told},
-    resources::{Author, Revision, RevisionId, RevisionStatus, Via},
+    resources::{Author, Revision, RevisionId, RevisionStatus, SpeedResult, Via},
     snmp::Found,
     state::{
         AccountId, DeviceId, GroupId, InfrastructureId, InfrastructureKind, PluginId, PluginVersion, State, WizardPlace,
@@ -34,6 +34,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0016_what_a_device_told.sql"),
     include_str!("migrations/0017_held_links.sql"),
     include_str!("migrations/0018_plugins.sql"),
+    include_str!("migrations/0019_speed_results.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -914,6 +915,28 @@ impl Store for SqliteStore {
                 )?;
             }
             tx.commit()?;
+            Ok(())
+        })
+    }
+
+    fn speed_results(&self) -> Result<BTreeMap<String, SpeedResult>, StoreError> {
+        let mut statement = self.db.prepare_cached("SELECT target, result FROM speed_results")?;
+        let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+        let mut results = BTreeMap::new();
+        for row in rows {
+            let (target, result) = row?;
+            results.insert(target, serde_json::from_str(&result)?);
+        }
+        Ok(results)
+    }
+
+    fn save_speed_result(&mut self, target: &str, result: &SpeedResult) -> Result<(), StoreError> {
+        self.unsynced(|store| {
+            store.db.execute(
+                "INSERT INTO speed_results (target, result) VALUES (?1, ?2)
+                 ON CONFLICT (target) DO UPDATE SET result = excluded.result",
+                params![target, serde_json::to_string(result)?],
+            )?;
             Ok(())
         })
     }

@@ -34,4 +34,5 @@ mod names {
     pub const FACTORY: &str = "org.wrenway.hal.Factory";
     pub const SYSTEM: &str = "org.wrenway.hal.System";
     pub const INSTALL: &str = "org.wrenway.hal.Install";
+    pub const SPEED: &str = "org.wrenway.hal.Speed";
 }

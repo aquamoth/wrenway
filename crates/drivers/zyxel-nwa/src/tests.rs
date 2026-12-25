@@ -12,7 +12,7 @@ use wrenway_fakes::zyxel_nwa::{Fault, Lockout, ZyxelNwa as Fake};
 use crate::{
     MODEL, NO_LOGIN_ADDRESS, ZyxelNwa,
     cli::{self, Config, Mode},
-    ssh, wifi,
+    speed, ssh, wifi,
 };
 
 macro_rules! transcript {
@@ -941,4 +941,48 @@ async fn an_image_the_unit_refuses_leaves_it_as_it_was_with_its_ftp_server_off()
     assert!(refused.0.contains("couldn't be unpacked"), "{refused}");
     let wrong = driver.install_firmware(&reach, &creds(Some("not-its-password")), &file).await;
     assert!(wrong.is_err());
+}
+
+// --- Speed tests (#417) -------------------------------------------------------------------------
+
+#[test]
+fn its_iperf_server_says_what_the_driver_waits_for() {
+    let captured = transcript_v712!("iperf.txt");
+    let started = captured.find(&format!("Router# {}", speed::SERVER)).unwrap();
+    let (stands, ran) = (captured.find(speed::STANDS).unwrap(), captured.find(speed::RAN).unwrap());
+    let run = captured.find("0.00-4.00").unwrap();
+    assert!(started < stands && stands < run && run < ran, "it stands, runs, then takes the next");
+    assert!(captured[ran..].contains(speed::TAKEN));
+    assert!(captured.contains("Router(config)# iperf server\n% (after 'terminal'): Parse error"), "not there");
+}
+
+#[tokio::test]
+async fn an_adopted_unit_serves_each_direction_of_a_speed_test_in_a_session_of_its_own() {
+    let (fake, driver, reach) = adopted().await;
+    let manifest = driver.manifest();
+    let measured: Vec<_> = manifest.models.iter().filter(|m| m.speed_test).collect();
+    assert!(measured.len() == 1 && measured[0].matches(MODEL), "only the model that was measured");
+
+    assert_eq!(driver.serve_speed_test(&reach, PASSWORD).await.unwrap(), 5201);
+    assert!(fake.iperf_stands());
+    // The second waits for the first one's run to end, and its session with it.
+    assert_eq!(driver.serve_speed_test(&reach, PASSWORD).await.unwrap(), 5201);
+    assert_eq!(fake.iperf_starts(), 2);
+    for _ in 0..200 {
+        if !fake.iperf_stands() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(!fake.iperf_stands(), "gone once its run is over");
+    assert!(fake.saved(), "nothing on it changed");
+}
+
+#[tokio::test]
+async fn a_unit_that_cant_serve_a_speed_test_says_why() {
+    let (fake, driver, reach) = adopted().await;
+    fake.fail_at(Fault::Refuse("iperf".into()));
+    let refused = driver.serve_speed_test(&reach, PASSWORD).await.unwrap_err();
+    assert!(refused.0.contains("`iperf server` didn't start: % (after 'iperf'): Parse error"), "{refused}");
+    assert!(driver.serve_speed_test(&reach, "not-its-password").await.is_err());
 }

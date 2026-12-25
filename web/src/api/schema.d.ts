@@ -1196,6 +1196,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/speed-tests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List the speed tests: the internet's first, then one for each switch and access point the router
+         *     trusts, those it can't measure among them, with why. Each has the speed of its port, the test under
+         *     way, and what the last one measured.
+         */
+        get: operations["list_speed_tests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/speed-tests/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Run speed tests, one after the other. Each fills the line it measures for 10 to 20 seconds, so the
+         *     household notices. It answers as the first begins; follow them on the `speed_tests` topic. The
+         *     internet is measured against the `server` its test names, over plain HTTP: that server learns the
+         *     household's public IP address, when the test ran and how fast the line is. A switch or an access point
+         *     is measured with `iperf3`, which its first test installs there from its own package feed.
+         */
+        post: operations["run_speed_tests"];
+        /**
+         * Stop the test that runs, and those that wait. What each measured before stands. It answers the same
+         *     when none runs.
+         */
+        delete: operations["stop_speed_tests"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/speed-tests/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read one speed test. */
+        get: operations["get_speed_test"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/system": {
         parameters: {
             query?: never;
@@ -2444,6 +2509,35 @@ export interface components {
             item: {
                 spec: components["schemas"]["SetupSpec"];
                 status: components["schemas"]["SetupStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_SpeedTest: {
+            items: {
+                /**
+                 * @description `internet`, or the id of the switch or access point.
+                 * @example internet
+                 */
+                id: string;
+                status: components["schemas"]["SpeedTestStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description A speed test (#417): from the router to the internet (`internet`), or to a switch or an access point,
+             *     by its id. It fills the line it measures, so it runs only when someone asks
+             *     (`POST /speed-tests/run`).
+             */
+            item: {
+                /**
+                 * @description `internet`, or the id of the switch or access point.
+                 * @example internet
+                 */
+                id: string;
+                status: components["schemas"]["SpeedTestStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -4687,6 +4781,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_FloorPlans"] & {
             /** @enum {string} */
             topic: "floor_plans";
+        }) | (components["schemas"]["CollectionEvent_SpeedTest"] & {
+            /** @enum {string} */
+            topic: "speed_tests";
         }) | {
             /**
              * Format: int64
@@ -4757,6 +4854,127 @@ export interface components {
             /** @example otter-maple-canyon-ember-417 */
             password?: string | null;
         };
+        /** @description What a test measured. */
+        SpeedResult: {
+            /**
+             * Format: int32
+             * @description The time a round trip to the test server took, in microseconds; null for a switch or an access
+             *     point.
+             * @example 9200
+             */
+            delay_us?: number | null;
+            /**
+             * Format: int64
+             * @description Toward the household, in bits per second: from the internet to the router, or from the router to
+             *     the switch or access point. What TCP carried, without its headers: about 940 Mbit/s on a whole
+             *     gigabit port.
+             * @example 938000000
+             */
+            download_bps: number;
+            /** Format: date-time */
+            measured_at: string;
+            /**
+             * Format: int32
+             * @description The speed of the port then (`port_mbps`).
+             */
+            port_mbps?: number | null;
+            /**
+             * @description Whether a switch or an access point got less than half of its port's speed in either direction.
+             *     Never for the internet, whose line may be slower than the port.
+             */
+            slow: boolean;
+            /**
+             * Format: int64
+             * @description The other way, in bits per second.
+             * @example 941000000
+             */
+            upload_bps: number;
+        };
+        /** @description A test under way. */
+        SpeedRun: {
+            /**
+             * Format: int64
+             * @description How fast it goes now, in bits per second, while it measures the download or the upload.
+             */
+            bps?: number | null;
+            /**
+             * Format: int32
+             * @description The delay it measured already, in microseconds.
+             */
+            delay_us?: number | null;
+            /**
+             * Format: int64
+             * @description The download it measured already, in bits per second.
+             */
+            download_bps?: number | null;
+            phase: components["schemas"]["SpeedTestPhase"];
+        };
+        /**
+         * @description A speed test (#417): from the router to the internet (`internet`), or to a switch or an access point,
+         *     by its id. It fills the line it measures, so it runs only when someone asks
+         *     (`POST /speed-tests/run`).
+         */
+        SpeedTest: {
+            /**
+             * @description `internet`, or the id of the switch or access point.
+             * @example internet
+             */
+            id: string;
+            status: components["schemas"]["SpeedTestStatus"];
+        };
+        /**
+         * @description Why something can't be measured.
+         * @enum {string}
+         */
+        SpeedTestCannot: "model" | "not_adopted" | "offline" | "no_internet";
+        /** @description Every speed test. */
+        SpeedTestList: {
+            items: components["schemas"]["SpeedTest"][];
+        };
+        /**
+         * @description What a test under way is doing.
+         * @enum {string}
+         */
+        SpeedTestPhase: "waiting" | "starting" | "delay" | "download" | "upload";
+        /** @description What to measure. */
+        SpeedTestRun: {
+            /**
+             * @description The ids of the speed tests to run, in their order.
+             * @example [
+             *       "internet",
+             *       "3"
+             *     ]
+             */
+            targets: string[];
+        };
+        /**
+         * @description Whether it can be measured, how the test goes, and what the last one measured. Only the appliance
+         *     writes it.
+         */
+        SpeedTestStatus: {
+            cannot?: components["schemas"]["SpeedTestCannot"] | null;
+            /**
+             * @description Why the last test failed, for people; null once one starts, and after one that didn't.
+             * @example The test server didn't answer.
+             */
+            failure?: string | null;
+            last?: components["schemas"]["SpeedResult"] | null;
+            /**
+             * Format: int32
+             * @description The speed of the port it goes through, in Mbit/s: the WAN's, or the slowest known on the cables
+             *     from the router to the switch or access point. Null where none tells, and over Wi-Fi.
+             * @example 1000
+             */
+            port_mbps?: number | null;
+            run?: components["schemas"]["SpeedRun"] | null;
+            /**
+             * @description The server the internet is measured against, over plain HTTP. It learns the household's public IP
+             *     address, when a test ran and how fast the line is. Null for a switch or an access point: that
+             *     test never leaves the home.
+             * @example speed.cloudflare.com
+             */
+            server?: string | null;
+        };
         /**
          * @description A step of the first-boot wizard. The variants are in the wizard's order, and the order
          *     matters: a step after [`Step::Password`] needs the admin password to exist.
@@ -4806,7 +5024,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans" | "speed_tests";
         /**
          * @description Traffic over time, for a live chart: how much was sent and received in each slice of time, from
          *     the first the appliance counted until `now`. Slices are short lately and longer the older they
@@ -7857,6 +8075,142 @@ export interface operations {
             };
             /** @description The appliance is activated: first boot is over */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_speed_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeedTestList"];
+                };
+            };
+        };
+    };
+    run_speed_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpeedTestRun"];
+            };
+        };
+        responses: {
+            /** @description The tests, running or waiting */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeedTestList"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no such test (`no_speed_test`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description A test runs already (`testing`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description One can't be measured now (`cant_measure`), none is named (`no_targets`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    stop_speed_tests: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No test runs */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_speed_test: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `internet`, or the id of a switch or an access point */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpeedTest"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

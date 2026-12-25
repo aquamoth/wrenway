@@ -13,6 +13,7 @@ mod firmware;
 mod guard;
 mod ports;
 pub mod read;
+pub mod speed;
 pub mod table;
 pub mod ubus;
 pub mod wifi;
@@ -160,8 +161,13 @@ impl OpenWrt {
         if packages.is_empty() {
             return None;
         }
+        table::install(self.manager(reach), reach.at, self.key(reach.at), password.to_string(), packages)
+    }
+
+    /// A client of the ubus `reach` reaches that waits for its package manager.
+    fn manager(&self, reach: &Reach) -> Ubus {
         let web = Web::https_only(self.web, MANAGER_WAIT).through(reach.connector.clone()).pinned_to(reach.pin.clone());
-        table::install(Ubus::new(web), reach.at, self.key(reach.at), password.to_string(), packages)
+        Ubus::new(web)
     }
 
     /// Surveys an already-signed-in factory session for its firmware and first-boot layout.
@@ -187,6 +193,8 @@ impl Driver for OpenWrt {
             restores_hand_edits: true,
             reads_clients: true,
         });
+        // Not the switch below: its chip forwards at the cable's speed, which its processor doesn't come near.
+        ap.speed_test = true;
 
         let mut router = ap.clone();
         router.pattern = ModelPattern::exact(MODEL_ROUTER);
@@ -421,6 +429,10 @@ impl Driver for OpenWrt {
         let password = creds.admin_password.as_deref().filter(|_| creds.trusted && !creds.at_factory)?;
         let mut ubus = self.signed_in(reach, password).await.ok()?;
         read::read_ports(&mut ubus, reach.at).await.ok()
+    }
+
+    async fn serve_speed_test(&self, reach: &Reach, password: &str) -> Result<u16, Failure> {
+        speed::serve(self, reach, password).await
     }
 
     async fn watch(&self, reach: &Reach, creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {

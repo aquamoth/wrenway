@@ -17,7 +17,7 @@ use wrenway_hal::Lease;
 
 use crate::{
     observations::{SeenDevice, SeenInfrastructure},
-    resources::{Revision, RevisionId, RevisionStatus},
+    resources::{Revision, RevisionId, RevisionStatus, SpeedResult},
     snmp::Found,
     state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, PluginId, PluginVersion, State, WizardPlace},
 };
@@ -303,6 +303,13 @@ pub trait Store: Send {
         &mut self,
         held: &std::collections::BTreeMap<InfrastructureId, crate::wiring::Link>,
     ) -> Result<(), StoreError>;
+
+    // ---- speed tests, apart from the state (#417) ----
+
+    /// What the last speed test of each target measured: `internet`, or a switch's or an access point's id.
+    fn speed_results(&self) -> Result<std::collections::BTreeMap<String, SpeedResult>, StoreError>;
+    /// Keeps `result` as `target`'s, in place of the one before.
+    fn save_speed_result(&mut self, target: &str, result: &SpeedResult) -> Result<(), StoreError>;
 
     // ---- plugins, apart from the state (#368) ----
 

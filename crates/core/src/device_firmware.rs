@@ -242,6 +242,7 @@ mod tests {
             ports: Default::default(),
             managed_on: Default::default(),
             poe: false,
+            speed_test: false,
         }
     }
 

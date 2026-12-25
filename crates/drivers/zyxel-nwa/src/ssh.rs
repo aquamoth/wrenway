@@ -320,6 +320,20 @@ impl Shell {
         Ok(cli::answer_of(command, &text))
     }
 
+    /// Runs `command`, which gives no prompt back while it goes on, until it printed `mark` or came
+    /// back to a prompt: what it printed.
+    pub async fn start_running(&mut self, command: &str, mark: &str) -> Result<String, Failure> {
+        let failed = |e: Error| e.failure(&format!("`{command}` got no answer"));
+        self.send(command).await.map_err(failed)?;
+        self.goes_on_until(mark, self.answer).await.map_err(failed)
+    }
+
+    /// Waits up to `wait` until the command that goes on printed `mark` or came back to a prompt: what it
+    /// printed meanwhile.
+    pub async fn goes_on_until(&mut self, mark: &str, wait: Duration) -> Result<String, Error> {
+        self.read_until(wait, |t| t.contains(mark) || cli::prompt(&cli::without_notices(t)).is_some()).await
+    }
+
     /// Ends the session.
     pub async fn close(self) {
         let _ = self.channel.close().await;

@@ -17,6 +17,9 @@
 //! image put in its root is checked and installed, and it restarts into it, dropping what wasn't
 //! saved as a restart does.
 //!
+//! Its own `iperf3` server (#417), `iperf server` at the privileged prompt, stands until its session ends,
+//! as in `transcripts/v7.12-acge.1/iperf.txt`, and takes a run a moment after it started. Nothing listens.
+//!
 //! It records what was typed ([`ZyxelNwa::log`]) and
 //! can be told to refuse a command or to behave otherwise ([`Fault`]).
 
@@ -38,6 +41,9 @@ use russh::{
 const FACTORY: &str = include_str!("../../drivers/zyxel-nwa/transcripts/v7.10-acge.4/factory-running.txt");
 /// The parse error the unit gives for a command it doesn't know.
 const PARSE_ERROR: &str = "% (after '{}'): Parse error\nretval = -1\nERROR: Parse error/command not found!";
+
+/// How long after its `iperf3` server started its first run is over.
+const RUN: Duration = Duration::from_millis(300);
 
 /// Something to make the fake do otherwise than the unit did in the captures.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -118,6 +124,9 @@ struct Inner {
     /// Its firmware, as `show version` tells it.
     version: String,
     ftp: ftp::Server,
+    /// Whether its `iperf3` server stands, and how often it did.
+    iperf: bool,
+    iperf_starts: u32,
     /// How long a restart for an upgrade takes, and until when it is down for one.
     restart_takes: Duration,
     down_until: Option<Instant>,
@@ -228,6 +237,8 @@ impl ZyxelNwa {
                 on_management: None,
                 version: "V7.10(ACGE.4)".into(),
                 ftp: ftp::Server::default(),
+                iperf: false,
+                iperf_starts: 0,
                 restart_takes: Duration::from_millis(300),
                 down_until: None,
             })),
@@ -371,6 +382,27 @@ impl ZyxelNwa {
         self.inner().ftp.active
     }
 
+    /// Whether its `iperf3` server stands.
+    pub fn iperf_stands(&self) -> bool {
+        self.inner().iperf
+    }
+
+    /// How many times its `iperf3` server started.
+    pub fn iperf_starts(&self) -> u32 {
+        self.inner().iperf_starts
+    }
+
+    /// Starts its `iperf3` server, unless one stands or it refuses to: whether it did.
+    fn starts_iperf(&self) -> bool {
+        let mut inner = self.inner();
+        let refused =
+            inner.faults.iter().any(|f| matches!(f, Fault::Refuse(p) if "iperf server".starts_with(p.as_str())));
+        let starts = !inner.iperf && !refused;
+        inner.iperf |= starts;
+        inner.iperf_starts += u32::from(starts);
+        starts
+    }
+
     /// Installs the image of `version`: it goes down, and is back on it, what wasn't saved gone.
     fn upgrades_to(&self, version: &str) {
         let mut inner = self.inner();
@@ -488,7 +520,8 @@ impl ZyxelNwa {
             let config = config.clone();
             tokio::spawn(async move {
                 let generation = unit.inner().generation;
-                let handler = Connection { unit, mode: Mode::Login, line: String::new(), generation, new: None };
+                let handler =
+                    Connection { unit, mode: Mode::Login, line: String::new(), generation, new: None, iperf: false };
                 if let Ok(running) = server::run_stream(config, stream, handler).await {
                     let _ = running.await;
                 }
@@ -548,6 +581,11 @@ impl ZyxelNwa {
             (Mode::Privileged, ["configure", "terminal"]) => {
                 *mode = Mode::Config;
                 (String::new(), false)
+            }
+            // One that starts is the session's ([`Connection`]).
+            (Mode::Privileged, ["iperf", "server"]) if inner.iperf => {
+                let why = "iperf3: error - unable to start listener for connections: Address in use\niperf3: exiting";
+                (why.into(), false)
             }
             (Mode::Privileged, ["show", "running-config"]) => ("% Insufficient privilege".into(), false),
             (Mode::Config, ["show", "running-config"]) => (render(&inner.running.config), false),
@@ -816,6 +854,16 @@ struct Connection {
     generation: u64,
     /// The new password typed once at the forced change, waiting for its confirmation.
     new: Option<String>,
+    /// The `iperf3` server stands in this session.
+    iperf: bool,
+}
+
+impl Drop for Connection {
+    fn drop(&mut self) {
+        if self.iperf {
+            self.unit.inner().iperf = false;
+        }
+    }
 }
 
 impl Connection {
@@ -983,6 +1031,24 @@ impl server::Handler for Connection {
                 continue;
             }
             if self.unit.misses(&typed) {
+                continue;
+            }
+            if self.iperf {
+                continue;
+            }
+            if self.mode == Mode::Privileged && typed.trim() == "iperf server" && self.unit.starts_iperf() {
+                self.iperf = true;
+                let takes = |n: u32| {
+                    let rule = "-".repeat(59);
+                    crlf(&format!("{rule}\nServer listening on 5201 (test #{n})\n{rule}\n")).into_bytes()
+                };
+                session.data(channel, crlf(&format!("{typed}\n")).into_bytes())?;
+                session.data(channel, takes(1))?;
+                let handle = session.handle();
+                tokio::spawn(async move {
+                    tokio::time::sleep(RUN).await;
+                    let _ = handle.data(channel, takes(2)).await;
+                });
                 continue;
             }
             let leaving = typed.trim() == "exit" && matches!(self.mode, Mode::Sub(..));

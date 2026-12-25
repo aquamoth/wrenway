@@ -85,21 +85,16 @@ pub async fn read(
     if !missing(ubus, at, &READER).await?.is_empty() {
         return Ok(None);
     }
-    keep_command(ubus, at, key).await?;
-    let mut luci = ubus.web.alongside();
-    let fields = form(&[("luci_username", crate::ROOT), ("luci_password", password)]);
-    luci.request(at, "POST", LUCI, Some(&fields)).await?;
-    let answer = luci
-        .request(at, "GET", &format!("{LUCI}admin/system/commands/run/{COMMAND}"), None)
-        .await?
-        .ok_or_else(|| Failure::new("its forwarding table: LuCI gave no answer"))?;
-    let ran: Value = serde_json::from_str(answer.trim())
-        .map_err(|_| Failure::new("its forwarding table: LuCI didn't run the command"))?;
-    if ran["exitcode"] != 0 {
-        return Err(Failure::new(format!("its forwarding table: {LINE} failed: {}", ran["stderr"])));
+    if !is_kept(ubus, at, &TABLE).await? {
+        let changing = changing(key);
+        let Ok(_changing) = changing.try_lock() else {
+            return Err(Failure::new("its forwarding table's command waits while its settings change"));
+        };
+        keep(ubus, at, &TABLE).await?;
     }
-    let table: Value = serde_json::from_str(ran["stdout"].as_str().unwrap_or_default())
-        .map_err(|_| Failure::new(format!("its forwarding table: {LINE} told no JSON")))?;
+    let told = run(ubus, at, password, &TABLE).await?;
+    let table: Value =
+        serde_json::from_str(&told).map_err(|_| Failure::new(format!("its forwarding table: {LINE} told no JSON")))?;
     let learned = learned(&table);
     if learned.is_empty() {
         return Err(Failure::new(format!("its forwarding table: {LINE} told no address learned")));
@@ -107,32 +102,62 @@ pub async fn read(
     Ok(Some(learned))
 }
 
-/// Keeps [`COMMAND`] in `luci` as [`LINE`], private and taking no arguments, saved: written again
-/// where it differs, unless the switch's settings are changing meanwhile.
-async fn keep_command(ubus: &mut Ubus, at: Ipv4Addr, key: SocketAddrV4) -> Result<(), Failure> {
-    let kept = section(ubus, at, "luci", COMMAND).await?;
+/// A command the router keeps in `luci`, for LuCI's Custom Commands to run.
+pub struct Command {
+    /// The name of its section.
+    pub section: &'static str,
+    /// What LuCI lists it as.
+    pub name: &'static str,
+    pub line: &'static str,
+    /// What it is for, for a failure's words.
+    pub what: &'static str,
+}
+
+/// [`LINE`], kept as [`COMMAND`].
+const TABLE: Command =
+    Command { section: COMMAND, name: "Forwarding table (Wrenway)", line: LINE, what: "its forwarding table" };
+
+/// Whether `command` is kept in `luci` as it is to be, private and taking no arguments.
+pub async fn is_kept(ubus: &mut Ubus, at: Ipv4Addr, command: &Command) -> Result<bool, Failure> {
     let unset = |s: &Value, option: &str| s.get(option).is_none_or(|v| v == "0");
-    if kept
-        .as_ref()
-        .is_some_and(|s| s[".type"] == "command" && s["command"] == LINE && unset(s, "public") && unset(s, "param"))
-    {
-        return Ok(());
+    let kept = section(ubus, at, "luci", command.section).await?;
+    Ok(kept.is_some_and(|s| {
+        s[".type"] == "command" && s["command"] == command.line && unset(&s, "public") && unset(&s, "param")
+    }))
+}
+
+/// Keeps `command` in `luci`, saved, in place of what its section holds: with [`changing`] held.
+pub async fn keep(ubus: &mut Ubus, at: Ipv4Addr, command: &Command) -> Result<(), Failure> {
+    let failed = |e: Error| e.failure(&format!("couldn't keep the command for {}", command.what));
+    if section(ubus, at, "luci", command.section).await?.is_some() {
+        ubus.call(at, "uci", "delete", json!({ "config": "luci", "section": command.section }))
+            .await
+            .map_err(failed)?;
     }
-    let changing = changing(key);
-    let Ok(_changing) = changing.try_lock() else {
-        return Err(Failure::new("its forwarding table's command waits while its settings change"));
-    };
-    let failed = |e: Error| e.failure("couldn't keep its forwarding table's command");
-    if kept.is_some() {
-        ubus.call(at, "uci", "delete", json!({ "config": "luci", "section": COMMAND })).await.map_err(failed)?;
-    }
-    let values = json!({ "name": "Forwarding table (Wrenway)", "command": LINE });
-    ubus.call(at, "uci", "add", json!({ "config": "luci", "type": "command", "name": COMMAND, "values": values }))
-        .await
-        .map_err(failed)?;
+    let values = json!({ "name": command.name, "command": command.line });
+    let add = json!({ "config": "luci", "type": "command", "name": command.section, "values": values });
+    ubus.call(at, "uci", "add", add).await.map_err(failed)?;
     // Saved at once, as the Wi-Fi is: root may apply, not commit, and nothing waits on a rollback.
     ubus.call(at, "uci", "apply", json!({ "rollback": false })).await.map_err(failed)?;
     Ok(())
+}
+
+/// Runs the kept `command`, LuCI signed in to as root with `password`: what it told.
+pub async fn run(ubus: &Ubus, at: Ipv4Addr, password: &str, command: &Command) -> Result<String, Failure> {
+    let Command { section, line, what, .. } = command;
+    let mut luci = ubus.web.alongside();
+    let fields = form(&[("luci_username", crate::ROOT), ("luci_password", password)]);
+    luci.request(at, "POST", LUCI, Some(&fields)).await?;
+    let answer = luci
+        .request(at, "GET", &format!("{LUCI}admin/system/commands/run/{section}"), None)
+        .await?
+        .ok_or_else(|| Failure::new(format!("{what}: LuCI gave no answer")))?;
+    let ran: Value = serde_json::from_str(answer.trim())
+        .map_err(|_| Failure::new(format!("{what}: LuCI didn't run the command")))?;
+    if ran["exitcode"] != 0 {
+        return Err(Failure::new(format!("{what}: {line} failed: {}", ran["stderr"])));
+    }
+    Ok(ran["stdout"].as_str().unwrap_or_default().to_string())
 }
 
 /// What `bridge -j fdb show` (`table`) tells each front port learned, each hardware address once: an
@@ -199,7 +224,8 @@ pub fn install(
     }))
 }
 
-async fn installing(
+/// Installs `packages`, and waits until they are in, or why they aren't: with [`changing`] held.
+pub async fn installing(
     ubus: &mut Ubus,
     at: Ipv4Addr,
     password: &str,

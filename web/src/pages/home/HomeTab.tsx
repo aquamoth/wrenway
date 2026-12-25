@@ -1,6 +1,6 @@
 // The Home tab, grown from variant A of prototype/daily-phone-ui: the router's own version first,
 // while there is something to say or do (FirmwareCards.tsx), a card for the devices, a card for
-// the devices in Untrusted while there are any, both of those the web UI shows (devices/shown.ts), one for the traffic (#386), and tiles for daily jobs, all live: the Wi-Fi (once
+// the devices in Untrusted while there are any, both of those the web UI shows (devices/shown.ts), one for the traffic (#386), one for the speed tests (#417), and tiles for daily jobs, all live: the Wi-Fi (once
 // there is one), Family and History, side by side in one row. Each card is a file of its own, listed
 // here in the order the tab shows them; a card or tile for something new goes in the same way.
 import type { TabProps } from '../../daily/tab'
@@ -9,6 +9,7 @@ import { useShownDevices } from '../../devices/shown'
 import { DevicesCard } from './DevicesCard'
 import { FirmwareCards } from './FirmwareCards'
 import { HistoryTile } from './HistoryTile'
+import { SpeedCard } from './SpeedCard'
 import { TrafficCard } from './TrafficCard'
 import { UntrustedCard } from './UntrustedCard'
 import { WifiTile } from './WifiTile'
@@ -22,6 +23,7 @@ export function HomeTab({ go }: TabProps) {
       {devices && <DevicesCard devices={devices} go={go} />}
       {devices && <UntrustedCard devices={devices} />}
       <TrafficCard />
+      <SpeedCard />
       <div className="mt-6 grid auto-cols-fr grid-flow-col gap-3">
         <WifiTile />
         <Tile icon="👪" label="Family" onClick={() => go('family')} />

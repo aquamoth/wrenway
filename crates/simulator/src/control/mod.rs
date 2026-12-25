@@ -15,6 +15,7 @@ pub mod plugins;
 pub mod ports;
 pub mod releases;
 pub mod snmp;
+pub mod speed_tests;
 
 use std::sync::Arc;
 
@@ -35,6 +36,7 @@ pub struct Control {
     plugins: plugins::PluginsInterface,
     releases: releases::ReleasesInterface,
     makers: makers::MakersInterface,
+    speed_tests: speed_tests::SpeedTestsInterface,
 }
 
 impl Control {
@@ -49,7 +51,8 @@ impl Control {
             firmware: firmware::FirmwareInterface(world.clone()),
             plugins: plugins::PluginsInterface(world.clone()),
             releases: releases::ReleasesInterface(world.clone()),
-            makers: makers::MakersInterface(world),
+            makers: makers::MakersInterface(world.clone()),
+            speed_tests: speed_tests::SpeedTestsInterface(world),
         }
     }
 }

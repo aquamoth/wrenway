@@ -127,6 +127,14 @@ struct OpenWrtSwitch {
     task: tokio::task::JoinHandle<()>,
 }
 
+/// What a speed test measures (`speed-test`).
+#[derive(Debug, Clone, Copy)]
+pub struct Measures {
+    pub download_bps: u64,
+    pub upload_bps: u64,
+    pub delay_us: u32,
+}
+
 /// Where something is plugged in behind a switch or an access point the simulator runs: that one's
 /// hardware address, and its port (none: on an access point's Wi-Fi).
 pub type Behind = (String, Option<u32>);
@@ -297,6 +305,9 @@ struct Inner {
     openwrt: Vec<OpenWrtSwitch>,
     /// The Zyxel NWA access points it runs (`zyxel-nwa`), in the order they started.
     zyxel_nwa: Vec<ZyxelUnit>,
+    /// What the speed tests measure, or why they fail, by `internet` or a hardware address, as
+    /// `speed-test` set it.
+    speed_tests: BTreeMap<String, Result<Measures, String>>,
     /// How many Zyxel NWAs it started: the next one listens at the address after theirs.
     zyxel_started: u32,
 }
@@ -344,6 +355,7 @@ impl Default for Inner {
             openwrt: Vec::new(),
             zyxel_nwa: Vec::new(),
             zyxel_started: 0,
+            speed_tests: BTreeMap::new(),
         }
     }
 }
@@ -843,6 +855,7 @@ impl World {
     pub async fn answer_openwrt(
         self: &Arc<Self>,
         hardware_address: &str,
+        wifi_router: bool,
         box_port: Option<u32>,
         on: Option<Behind>,
     ) -> std::io::Result<(Ipv4Addr, Option<u32>)> {
@@ -859,6 +872,9 @@ impl World {
                 // A real one puts its changes back within 90 seconds unless confirmed; the fake too.
                 let switch = wrenway_fakes::openwrt::OpenWrt::first_boot().keeping_time();
                 switch.restarts_in(UPGRADES_IN);
+                if wifi_router {
+                    switch.lay_out_as_wifi_router();
+                }
                 let task = tokio::spawn(switch.clone().serve_https(listener));
                 let (world, item) = (Arc::downgrade(self), hardware_address.to_string());
                 switch.on_management(move |vlan| {
@@ -1682,6 +1698,28 @@ impl World {
     /// The disk the last install was made onto, once the box restarted from it.
     pub fn installed_on(&self) -> Option<String> {
         self.lock().installed_on.clone()
+    }
+
+    // ---- speed tests ----
+
+    /// A speed test of `target`, `internet` or a hardware address, `measures` this from now on, or fails.
+    pub fn set_speed_test(&self, target: &str, measures: Result<Measures, String>) {
+        self.lock().speed_tests.insert(target.into(), measures);
+    }
+
+    /// What a speed test of the internet measures, or why it fails.
+    pub fn internet_speed(&self) -> Result<Measures, String> {
+        let told = self.lock().speed_tests.get("internet").cloned();
+        told.unwrap_or(Ok(Measures { download_bps: 250_000_000, upload_bps: 100_000_000, delay_us: 9_000 }))
+    }
+
+    /// What a speed test of the OpenWrt at `address` measures, or why it fails: nothing else serves one.
+    pub fn node_speed(&self, address: &str) -> Result<Measures, String> {
+        let inner = self.lock();
+        let node = inner.openwrt.iter().find(|o| o.address.to_string() == address);
+        let node = node.ok_or("no_answer: nothing serves a test there")?;
+        let told = inner.speed_tests.get(&node.hardware_address).cloned();
+        told.unwrap_or(Ok(Measures { download_bps: 940_000_000, upload_bps: 940_000_000, delay_us: 0 }))
     }
 
     // ---- upgrades: the box's two slots and the upgrade files on its sticks ----
@@ -2963,7 +3001,7 @@ mod tests {
         let world = Arc::new(world().with_switch_web(https, 0));
         let (_, mut live) = world.observe();
 
-        let (address, port) = world.answer_openwrt(OPENWRT, Some(2), None).await.unwrap();
+        let (address, port) = world.answer_openwrt(OPENWRT, false, Some(2), None).await.unwrap();
         assert_eq!((address, port), (FIRST_OPENWRT_ADDRESS, Some(2)));
         let observed: Vec<Observation> = std::iter::from_fn(|| live.try_recv().ok()).collect();
         assert!(observed.contains(&Observation::presence(Presence::online(OPENWRT, None))), "at no address");

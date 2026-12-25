@@ -16,7 +16,7 @@ use super::{Connection, Endpoint, names};
 use crate::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
     InstallPhase, InstallProgress, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, Time, UpgradeProgress,
+    Reachability, Relay, SpeedProgress, Time, UpgradeProgress,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -330,6 +330,20 @@ impl Hal for VarlinkHal {
     async fn cancel_upgrade(&self) -> Result<(), HalError> {
         let _: Value = self.call(&format!("{}.CancelUpgrade", names::INSTALL), json!({})).await?;
         Ok(())
+    }
+
+    async fn internet_speed(&self) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        self.streamed(&format!("{}.Internet", names::SPEED), json!({})).await
+    }
+
+    async fn node_speed(
+        &self,
+        address: &str,
+        port: u16,
+        upload: bool,
+    ) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
+        let parameters = json!({ "address": address, "port": port, "upload": upload });
+        self.streamed(&format!("{}.Node", names::SPEED), parameters).await
     }
 }
 
