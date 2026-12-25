@@ -3,7 +3,7 @@
 //! the box can only have from the connection's opening or from the device's lookup.
 
 use wrenway_behaviour::{Core, Direction, INTERNET, ISP_DNS, SPEED_SERVER, Testbed};
-use wrenway_hal::{Hal, Reachability, ServerCounters};
+use wrenway_hal::{Hal, NameFilter, NameFilters, Reachability, ServerCounters};
 
 use crate::counters::{HOME, LAPTOP, MOVED, TABLET, is_about, plug_laptop, plug_tablet, reachability, the_box};
 
@@ -61,6 +61,23 @@ async fn a_name_looked_up_at_a_server_on_the_internet_is_known_too_and_a_server_
     let named = bed.transfer(&tablet, Direction::Download, MOVED).await;
     let counted = core.server_counters().await.unwrap();
     assert!(is_about(of(&counted, TABLET, SPEED_SERVER).1, named), "{counted:?}");
+}
+
+#[tokio::test]
+async fn a_filtered_groups_lookups_are_known_too_whichever_resolver_its_device_asks() {
+    let bed = Testbed::start().await;
+    let core = the_box(&bed).await;
+    let tablet = plug_tablet(&bed).await;
+    let filter = NameFilter { groups: vec!["home".into()], refused: "bad.example.com".into(), ..NameFilter::default() };
+    core.apply_name_filters(NameFilters { filters: vec![filter] }).await.unwrap();
+    counts(&core, &[TABLET], &[], &["home"]).await;
+
+    for asked in [HOME, ISP_DNS[0]] {
+        bed.look_up(&tablet, asked, SPEED_SERVER).await.unwrap();
+        let down = bed.transfer(&tablet, Direction::Download, MOVED).await;
+        let counted = core.server_counters().await.unwrap();
+        assert!(is_about(of(&counted, TABLET, SPEED_SERVER).1, down), "asked {asked}: {counted:?}");
+    }
 }
 
 #[tokio::test]
