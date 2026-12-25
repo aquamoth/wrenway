@@ -1,10 +1,11 @@
 ---
-// The mark and the name (public/brand has them as files).
+// The mark and the name (public/brand has them as files). It stands on dark ground, in the
+// navigation and the footer.
 import Mark from './Mark.astro'
 interface Props { class?: string }
 const { class: cls } = Astro.props
 ---
-<span class:list={['inline-flex items-center gap-2', cls]}>
-  <Mark class="h-[2.35rem] w-auto" />
+<span class:list={['inline-flex items-center gap-2.5', cls]}>
+  <Mark on="dark" small class="h-[2.6rem] w-auto" />
   <span class="text-[1.5rem] leading-none font-bold tracking-[-0.02em]">Wrenway</span>
 </span>
