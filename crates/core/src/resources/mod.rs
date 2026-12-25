@@ -12,6 +12,7 @@ mod icons;
 mod infrastructure;
 mod jobs;
 mod links;
+mod open_door;
 mod plugins;
 mod revisions;
 mod schedules;
@@ -37,10 +38,11 @@ pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{
     Adoption, AdoptionState, Check, CheckFailure, CheckReason, DeviceUpgrade, HandSetup, Infrastructure,
     InfrastructureStatus, MacAuthentication, NewerFirmware, Port, PortRole, PortsStatus, RadioStatus, Spec as ItemSpec,
-    UntestedAdoption, UntestedKind, WifiCapabilities, WifiFeatureSupport,
+    WifiCapabilities, WifiFeatureSupport,
 };
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
+pub use open_door::{OpenDoor, OpenDoorSpec, OpenDoorStatus};
 pub use plugins::{
     Plugin, PluginFilter, PluginFilterStage, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays,
     PluginSetting, PluginSettingKind, PluginSpec, PluginStage, PluginStatus, PluginStep, PluginSuccessor, PluginUndone,

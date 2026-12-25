@@ -32,6 +32,13 @@ trial (#156).
 
 Still to capture from this version: the login page (`cmd=0`), and the communities with a second row.
 
+## `v2.90-aazi.4`
+
+The same GS1900-10HP on `V2.90(AAZI.4) | 11/11/2026`, factory reset, over HTTPS (#449): the pages an
+adoption uses, `30`, `31`, `2572`, `2573`, `516` and `5889`. They are V2.90(AAZI.3)'s to the letter,
+which a test holds them to. Its `5888` and `774` were the same too, `773` but for the power drawn, and
+`5903` and `5905` but for the images and which one runs.
+
 ## Another firmware version
 
 Capture the same pages from a unit on it, replace the tokens and addresses as above, put them in a

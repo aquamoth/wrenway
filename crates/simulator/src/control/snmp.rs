@@ -267,7 +267,8 @@ impl SnmpInterface {
     /// 10 ports, its uplink port 10, plugged in as `answer` says: its system group, firmware, VLANs
     /// and `public` read-write as the factory leaves them, so the core offers to adopt it (#205); and
     /// its web UI on the simulator's switch web ports, which the core adopts it through. Its
-    /// management moving onto a VLAN by its web UI is heard there.
+    /// management moving onto a VLAN by its web UI is heard there. It tells it runs `firmware`, or
+    /// the version adoption was tested on.
     async fn gs1900(
         &self,
         ip_address: String,
@@ -275,6 +276,7 @@ impl SnmpInterface {
         box_port: Option<u32>,
         on: Option<String>,
         on_port: Option<u32>,
+        firmware: Option<String>,
     ) -> Result<Answered, SnmpError> {
         let (address, hardware_address, on) =
             factory_switch(ip_address, hardware_address, box_port, on, on_port, &self.0)?;
@@ -291,7 +293,7 @@ impl SnmpInterface {
         };
         let answering = self
             .0
-            .answer_gs1900(address, answering, box_port)
+            .answer_gs1900(address, answering, box_port, firmware.as_deref())
             .await
             .map_err(|e| SnmpError::CantAnswer { reason: e.to_string() })?;
         println!("answering as a factory GS1900: {}", serde_json::to_string(&answering).unwrap_or_default());
@@ -571,6 +573,7 @@ pub trait SnmpProxy {
         box_port: Option<u32>,
         on: Option<&str>,
         on_port: Option<u32>,
+        firmware: Option<&str>,
     ) -> zlink::Result<Result<Answered, SnmpError>>;
     async fn gs108t(
         &mut self,

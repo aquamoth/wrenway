@@ -1,5 +1,5 @@
-//! The engine's tests: adoption (#205). A device is offered only when it may be; untested models
-//! and firmware are offered with a warning and need an explicit go-ahead; an adoption runs its
+//! The engine's tests: adoption (#205). A device is offered only when it may be, one of a
+//! model nobody tried as any other; an adoption runs its
 //! driver's declared steps in order and commits only at its end; one that fails at any step stops
 //! there, saves nothing and recovers; a non-SNMP access point driver fits with no SNMP reader and
 //! no switch steps; and the admin password it picks is kept but never logged.
@@ -16,7 +16,7 @@ use crate::{
         StepOutcome, StepSpec, Survey, WifiCapabilities,
     },
     readings::{ItemReading, Learned, ReadPort},
-    resources::{AdoptionState, Check, CheckReason, JobState, UntestedKind, WifiFeatureSupport},
+    resources::{AdoptionState, Check, CheckReason, JobState, WifiFeatureSupport},
     state::{State, WifiSpec},
 };
 
@@ -247,10 +247,10 @@ impl Session for FakeSession {
 /// An engine that found a factory GS1900 on the box's port 3, with a desktop behind it on its port
 /// 1 and the tablet alone on the box's port 2 (which it learned on its uplink, port 8), and read it:
 /// trusted, reached by cable. Gives the switch's id.
-async fn a_factory_switch(fresh: bool, model: &str, firmware: &str) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
+async fn a_factory_switch(fresh: bool, model: &str) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
     let bench = Arc::new(Bench {
         fresh: Mutex::new(fresh),
-        firmware: Mutex::new(firmware.into()),
+        firmware: Mutex::new(FIRMWARE.into()),
         model: Mutex::new(model.into()),
         ..Bench::default()
     });
@@ -267,7 +267,7 @@ async fn a_factory_switch(fresh: bool, model: &str, firmware: &str) -> (Arc<Engi
 }
 
 async fn a_factory_gs1900(fresh: bool) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
-    a_factory_switch(fresh, "GS1900-10HP", FIRMWARE).await
+    a_factory_switch(fresh, "GS1900-10HP").await
 }
 
 fn adoption_of(engine: &Engine, id: &InfrastructureId) -> Option<Box<crate::resources::Adoption>> {
@@ -292,36 +292,24 @@ pub(super) async fn a_trusted_cabled_gs1900_at_its_factory_settings_is_offered_a
     assert!(bench.calls().contains(&format!("survey {AT}")), "read with public for adoption");
     let adoption = adoption_of(&engine, &id).expect("offered");
     assert_eq!((adoption.state, adoption.firmware.as_deref()), (AdoptionState::Offered, Some(FIRMWARE)));
-    assert_eq!(adoption.untested, None);
     assert!(engine.infrastructure_item(&id).unwrap().status.adoptable);
 
     let (engine, _, id) = a_factory_gs1900(false).await;
     let adoption = adoption_of(&engine, &id).expect("said why not");
     assert_eq!(adoption.state, AdoptionState::NeedsFactoryReset);
     assert!(!engine.infrastructure_item(&id).unwrap().status.adoptable);
-    let refused = engine.adopt(&id, None, false).await.unwrap_err();
+    let refused = engine.adopt(&id, None).await.unwrap_err();
     assert!(matches!(refused, Error::Refused(r) if r.code() == "not_adoptable"));
 }
 
 #[tokio::test]
-pub(super) async fn untested_model_and_firmware_require_explicit_go_ahead_then_adopt() {
-    for (model, firmware, kind) in [
-        ("GS1900-10HP", "V2.80(AAZI.1) | 01/02/2024", UntestedKind::UntestedFirmware),
-        ("GS1900-24", FIRMWARE, UntestedKind::UntestedModel),
-    ] {
-        let (engine, _, id) = a_factory_switch(true, model, firmware).await;
-        let adoption = adoption_of(&engine, &id).expect("offered with warning");
-        assert_eq!(adoption.state, AdoptionState::Offered);
-        assert_eq!(adoption.untested.as_ref().map(|u| u.kind), Some(kind));
-
-        let refused = engine.adopt(&id, None, false).await.unwrap_err();
-        assert!(matches!(refused, Error::Refused(ref r) if r.code() == "confirm_untested"), "{refused:?}");
-
-        let job = engine.adopt(&id, None, true).await.unwrap();
-        let job = ended(&engine, &job.id).await;
-        assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
-        assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopted);
-    }
+pub(super) async fn a_model_nobody_tried_is_offered_and_adopted_as_any_other() {
+    let (engine, _, id) = a_factory_switch(true, "GS1900-24").await;
+    assert_eq!(adoption_of(&engine, &id).expect("offered").state, AdoptionState::Offered);
+    let job = engine.adopt(&id, None).await.unwrap();
+    let job = ended(&engine, &job.id).await;
+    assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
+    assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopted);
 }
 
 #[tokio::test]
@@ -344,14 +332,14 @@ pub(super) async fn an_adoption_runs_every_step_in_order_saves_last_and_keeps_th
     let vlan = engine.store().state().unwrap().infrastructure_network.unwrap().vlan;
 
     let (job, log) = logged(async {
-        let job = engine.adopt(&id, super::heard::root(), false).await.unwrap();
+        let job = engine.adopt(&id, super::heard::root()).await.unwrap();
         assert_eq!((job.status.kind, job.status.item.as_ref()), (JobKind::Adopt, Some(&id)));
         assert_eq!(job.status.steps.len(), 9);
         assert_eq!(job.status.steps[0].id, "way_up");
         assert_eq!(job.status.steps[7].id, "reached");
         assert_eq!(job.status.steps[8].id, "save");
         assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopting);
-        assert!(matches!(engine.adopt(&id, None, false).await, Err(Error::Refused(r)) if r.code() == "adopting"));
+        assert!(matches!(engine.adopt(&id, None).await, Err(Error::Refused(r)) if r.code() == "adopting"));
         ended(&engine, &job.id).await
     })
     .await;
@@ -405,7 +393,7 @@ pub(super) async fn an_adoption_that_fails_at_any_step_stops_there_saves_nothing
         *bench.fails_at.lock().unwrap() = Some(step.into());
         bench.calls.lock().unwrap().clear();
 
-        let job = engine.adopt(&id, None, false).await.unwrap();
+        let job = engine.adopt(&id, None).await.unwrap();
         let job = ended(&engine, &job.id).await;
 
         assert_eq!(job.status.state, JobState::Failed, "{step}");
@@ -429,7 +417,7 @@ pub(super) async fn a_switch_that_isnt_as_its_driver_knows_it_is_left_as_it_was(
     *bench.fails_at.lock().unwrap() = Some("inspect".into());
     bench.calls.lock().unwrap().clear();
 
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     let job = ended(&engine, &job.id).await;
 
     assert_eq!(job.status.state, JobState::Failed);
@@ -445,7 +433,7 @@ pub(super) async fn a_switch_that_isnt_as_its_driver_knows_it_is_left_as_it_was(
 #[tokio::test]
 pub(super) async fn the_admin_password_outlives_a_rollback_to_before_the_adoption() {
     let (engine, _bench, id) = a_factory_gs1900(true).await;
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
     let kept = engine.store().state().unwrap().adopted.clone();
     let state = adoption::kept_from(State::default(), &engine.store().state().unwrap());
@@ -622,7 +610,7 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
     let adoption = adoption_of(&engine, &id).expect("offered");
     assert_eq!(adoption.state, AdoptionState::Offered);
 
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(
         job.status.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
         ["way_up", "inspect", "password", "management", "reached", "save"],
@@ -673,11 +661,13 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
 }
 
 /// The same access point, whose Wi-Fi puts each device on its group's VLAN by the list the router
-/// hands it (#434), as an OpenWrt with its factory packages does: every Wi-Fi it was set to, and
-/// whether a hand changed it since the last.
+/// hands it (#434), as an OpenWrt with its factory packages does: every Wi-Fi it was set to, the
+/// stations it was last told to take off, as one that asks RADIUS does, and whether a hand changed
+/// it since the last.
 struct ListApDriver {
     ap: SshApDriver,
     set_to: Mutex<Vec<adoption::HouseholdWifi>>,
+    take_off: Mutex<Vec<String>>,
     by_hand: std::sync::atomic::AtomicBool,
 }
 
@@ -717,6 +707,7 @@ impl Driver for ListApDriver {
         house: &adoption::HouseholdWifi,
     ) -> Result<Option<adoption::WifiApplied>, Failure> {
         let mut set_to = self.set_to.lock().unwrap();
+        *self.take_off.lock().unwrap() = house.moved_stations.iter().map(|s| s.hardware_address.clone()).collect();
         let house = adoption::HouseholdWifi { moved_stations: vec![], ..house.clone() };
         let changed = self.by_hand.swap(false, std::sync::atomic::Ordering::SeqCst) || set_to.last() != Some(&house);
         if changed {
@@ -726,16 +717,20 @@ impl Driver for ListApDriver {
     }
 }
 
-#[tokio::test]
-pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_moves_and_only_a_hand_edit_is_restored() {
+/// An activated engine with that access point adopted, household Wi-Fi, and the tablet in Untrusted.
+async fn with_an_ap_by_the_list() -> (Arc<Engine>, Arc<ListApDriver>, InfrastructureId) {
     let ap = Arc::new(SshApState {
         host_key: Mutex::new("ssh-ed25519-sha256:aaa".into()),
         password: Mutex::new(SSH_AP_FACTORY_PW.into()),
         steps_run: Mutex::new(Vec::new()),
         engine: OnceLock::new(),
     });
-    let driver =
-        Arc::new(ListApDriver { ap: SshApDriver(ap.clone()), set_to: Mutex::default(), by_hand: Default::default() });
+    let driver = Arc::new(ListApDriver {
+        ap: SshApDriver(ap.clone()),
+        set_to: Mutex::default(),
+        take_off: Mutex::default(),
+        by_hand: Default::default(),
+    });
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
     engine
         .adopts_with(Arc::new(Registry::new().with_driver(driver.clone()).with_reached_within(Duration::from_secs(2))));
@@ -747,12 +742,10 @@ pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_mov
     engine.observed(super::wiring::heard(&[(SSH_AP_MAC, 2)])).await.unwrap();
     engine.read_infrastructure().await.unwrap();
     let id = found_items(&engine)[0].id.clone();
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
     engine.activate(root()).await.unwrap();
     engine.observed(lease(TABLET, "tablet")).await.unwrap();
-    let vlan = |id: GroupId| engine.store().state().unwrap().groups[&id].vlan.unwrap();
-    let (home, untrusted) = (vlan(GroupId::home()), vlan(GroupId::untrusted()));
     {
         let mut store = engine.store();
         let mut state = store.state().unwrap();
@@ -764,6 +757,14 @@ pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_mov
         });
         store.save_state(&state).unwrap();
     }
+    (engine, driver, id)
+}
+
+#[tokio::test]
+pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_moves_and_only_a_hand_edit_is_restored() {
+    let (engine, driver, id) = with_an_ap_by_the_list().await;
+    let vlan = |id: GroupId| engine.store().state().unwrap().groups[&id].vlan.unwrap();
+    let (home, untrusted) = (vlan(GroupId::home()), vlan(GroupId::untrusted()));
     let tablets =
         |house: &adoption::HouseholdWifi| house.stations.iter().find(|s| s.hardware_address == TABLET).map(|s| s.vlan);
     let radio = || adoption_of(&engine, &id).unwrap().radio.unwrap();
@@ -811,7 +812,7 @@ pub(super) async fn an_adopted_ap_that_shows_another_host_key_is_offered_again_a
     engine.observed(super::wiring::heard(&[(SSH_AP_MAC, 2)])).await.unwrap();
     engine.read_infrastructure().await.unwrap();
     let id = found_items(&engine)[0].id.clone();
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
     let kept = engine.store().state().unwrap().adopted[SSH_AP_MAC].clone();
     assert_eq!(kept.pin.as_deref(), Some("ssh-ed25519-sha256:aaa"));
@@ -828,7 +829,7 @@ pub(super) async fn an_adopted_ap_that_shows_another_host_key_is_offered_again_a
     assert_eq!((adoption.state, adoption.why.as_deref()), (AdoptionState::Offered, Some("Adopt it again.")));
     assert_eq!(engine.store().state().unwrap().adopted[SSH_AP_MAC], kept, "kept until it is adopted again");
 
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     let job = ended(&engine, &job.id).await;
     assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
     let adopted = engine.store().state().unwrap().adopted[SSH_AP_MAC].clone();
@@ -876,11 +877,37 @@ pub(super) async fn an_access_point_handing_out_addresses_before_activate_is_fou
     let refused = activate::refusal(engine.activate(activate::root_on_the_web()).await);
     assert_eq!(refused.code(), "dhcp_server_on_the_lan");
     assert!(refused.message().starts_with(&format!("{} hands out addresses", item.spec.name)), "{}", refused.message());
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
 
     // Adopted, its DHCP is off: no offer from it for a while.
     engine.observed(quiet(2)).await.unwrap();
     assert!(!engine.infrastructure_item(&id).unwrap().status.dhcp_server);
     assert!(engine.activate(activate::root_on_the_web()).await.is_ok());
+}
+
+#[tokio::test]
+pub(super) async fn a_device_the_open_door_lets_in_is_taken_off_the_ap_only_when_it_joined_on_another_vlan() {
+    let (engine, driver, _) = with_an_ap_by_the_list().await;
+    let state = engine.store().state().unwrap();
+    let address_in = |id: GroupId| {
+        std::net::Ipv4Addr::from_bits(state.groups[&id].subnet.unwrap().network.to_bits() + 20).to_string()
+    };
+    let taken_off = || driver.take_off.lock().unwrap().clone();
+    let spec = crate::resources::OpenDoorSpec { group: GroupId::visitors() };
+    engine.open_the_door(&spec, activate::root_on_the_web()).await.unwrap();
+
+    // Its access point asked RADIUS, so it has the group's address already.
+    let (phone, late) = ("02:00:00:00:00:51", "02:00:00:00:00:52");
+    let joined = door::just_granted(merge::leased(phone, "phone", &address_in(GroupId::visitors())));
+    engine.observed(joined).await.unwrap();
+    engine.sync_wifi().await.unwrap();
+    assert_eq!(engine.open_door().unwrap().status.let_in.len(), 1);
+    assert_eq!(taken_off(), Vec::<String>::new());
+
+    let joined = door::just_granted(merge::leased(late, "late-phone", &address_in(GroupId::untrusted())));
+    engine.observed(joined).await.unwrap();
+    engine.sync_wifi().await.unwrap();
+    assert_eq!(engine.open_door().unwrap().status.let_in.len(), 2);
+    assert_eq!(taken_off(), [late], "it joined in Untrusted, so it has to join again");
 }

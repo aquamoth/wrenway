@@ -161,16 +161,10 @@ impl Engine {
     /// using the steps declared by its driver. Refused for one that doesn't exist (404), one that
     /// waits while the router finds where it, or another on its box port, is cabled (422 `placing`),
     /// one farther from the router than a device not adopted or set up yet, naming that one (422
-    /// `out_of_order`, #221), an untested model or firmware without `confirm_untested: true` (422
-    /// `confirm_untested`), one not offered for adoption, with why (422 `not_adoptable`), while no
+    /// `out_of_order`, #221), one not offered for adoption, with why (422 `not_adoptable`), while no
     /// HAL is connected (422 `no_hal`), and while another adoption runs (409 `adopting`).
-    pub async fn adopt(
-        self: &Arc<Self>,
-        id: &InfrastructureId,
-        by: Option<Author>,
-        confirm_untested: bool,
-    ) -> Result<Job, Error> {
-        self.adopt_with(id, by, confirm_untested, None).await
+    pub async fn adopt(self: &Arc<Self>, id: &InfrastructureId, by: Option<Author>) -> Result<Job, Error> {
+        self.adopt_with(id, by, None).await
     }
 
     /// As [`Engine::adopt`], with the password on the device's label for a model whose driver asks
@@ -185,13 +179,12 @@ impl Engine {
     ///
     /// Where its last adoption failed after changing it, and Try again is offered
     /// (`status.adoption.retry`, #258), it is Try again: it picks that adoption up where it failed,
-    /// without asking again for a go-ahead, nor for the password on its label, which it uses only
-    /// should the device turn out reset.
+    /// without asking again for the password on its label, which it uses only should the device turn
+    /// out reset.
     pub async fn adopt_with(
         self: &Arc<Self>,
         id: &InfrastructureId,
         by: Option<Author>,
-        confirm_untested: bool,
         label_password: Option<String>,
     ) -> Result<Job, Error> {
         let item = self.infrastructure_item(id)?;
@@ -199,13 +192,7 @@ impl Engine {
         let retry = item.status.adoption.as_ref().is_some_and(|a| a.retry);
         match &item.status.adoption {
             Some(_) if retry => {}
-            Some(adoption) if adoption.state == AdoptionState::Offered => {
-                if let Some(untested) = &adoption.untested
-                    && !confirm_untested
-                {
-                    return Err(Refusal::invalid("confirm_untested", untested.warning.clone()).into());
-                }
-            }
+            Some(adoption) if adoption.state == AdoptionState::Offered => {}
             Some(adoption) if adoption.state == AdoptionState::Adopting => {
                 return Err(Refusal::conflict("adopting", "It is being adopted already.").into());
             }

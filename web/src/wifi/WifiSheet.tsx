@@ -13,7 +13,7 @@
 //
 // Everyone uses the same Wi-Fi and the same password: a visitor's device lands in Untrusted until
 // someone puts it in a group.
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { api, isUnreachable, MAX_WIFI_NAME, MAX_WIFI_PASSWORD, type Schemas } from '../api/client'
 import { useLive } from '../api/live'
 import { IN_PLACE, write } from '../api/write'
@@ -28,7 +28,7 @@ import { Spinner } from '../ui/Spinner'
 import { Switch } from '../ui/Switch'
 import { needs, wifiChange, type WifiField } from './change'
 import { RadioStatus } from './RadioStatus'
-import { qrCode, wifiText } from './wifiCode'
+import { WifiCode } from './WifiCode'
 
 type Spec = Schemas['WifiSpec']
 type ByField<T> = Record<WifiField, T>
@@ -108,7 +108,7 @@ export function WifiSheet({ open, onClose }: SheetProps) {
       )}
     >
       <div className="rounded-2xl bg-white p-4 shadow-sm">
-        <Code name={saved.name} password={saved.password} />
+        <WifiCode name={saved.name} password={saved.password} />
       </div>
       <div className="mt-3 space-y-2">
         <Field label="Wi-Fi name" value={fields.name} onChange={(v) => type('name', v)} refused={needed.name !== null} maxLength={MAX_WIFI_NAME} />
@@ -227,13 +227,3 @@ const IGNORED_BY_PASSWORD_MANAGERS = { 'data-1p-ignore': true, 'data-lpignore': 
 
 /** No field to fit: the name keeps its size. */
 const NO_FIELD = { current: null }
-
-function Code({ name, password }: { name: string; password: string }) {
-  const code = useMemo(() => qrCode(wifiText(name, password)), [name, password])
-  return (
-    <svg role="img" aria-label={`QR code to join ${name}`} viewBox={`-2 -2 ${code.size + 4} ${code.size + 4}`} shapeRendering="crispEdges" className="mx-auto size-52">
-      <path d={code.path} className="fill-slate-900" />
-    </svg>
-  )
-}
-

@@ -617,7 +617,6 @@ impl Session for Setup {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wrenway_adoption::ModelSupport;
 
     #[test]
     fn manifest_declares_gs108t_v1_exact_match_steps_and_capabilities() {
@@ -627,9 +626,7 @@ mod tests {
         let spec = &manifest.models[0];
         assert!(spec.matches("GS108T v1"));
         assert!(!spec.matches("GS108T v2"));
-        assert_eq!(spec.support(Some("3.0.4.7"), false), ModelSupport::Confirmed);
-        assert_eq!(spec.support(Some("3.0.5.0"), false), ModelSupport::UntestedFirmware);
-        assert_eq!(spec.support(None, true), ModelSupport::Confirmed);
+        assert!(spec.tested_with("3.0.4.7"));
         assert_eq!(spec.mac_authentication, MacAuthSupport::Unsupported);
         assert_eq!(manifest.password_max_length, Some(15));
         assert!(manifest.probes_lan);

@@ -292,6 +292,9 @@ enum Command {
         /// switch's port.
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
+        /// The firmware it tells it runs, such as V2.90(AAZI.4). Left out, V2.90(AAZI.3).
+        #[arg(long, value_name = "VERSION")]
+        firmware: Option<String>,
     },
     /// A GS108T v1 on port 8, found at its fallback address until adopted.
     Gs108t {
@@ -908,7 +911,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", serde_json::to_string_pretty(&answered.answering).expect("JSON"));
             Ok(())
         }
-        Command::Gs1900 { ip_address, hardware_address, port, on } => {
+        Command::Gs1900 { ip_address, hardware_address, port, on, firmware } => {
             let mut conn = control::connect(&cli.control).await?;
             let answered = conn
                 .gs1900(
@@ -917,6 +920,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                     port.filter(|_| on.is_none()),
                     on.as_deref(),
                     port.filter(|_| on.is_some()),
+                    firmware.as_deref(),
                 )
                 .await
                 .map_err(|e| e.to_string())?

@@ -846,7 +846,7 @@ fn name_free(state: &State, id: &GroupId, name: &str) -> Result<(), Refusal> {
 }
 
 /// An access group's name, by its id, as a summary names it: the id when there is no such group.
-fn group_name(state: &State, id: &GroupId) -> String {
+pub(crate) fn group_name(state: &State, id: &GroupId) -> String {
     derive::group(state, id, None).map_or_else(|| id.to_string(), |group| group.spec.name)
 }
 

@@ -738,20 +738,22 @@ impl World {
     /// firmware, VLANs and `public` read-write as the factory leaves them, so the core offers to adopt
     /// it; and its web UI on the switch web ports (HTTPS and HTTP), which the core adopts it through.
     /// Its management moving to a VLAN by its web UI is heard there, as by `management`; a power cycle
-    /// ([`World::power_cycle`]) brings back what it last saved.
+    /// ([`World::power_cycle`]) brings back what it last saved. It tells it runs `firmware`, or the
+    /// version adoption was tested on.
     pub async fn answer_gs1900(
         self: &Arc<Self>,
         address: Ipv4Addr,
         answering: Answering,
         box_port: Option<u32>,
+        firmware: Option<&str>,
     ) -> std::io::Result<Answering> {
         use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
         let hardware_address = bytes(&answering.hardware_address)
             .ok_or_else(|| std::io::Error::other("a hardware address of six bytes"))?;
         let ports = answering.ports.unwrap_or(10);
         // A real one's writes show 0.5 to 4 seconds later; the simulator's a little sooner.
-        let switch =
-            Gs1900::factory(hardware_address, &answering.model, TESTED_FIRMWARE, ports, Duration::from_millis(300));
+        let firmware = firmware.unwrap_or(TESTED_FIRMWARE);
+        let switch = Gs1900::factory(hardware_address, &answering.model, firmware, ports, Duration::from_millis(300));
         let (https, http) = self.switch_web;
         let https = tokio::net::TcpListener::bind((address, https)).await?;
         let http = tokio::net::TcpListener::bind((address, http)).await?;

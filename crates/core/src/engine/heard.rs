@@ -173,16 +173,16 @@ impl Engine {
 
     /// Keeps `address`, leased `ip_address` under `hostname`, as the switch or access point a
     /// registered driver takes that hostname for (#244), in a task of its own, stamped `at`: nothing
-    /// is sent to it. A hostname no driver knows does nothing.
+    /// is sent to it. A hostname no driver knows does nothing. Whether one does.
     pub(super) fn recognise_hostname_soon(
         &self,
         address: &str,
         ip_address: Ipv4Addr,
         hostname: &str,
         at: jiff::Timestamp,
-    ) {
-        let Some(found) = self.by_hostname(address, ip_address, hostname) else { return };
-        let Some(engine) = self.me.upgrade() else { return };
+    ) -> bool {
+        let Some(found) = self.by_hostname(address, ip_address, hostname) else { return false };
+        let Some(engine) = self.me.upgrade() else { return true };
         let asking = Asking::start(&self.asking);
         tokio::spawn(async move {
             let _asking = asking;
@@ -190,6 +190,7 @@ impl Engine {
                 tracing::error!("what asked for {ip_address} wasn't kept: {e}");
             }
         });
+        true
     }
 
     /// What `address`, leased `ip_address` under `hostname`, is found as, by the registered driver

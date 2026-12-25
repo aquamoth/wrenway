@@ -26,6 +26,7 @@ mod moves;
 mod name_filters;
 mod networks;
 mod observations;
+mod open_door;
 mod openwrt;
 mod other_dhcp_server;
 mod own_groups;

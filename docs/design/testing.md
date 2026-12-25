@@ -271,6 +271,10 @@ The owner tried group subnets and a VLAN-capable switch on the box ([#156](https
 - **From Visitors:** the internet, the box's DNS, `router.home.arpa` and `router.local` (both the box's address in Visitors' subnet) work; the router's management, the owner's computer in Home and the switch's management don't. Home doesn't reach Visitors either: Visitors are isolated from the home's own networks, and what a group may reach waits for access group configuration (blueprint).
 - **Not tried:** a move after a longer lease (the behaviour suite moves systemd-networkd's client at the start of its 4-minute lease, and dhcpcd behaved as it does), the bounce of a device alone on one of the box's ports, and the wiring scheme on a phone. MAB and RADIUS Disconnect still wait for hardware that does them (#183).
 
+## Adopting on a newer firmware
+
+A real **Zyxel GS1900-10HP** on V2.90(AAZI.4), the version the router had upgraded it to, was factory reset and adopted again ([#449](https://github.com/aquamoth/wrenway/issues/449)), before the merge. Its sheet offered plain **Adopt**; the adoption took 34 seconds, and the switch passed its check. The two access points and the switch behind it came back on the ports they had. Restarted by hand, it came back with its settings and password, and passed its check again. No real device of an untested model has been tried.
+
 ## Upgrading what the router adopted
 
 Tried with the makers' own sites ([#416](https://github.com/aquamoth/wrenway/issues/416)), before the merge:
