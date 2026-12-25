@@ -186,6 +186,24 @@ Tests: `crates/core/src/usage/tests.rs` (made-up time: borders, clocks that jump
 
 **In the web UI** (`web/src/traffic/`, [Charts](web-ui.md#charts)): the Home tab's Traffic card, with what the home downloads and uploads now, opens the traffic sheet (`TrafficSheet`): the live chart by access group, and the usage. The Traffic row on a device's and a group's sheet (`TrafficRow`, not on first boot) opens the same sheet for that device or group. A port panel has its selected port's live chart under the port's lines, where its item tells any traffic: In and Out, but Download and Upload for the Internet's port; the router's go back a year, a switch's or an access point's 10 minutes. The usage opens on this month: Day, Month and Year, Total, Download and Upload, a bar opens the day or month it is, and a group's chip shows that group's alone (`/groups/{id}/usage`), as does the switches' and access points' where the owner trusts any.
 
+## Time per site
+
+(issue #390; `crates/core/src/sites/`, `engine/sites.rs`, `api/sites.rs`, `resources/sites.rs`; [ADR 0024](../adr/0024-sites-are-named-by-the-router-and-counted-by-the-kernel.md).) A group's `count_sites` turns it on (`GroupSpec`, a revision like any other change, off at first and in every group from before). It goes to the HAL as the group's `sites` in the reachability area, from Activate on.
+
+**Counting** (`Engine::keep_counting_sites`): while any group counts, the core asks `Hal::server_counters` once a minute (`COUNT_SITES_EVERY`) and hands it to `Kept::count`, with the time by the HAL's clock in the appliance's time zone. `sites/names.rs` says which site a server is: an address block or the longest domain in `services.tab`, else the registered domain by `suffixes.txt`. A service's domains are added up first; then a site has the minute when it carried 100 KB (`LEAST`) and a tenth of all the device carried (`PART`); then a pause of at most 5 minutes (`PAUSE`) since its last such minute is filled in. A site gets its bytes from its first such minute of the day on, and everything before that and besides goes to Other.
+
+**What is kept** (`sites.sqlite`): a row for each day, access group, hardware address, site and domain, with its minutes and bytes, for a year. Never a time of day, never a name that got no minute, and never a full host name, only its domain. It is written with the usage, every 5 minutes, before it is told and as the core stops. A device that moved leaves what it used to the group it was in.
+
+**Who sees it:** the root account alone (`the_root`), in both calls. When accounts of other kinds come, they see nothing until it is decided.
+
+**Erasing** (`DELETE …/sites`, a device forgotten and heard again, a factory reset) overwrites the rows on the disk (`secure_delete`) and empties the write-ahead log.
+
+**To add a service,** or a domain to one, edit `services.tab`: an id nobody changes afterwards (it is in the file), its name, its domains. Take a domain only when it is that service's own; one that serves others too (`akamaized.net`) stays by itself. What was counted before keeps the site it had. **To follow Mozilla's list,** make `suffixes.txt` again with the command at its top.
+
+Tests: `crates/core/src/sites/tests.rs`, `crates/core/tests/api/sites.rs`, `web/src/sites/sites.test.ts`, `web/e2e/sites.spec.ts`, and `crates/behaviour/tests/behaviour/sites.rs` for the names on the box. Try it: turn it on for a group, then `wrenway-sim site-traffic 02:00:00:00:00:01 www.youtube.com 5000000 100000`.
+
+**In the web UI** (`web/src/sites/`): the row Sites on an access group's sheet says today's two longest, or Off, and opens `SitesSheet`: the switch, the period (Day, Week and Month, with the usage's `PeriodSteps`), and the sites. A tap on one opens its domains and, in a group, its devices. A device's sheet has the row while its group counts.
+
 ## Floor plans
 
 (issue #419; [ADR 0020](../adr/0020-floor-plans-have-a-file-of-their-own.md); `crates/core/src/floor_plans/`, `engine/floor_plans.rs`, `api/floor_plans.rs`, `resources/floor_plans.rs`.) The images, the plans and where items are placed are in `floor-plans.sqlite`, written whole with each `PATCH`. An image goes with the last plan that names it, or a day after its upload if none ever did (`UNNAMED_KEPT_FOR`), cleared up as the next is uploaded.

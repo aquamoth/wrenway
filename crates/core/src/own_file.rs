@@ -1,6 +1,6 @@
 //! What the SQLite files the core keeps beside the store have in common ([`crate::usage`],
-//! [`crate::floor_plans`]): their migrations, and setting one that can't be read aside. The core works
-//! without either.
+//! [`crate::sites`], [`crate::floor_plans`]): their migrations, and setting one that can't be read aside.
+//! The core works without any of them.
 
 use std::path::{Path, PathBuf};
 

@@ -112,6 +112,14 @@ _Avoid_: bandwidth (what a link could carry), load
 How much the whole home, an access group or a device received from and sent to the internet in a day, a month or a year, added up, and what a usual week there is. Counted by the hour from the appliance's first start, and kept until a factory reset; what a device used in a group stays that group's when the device moves or is forgotten. It is in no configuration file. Shown, never enforced.
 _Avoid_: consumption, data plan, quota, statistics, time online (that is hours, not bytes)
 
+**Site**:
+What a device used on the internet, by the name people know it by: a well-known service (YouTube), whatever domains it delivers from, or else the domain itself (`example.com`). Every domain counts; no list decides which are followed. Adverts, what carried little and what has no name are together as Other.
+_Avoid_: app, website, service (that is one kind of site), host, address
+
+**Time per site**:
+How long each device of an access group used each site, and how much it carried, by the day, week and month. Off until someone turns it on for the group. Only minutes and megabytes for each device, site and day are kept, for a year or until they are erased: never pages, searches or the time of day. Only the admin sees it. It is time on the network, not in front of a screen. Shown, never enforced.
+_Avoid_: screen time, tracking, history, time online (that is for all sites together), usage (an amount of data, whatever the site)
+
 **Family view**:
 The page where a person sees access groups and their schedules, pauses groups, uses overrides and sees time online. Every access group with schedules appears the same way; nothing is tied to particular people.
 _Avoid_: parent page, kids' page
