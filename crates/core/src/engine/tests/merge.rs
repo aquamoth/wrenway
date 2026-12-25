@@ -6,7 +6,7 @@ use super::*;
 const CABLE: &str = "02:00:00:00:00:01";
 const WIFI: &str = "02:00:00:00:00:05";
 
-fn leased(mac: &str, hostname: &str, ip_address: &str) -> Observation {
+pub(super) fn leased(mac: &str, hostname: &str, ip_address: &str) -> Observation {
     Observation::lease(Lease {
         hardware_address: mac.into(),
         ip_address: ip_address.into(),

@@ -673,11 +673,13 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
 }
 
 /// The same access point, whose Wi-Fi puts each device on its group's VLAN by the list the router
-/// hands it (#434), as an OpenWrt with its factory packages does: every Wi-Fi it was set to, and
-/// whether a hand changed it since the last.
+/// hands it (#434), as an OpenWrt with its factory packages does: every Wi-Fi it was set to, the
+/// stations it was last told to take off, as one that asks RADIUS does, and whether a hand changed
+/// it since the last.
 struct ListApDriver {
     ap: SshApDriver,
     set_to: Mutex<Vec<adoption::HouseholdWifi>>,
+    take_off: Mutex<Vec<String>>,
     by_hand: std::sync::atomic::AtomicBool,
 }
 
@@ -717,6 +719,7 @@ impl Driver for ListApDriver {
         house: &adoption::HouseholdWifi,
     ) -> Result<Option<adoption::WifiApplied>, Failure> {
         let mut set_to = self.set_to.lock().unwrap();
+        *self.take_off.lock().unwrap() = house.moved_stations.iter().map(|s| s.hardware_address.clone()).collect();
         let house = adoption::HouseholdWifi { moved_stations: vec![], ..house.clone() };
         let changed = self.by_hand.swap(false, std::sync::atomic::Ordering::SeqCst) || set_to.last() != Some(&house);
         if changed {
@@ -726,16 +729,20 @@ impl Driver for ListApDriver {
     }
 }
 
-#[tokio::test]
-pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_moves_and_only_a_hand_edit_is_restored() {
+/// An activated engine with that access point adopted, household Wi-Fi, and the tablet in Untrusted.
+async fn with_an_ap_by_the_list() -> (Arc<Engine>, Arc<ListApDriver>, InfrastructureId) {
     let ap = Arc::new(SshApState {
         host_key: Mutex::new("ssh-ed25519-sha256:aaa".into()),
         password: Mutex::new(SSH_AP_FACTORY_PW.into()),
         steps_run: Mutex::new(Vec::new()),
         engine: OnceLock::new(),
     });
-    let driver =
-        Arc::new(ListApDriver { ap: SshApDriver(ap.clone()), set_to: Mutex::default(), by_hand: Default::default() });
+    let driver = Arc::new(ListApDriver {
+        ap: SshApDriver(ap.clone()),
+        set_to: Mutex::default(),
+        take_off: Mutex::default(),
+        by_hand: Default::default(),
+    });
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
     engine
         .adopts_with(Arc::new(Registry::new().with_driver(driver.clone()).with_reached_within(Duration::from_secs(2))));
@@ -751,8 +758,6 @@ pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_mov
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
     engine.activate(root()).await.unwrap();
     engine.observed(lease(TABLET, "tablet")).await.unwrap();
-    let vlan = |id: GroupId| engine.store().state().unwrap().groups[&id].vlan.unwrap();
-    let (home, untrusted) = (vlan(GroupId::home()), vlan(GroupId::untrusted()));
     {
         let mut store = engine.store();
         let mut state = store.state().unwrap();
@@ -764,6 +769,14 @@ pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_mov
         });
         store.save_state(&state).unwrap();
     }
+    (engine, driver, id)
+}
+
+#[tokio::test]
+pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_moves_and_only_a_hand_edit_is_restored() {
+    let (engine, driver, id) = with_an_ap_by_the_list().await;
+    let vlan = |id: GroupId| engine.store().state().unwrap().groups[&id].vlan.unwrap();
+    let (home, untrusted) = (vlan(GroupId::home()), vlan(GroupId::untrusted()));
     let tablets =
         |house: &adoption::HouseholdWifi| house.stations.iter().find(|s| s.hardware_address == TABLET).map(|s| s.vlan);
     let radio = || adoption_of(&engine, &id).unwrap().radio.unwrap();
@@ -883,4 +896,28 @@ pub(super) async fn an_access_point_handing_out_addresses_before_activate_is_fou
     engine.observed(quiet(2)).await.unwrap();
     assert!(!engine.infrastructure_item(&id).unwrap().status.dhcp_server);
     assert!(engine.activate(activate::root_on_the_web()).await.is_ok());
+}
+
+#[tokio::test]
+pub(super) async fn a_device_the_open_door_lets_in_is_taken_off_the_ap_only_when_it_joined_on_another_vlan() {
+    let (engine, driver, _) = with_an_ap_by_the_list().await;
+    let state = engine.store().state().unwrap();
+    let address_in = |id: GroupId| {
+        std::net::Ipv4Addr::from_bits(state.groups[&id].subnet.unwrap().network.to_bits() + 20).to_string()
+    };
+    let taken_off = || driver.take_off.lock().unwrap().clone();
+    let spec = crate::resources::OpenDoorSpec { group: GroupId::visitors() };
+    engine.open_the_door(&spec, activate::root_on_the_web()).await.unwrap();
+
+    // Its access point asked RADIUS, so it has the group's address already.
+    let (phone, late) = ("02:00:00:00:00:51", "02:00:00:00:00:52");
+    engine.observed(merge::leased(phone, "phone", &address_in(GroupId::visitors()))).await.unwrap();
+    engine.sync_wifi().await.unwrap();
+    assert_eq!(engine.open_door().unwrap().status.let_in.len(), 1);
+    assert_eq!(taken_off(), Vec::<String>::new());
+
+    engine.observed(merge::leased(late, "late-phone", &address_in(GroupId::untrusted()))).await.unwrap();
+    engine.sync_wifi().await.unwrap();
+    assert_eq!(engine.open_door().unwrap().status.let_in.len(), 2);
+    assert_eq!(taken_off(), [late], "it joined in Untrusted, so it has to join again");
 }

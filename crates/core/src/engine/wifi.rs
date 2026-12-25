@@ -125,15 +125,25 @@ impl Engine {
             let group = derive::device_spec(state, device).group;
             derive::group(state, &group, None).and_then(|g| g.spec.vlan)
         };
-        let until = tokio::time::Instant::now() + Duration::from_secs(31);
-        let moved: BTreeMap<_, _> = devices
-            .iter()
-            .filter(|d| placement(before, d) != placement(after, d))
-            .flat_map(|d| d.hardware_addresses.iter().map(|mac| (mac.clone(), until)))
-            .collect();
-        if moved.is_empty() {
+        let placed_anew: Vec<&SeenDevice> =
+            devices.iter().filter(|device| placement(before, device) != placement(after, device)).collect();
+        if placed_anew.is_empty() {
             return Ok(());
         }
+        // One the open door lets in joined on the group's VLAN already, where its access point asked
+        // RADIUS: its address shows it (#451). Taking it off would only keep it off the Wi-Fi a while.
+        let door = self.door();
+        let is_there = |device: &SeenDevice| {
+            let Some(door) = door.as_ref().filter(|door| door.lets_in(before, device)) else { return false };
+            let address = device.ip_address.as_deref().and_then(|address| address.parse().ok());
+            derive::group_subnet(after, &door.group).zip(address).is_some_and(|(subnet, at)| subnet.contains(at))
+        };
+        let until = tokio::time::Instant::now() + Duration::from_secs(31);
+        let moved: BTreeMap<_, _> = placed_anew
+            .into_iter()
+            .filter(|device| !is_there(device))
+            .flat_map(|d| d.hardware_addresses.iter().map(|mac| (mac.clone(), until)))
+            .collect();
         let catalog = self.catalog();
         let mut live = self.adoptions();
         for ap in aps.iter().filter(|ap| {
