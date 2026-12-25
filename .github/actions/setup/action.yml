@@ -19,6 +19,9 @@ inputs:
   qemu:
     description: Install QEMU user-mode emulation for cross-arch image builds.
     default: "false"
+  rust:
+    description: Install the Rust toolchain and restore its Cargo cache.
+    default: "true"
   rust-components:
     description: Comma-separated rustup components to install (e.g. "rustfmt, clippy").
     default: ""
@@ -49,17 +52,19 @@ runs:
         # which rootless podman and mkosi make.
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
         sudo apt-get update -q
-        sudo apt-get install -y -q podman uidmap
+        sudo apt-get install -y -q podman uidmap zstd
         podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}'
     - name: QEMU for arm64
       if: inputs.qemu == 'true'
       shell: bash
       run: sudo apt-get install -y -q qemu-user-static binfmt-support
     - uses: dtolnay/rust-toolchain@stable
+      if: inputs.rust == 'true'
       with:
         components: ${{ inputs.rust-components }}
         targets: ${{ inputs.rust-targets }}
     - uses: Swatinem/rust-cache@v2
+      if: inputs.rust == 'true'
       with:
         shared-key: ${{ inputs.rust-cache-shared-key }}
     - uses: pnpm/action-setup@v4
@@ -75,8 +80,25 @@ runs:
     - name: The web UI's packages
       if: inputs.web == 'true'
       shell: bash
-      run: pnpm --dir web install --frozen-lockfile
+      run: pnpm --dir web install --frozen-lockfile --prefer-offline
+    - name: Playwright version
+      id: playwright-version
+      if: inputs.playwright == 'true'
+      shell: bash
+      run: echo "version=$(node -p "require('./web/node_modules/@playwright/test/package.json').version")" >> "$GITHUB_OUTPUT"
+    - name: Playwright browsers cache
+      id: playwright-cache
+      if: inputs.playwright == 'true'
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/ms-playwright
+        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
     - name: Chromium
       if: inputs.playwright == 'true'
       shell: bash
-      run: pnpm --dir web exec playwright install --with-deps chromium
+      run: |
+        if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
+          pnpm --dir web exec playwright install-deps chromium
+        else
+          pnpm --dir web exec playwright install --with-deps chromium
+        fi

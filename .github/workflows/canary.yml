@@ -4,19 +4,19 @@ name: Canary
 # it as the canary build vX.Y.Z-canary, of which only the newest is kept
 # (docs/development/release.md). A newer merge cancels the run of an older one.
 #
-# On a pull request it builds the dev images of the branch, signed with the development key, and
-# publishes nothing: how a change to the image or the pipeline is tried before merging.
+# Pull requests do not run this workflow automatically (CI alone gates merges to main). When a
+# branch changes the image or release pipeline, trigger it by hand via workflow_dispatch to build
+# dev images signed with the development key without publishing.
 on:
   push:
     branches: [main]
-  pull_request:
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: canary-${{ github.event.pull_request.number || github.ref }}
+  group: canary-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

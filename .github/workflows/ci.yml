@@ -1,10 +1,11 @@
 name: CI
 
-# Every pull request, and every push to main: the quick suites and the heavy ones
-# (`cargo xtask test --full` but the image, docs/development.md), the plugins, and whether the
-# release key CI holds opens and is a signer (docs/development/release.md). A published build waits
-# for this run of its commit on main (ci-passed.yml). security.yml starts it on main by hand after
-# merging one of Dependabot's pull requests: a merge a workflow makes starts none.
+# Every pull request, and every push to main: web checks, lint, Rust unit/crate tests, sharded API
+# tests, sharded behaviour container tests, sharded Playwright e2e tests (+ dedicated timing job),
+# plugin builds, and the release key check. A final `CI` gate job aggregates all checks as the
+# single required status check for `main` branch protection. A published build waits for this run
+# of its commit on main (ci-passed.yml). security.yml starts it on main by hand after merging one
+# of Dependabot's pull requests: a merge a workflow makes starts none.
 on:
   push:
     branches: [main]
@@ -20,10 +21,44 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Line tables keep file:line in panics/backtraces while cutting DWARF emit,
+  # link I/O, and rust-cache size significantly.
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  quick:
-    name: Quick suites
+  web:
+    name: Web
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          podman: "false"
+          rust: "false"
+      - run: |
+          pnpm --dir web check:api
+          pnpm --dir web typecheck
+          pnpm --dir web lint
+          pnpm --dir web test
+          pnpm --dir web exec vite build
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          podman: "false"
+          web: "false"
+          rust-components: "rustfmt, clippy"
+          rust-cache-shared-key: lint-v2
+      - run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
+
+  rust:
+    name: Rust tests
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -32,13 +67,34 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           podman: "false"
-          rust-components: "rustfmt, clippy"
-          rust-cache-shared-key: quick
-      - run: cargo xtask test
+          web: "false"
+          rust-cache-shared-key: rust-v2
+      - run: cargo xtask test rust --without-api
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: quick-results
+          name: rust-results
+          path: test-results/
+
+  api:
+    name: API tests (${{ matrix.shard }}/2)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          podman: "false"
+          web: "false"
+          rust-cache-shared-key: api-v2
+      - run: cargo xtask test rust --only-api --shard ${{ matrix.shard }}/2
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: api-results-${{ matrix.shard }}
           path: test-results/
 
   # The plugins build static, and pack, for both platforms (docs/development/plugins.md). Shares
@@ -54,11 +110,59 @@ jobs:
           rust-cache-shared-key: plugins
       - run: cargo xtask plugin
 
-  # The heavy suites, each on runners of its own: together on one, they starve each other and
-  # the end-to-end tests' timings fail. The behaviour suite is sharded across 3 runners so all
-  # 170+ container tests finish well under 10 minutes.
+  # Sharded across 6 runners (~29 container tests each) with cached Podman images (keyed weekly
+  # plus every file that goes into the Debian and OpenWrt testbed images).
   behaviour-shard:
-    name: Behaviour suite (${{ matrix.shard }}/3)
+    name: Behaviour suite (${{ matrix.shard }}/6)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          web: "false"
+          rust-targets: x86_64-unknown-linux-musl
+          rust-cache-shared-key: behaviour-v2
+      - name: Container cache key
+        id: container-week
+        run: echo "week=$(date -u +%Y-W%V)" >> "$GITHUB_OUTPUT"
+      - name: Restore behaviour container images
+        id: behaviour-images
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/wrenway-behaviour/images.tar.zst
+          key: behaviour-images-${{ runner.arch }}-${{ steps.container-week.outputs.week }}-${{ hashFiles('image/mkosi.conf.d/packages.conf', 'image/mkosi.extra/**', 'crates/behaviour/container/**', 'crates/behaviour/openwrt/**', 'release/development-key.pem') }}
+      - name: Load cached container images
+        if: steps.behaviour-images.outputs.cache-hit == 'true'
+        run: zstd -dc ~/.cache/wrenway-behaviour/images.tar.zst | podman load -q
+      - run: cargo xtask test behaviour --shard ${{ matrix.shard }}/6
+      - name: Export behaviour container images for cache
+        if: matrix.shard == 1 && steps.behaviour-images.outputs.cache-hit != 'true'
+        run: |
+          mapfile -t imgs < <(podman images --format '{{.Repository}}:{{.Tag}}' | grep '^localhost/wrenway-' | sort -u)
+          if [ "${#imgs[@]}" -gt 0 ]; then
+            mkdir -p ~/.cache/wrenway-behaviour
+            podman save -m "${imgs[@]}" | zstd -T0 -3 -o ~/.cache/wrenway-behaviour/images.tar.zst
+          fi
+      - name: Save behaviour container images
+        if: matrix.shard == 1 && steps.behaviour-images.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/wrenway-behaviour/images.tar.zst
+          key: behaviour-images-${{ runner.arch }}-${{ steps.container-week.outputs.week }}-${{ hashFiles('image/mkosi.conf.d/packages.conf', 'image/mkosi.extra/**', 'crates/behaviour/container/**', 'crates/behaviour/openwrt/**', 'release/development-key.pem') }}
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: behaviour-results-${{ matrix.shard }}
+          path: test-results/
+
+  # Playwright parallel project sharded across 3 runners; @timing tests run on their own dedicated
+  # runner so they never contend with parallel workers.
+  e2e-shard:
+    name: End-to-end tests (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -66,44 +170,33 @@ jobs:
         shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - uses: ./.github/actions/setup
-        with:
-          web: "false"
-          rust-targets: x86_64-unknown-linux-musl
-          rust-cache-shared-key: behaviour
-      - run: cargo xtask test behaviour --shard ${{ matrix.shard }}/3
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: behaviour-results-${{ matrix.shard }}
-          path: test-results/
-
-  behaviour:
-    name: Behaviour suite
-    needs: behaviour-shard
-    runs-on: ubuntu-24.04
-    steps:
-      - run: echo "All behaviour suite shards passed."
-
-  e2e:
-    name: End-to-end tests
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
           podman: "false"
           playwright: "true"
-          rust-cache-shared-key: e2e
-      - run: cargo xtask test e2e
+          rust-cache-shared-key: e2e-v2
+      - run: pnpm --dir web exec playwright test --project=parallel --shard=${{ matrix.shard }}/3
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: e2e-results
+          name: e2e-results-${{ matrix.shard }}
+          path: test-results/
+
+  e2e-timing:
+    name: End-to-end timing
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          podman: "false"
+          playwright: "true"
+          rust-cache-shared-key: e2e-v2
+      - run: pnpm --dir web exec playwright test --project=timing --no-deps
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: e2e-results-timing
           path: test-results/
 
   release-key:
@@ -123,3 +216,36 @@ jobs:
         env:
           WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
           WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
+
+  # Single aggregator gate job required by main branch protection and Dependabot auto-merge.
+  ci:
+    name: CI
+    needs: [web, lint, rust, api, plugins, behaviour-shard, e2e-shard, e2e-timing, release-key]
+    if: always() && !cancelled()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all suites passed
+        env:
+          WEB: ${{ needs.web.result }}
+          LINT: ${{ needs.lint.result }}
+          RUST: ${{ needs.rust.result }}
+          API: ${{ needs.api.result }}
+          PLUGINS: ${{ needs.plugins.result }}
+          BEHAVIOUR: ${{ needs.behaviour-shard.result }}
+          E2E: ${{ needs.e2e-shard.result }}
+          E2E_TIMING: ${{ needs.e2e-timing.result }}
+          RELEASE_KEY: ${{ needs.release-key.result }}
+        run: |
+          failed=0
+          for name in WEB LINT RUST API PLUGINS BEHAVIOUR E2E E2E_TIMING; do
+            val="${!name}"
+            echo "$name: $val"
+            if [ "$val" != "success" ]; then
+              failed=1
+            fi
+          done
+          echo "RELEASE_KEY: $RELEASE_KEY"
+          if [ "$RELEASE_KEY" != "success" ] && [ "$RELEASE_KEY" != "skipped" ]; then
+            failed=1
+          fi
+          exit "$failed"
