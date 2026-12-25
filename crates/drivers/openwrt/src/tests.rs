@@ -861,3 +861,57 @@ async fn an_adopted_one_takes_the_image_keeps_its_password_and_is_back_on_the_ne
     let wrong = bench.driver.install_firmware(&pinned, &adopted_creds("not-its-password"), &file).await.unwrap_err();
     assert!(wrong.was_refused(), "{wrong:?}");
 }
+
+#[tokio::test]
+async fn its_packages_are_listed_once_those_being_installed_are_in() {
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 3).await.unwrap();
+    adopt_rest(&mut *session).await;
+    let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
+    let creds = adopted_creds(PASSWORD);
+
+    let changing = crate::table::changing(bench.driver.key(AT));
+    let installing = changing.lock().await;
+    let mut board = std::pin::pin!(bench.driver.board(&pinned, &creds));
+    assert!(tokio::time::timeout(Duration::from_millis(100), &mut board).await.is_err(), "it waits");
+    bench.device.install(&["ip-bridge"]);
+    drop(installing);
+    let board = format!("{:?}", board.await.unwrap());
+    assert!(board.contains("ip-bridge"), "{board}");
+}
+
+#[tokio::test]
+async fn one_that_cant_list_its_packages_gets_what_lists_them_once_there_is_a_newer_version() {
+    use crate::firmware::tests::Sites;
+    let bench = bench().await;
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, 3).await.unwrap();
+    adopt_rest(&mut *session).await;
+    let pinned = Reach { pin: Some(pin_of(&bench.device)), ..Reach::direct(AT) };
+    let creds = adopted_creds(PASSWORD);
+    let profiles = json!({ "profiles": { "generic": { "images": [
+        { "filesystem": "squashfs", "name": "generic-combined.img.gz", "type": "combined" }
+    ] } } });
+    let sites = |versions: Value| {
+        Sites::new(vec![
+            (".versions.json", vec![(200, json!({ "versions_list": versions }))]),
+            ("releases/25.12.7/targets/x86/64/profiles.json", vec![(200, profiles.clone())]),
+        ])
+    };
+    let installs = |news: wrenway_adoption::FirmwareNews| -> Vec<bool> {
+        news.newer.unwrap().iter().map(|release| release.installs).collect()
+    };
+    let asked = |bench: &Bench| bench.device.log().iter().any(|line| line.contains("install luci-app-attended"));
+    bench.device.fail_at(Fault::NoPackageList);
+
+    let none =
+        bench.driver.firmware_news(&pinned, &creds, MODEL_SWITCH, Some("25.12.6"), &sites(json!(["25.12.6"]))).await;
+    assert!(installs(none.unwrap()).is_empty(), "nothing newer");
+    assert!(!asked(&bench), "so nothing is installed");
+
+    let newer = sites(json!(["25.12.7", "25.12.6"]));
+    let news = bench.driver.firmware_news(&pinned, &creds, MODEL_SWITCH, Some("25.12.6"), &newer).await;
+    assert_eq!(installs(news.unwrap()), [true]);
+    assert!(asked(&bench));
+}

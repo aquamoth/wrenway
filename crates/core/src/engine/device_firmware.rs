@@ -256,8 +256,10 @@ impl Engine {
         version: &str,
         by: Option<Author>,
     ) -> Result<Job, Error> {
-        let device = self.adopted_device(id)??;
-        let found = self.adoptions().firmware.get(id).and_then(|found| found.newer.clone()).unwrap_or_default();
+        let mut device = self.adopted_device(id)??;
+        let found = self.adoptions().firmware.get(id).cloned().unwrap_or_default();
+        device.running = device.running.or(found.running);
+        let found = found.newer.unwrap_or_default();
         let runs = device.running.as_deref().map(firmware_token) == Some(version);
         if runs || !found.iter().any(|release| release.installs && release.version == version) {
             return Err(Refusal::invalid("no_such_version", format!("There is no {version} to install on it.")).into());
@@ -548,11 +550,11 @@ impl Engine {
                 continue;
             }
             tried.insert(id.clone(), None);
-            let Ok(device) = self.adopted_device(&id)? else { continue };
+            let Ok(mut device) = self.adopted_device(&id)? else { continue };
             self.look_up(&device).await;
-            let Some(newer) = self.adoptions().firmware.get(&id).and_then(|found| found.newer.clone()) else {
-                continue;
-            };
+            let Some(found) = self.adoptions().firmware.get(&id).cloned() else { continue };
+            let Some(newer) = found.newer else { continue };
+            device.running = found.running.or(device.running);
             let failed = self.failed_on(&device.model)?;
             let (ring, spec) = (state.firmware.ring, Some(&device.spec));
             let Some(release) = device_firmware::takes_by_itself(&newer, ring, spec, &failed, now) else { continue };

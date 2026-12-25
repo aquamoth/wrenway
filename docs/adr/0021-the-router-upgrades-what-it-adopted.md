@@ -8,7 +8,7 @@ An adopted switch or access point answers to the router alone, so nobody else ke
 
 - **Each router fetches from the maker itself.** OpenWrt's lists and build service; Zyxel's download page, read as a person would read it, and the zip it links to. Wrenway hosts no firmware and passes none on, so nothing needs a licence to be shared, and there is no server of ours to keep. It says only "Wrenway" of itself.
 - **A file is good when it is the one its maker's site says**: fetched over HTTPS, from the maker's own server, with the SHA-256 that stands beside it. The device then checks the image itself, as it does one uploaded by hand.
-- **For the very device.** Zyxel's versions carry the model's letters, `V7.12(ACGE.1)`, and only a version with the letters the device runs is its own. An OpenWrt image is built for the board the device says it is, with the packages it has: the plain image would lose what the router installed ([ADR 0015](0015-an-adopted-openwrt-gets-packages-from-openwrts-feed.md)).
+- **For the very device.** Zyxel's versions carry the model's letters, `V7.12(ACGE.1)`, and only a version with the letters the device runs is its own. An OpenWrt image is built for the board the device says it is, with the packages it has: the plain image would lose what the router installed ([ADR 0015](0015-an-adopted-openwrt-gets-packages-from-openwrts-feed.md)). One that can't list its packages gets LuCI's own upgrade page (`luci-app-attendedsysupgrade`), which lets the router list them, once there is a newer version for it.
 - **One switch, and the router's own ring.** "Automatic updates" covers the adopted devices too. On **Stable** a device gets fixes within the release line it runs, three days after they are out; on **Nightly** also a new line, in a version its driver was tested with; on **Canary** everything new. The owner can have the rest from the device's sheet.
 - **One at a time, at night, the farthest from the router first**, after the plugins and before the router itself. One that fails ends it for the night, and that version isn't installed by itself again on any device of the model.
 - **An upgrade has worked once the device is back on the new version, takes the password and shows the identity key the router kept, and passes its driver's check.** Everything the router keeps of it stays as it is, however that goes; its password above all.
@@ -33,5 +33,5 @@ An adopted switch or access point answers to the router alone, so nobody else ke
 
 - Zyxel's page may change, and then nothing newer is found until its driver is mended: the sheet says it couldn't be looked up.
 - The build service sees which packages an OpenWrt device has, and the router's public address, as it does when LuCI asks it.
-- What hangs on a device is offline while it restarts. By itself that is between 03:00 and 05:00.
+- What hangs on a device is offline while it restarts, and what a switch powers restarts with it. By itself that is between 03:00 and 05:00.
 - A device that breaks while it is upgraded has to be mended by hand; the sheet says how the upgrade failed and keeps showing its password.

@@ -65,7 +65,7 @@ pub enum Fault {
     Save,
     /// Its package manager can't reach OpenWrt's feed: `update` fails (#214).
     NoFeed,
-    /// It has no `rpc-sys packagelist`, as one without LuCI's package for it (#416).
+    /// It has no `rpc-sys packagelist` (#416) until `luci-app-attendedsysupgrade` is installed.
     NoPackageList,
     /// It finds every image invalid.
     RefusesImage,
@@ -873,7 +873,12 @@ impl OpenWrt {
                     })),
                 )
             }
-            ("rpc-sys", "packagelist") if inner.faults.contains(&Fault::NoPackageList) => Called::Denied,
+            ("rpc-sys", "packagelist")
+                if inner.faults.contains(&Fault::NoPackageList)
+                    && !inner.packages.contains("luci-app-attendedsysupgrade") =>
+            {
+                Called::Denied
+            }
             ("rpc-sys", "packagelist") => {
                 let first = ["base-files", "luci-base", "rpcd-mod-rpcsys"].map(str::to_string);
                 let all = first.into_iter().chain(inner.packages.iter().cloned());

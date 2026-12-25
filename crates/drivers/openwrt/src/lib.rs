@@ -25,6 +25,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, FactoryProbe, Failure, FeatureSupport, FirmwareFile, FirmwareNews, FirmwareTrouble, HouseholdWifi,
@@ -120,6 +121,15 @@ impl OpenWrt {
         })
     }
 
+    /// What it is, and its packages: read once those being installed are in, as its package manager
+    /// lists none meanwhile, and an image would leave them out.
+    async fn board(&self, reach: &Reach, creds: &Credentials) -> Result<firmware::Board, Failure> {
+        let changing = table::changing(self.key(reach.at));
+        let _changing = changing.lock().await;
+        let mut ubus = self.keeping(reach, creds).await?;
+        firmware::board(&mut ubus, reach.at).await
+    }
+
     /// What tells one OpenWrt from another to [`table::changing`]: its address, and the port its
     /// ubus answers on.
     fn key(&self, at: Ipv4Addr) -> SocketAddrV4 {
@@ -141,12 +151,17 @@ impl OpenWrt {
 
     /// Installs `packages` at `reach` in the background ([`table::install`]), in a session of its
     /// own: the install outlasts any answer a read waits for.
-    fn install(&self, reach: &Reach, password: &str, packages: Vec<(&'static str, &'static str)>) {
+    fn install(
+        &self,
+        reach: &Reach,
+        password: &str,
+        packages: Vec<(&'static str, &'static str)>,
+    ) -> Option<JoinHandle<()>> {
         if packages.is_empty() {
-            return;
+            return None;
         }
         let web = Web::https_only(self.web, MANAGER_WAIT).through(reach.connector.clone()).pinned_to(reach.pin.clone());
-        table::install(Ubus::new(web), reach.at, self.key(reach.at), password.to_string(), packages);
+        table::install(Ubus::new(web), reach.at, self.key(reach.at), password.to_string(), packages)
     }
 
     /// Surveys an already-signed-in factory session for its firmware and first-boot layout.
@@ -236,7 +251,7 @@ impl Driver for OpenWrt {
             if unguarded && guard::wants_module(&mut ubus, reach.at).await {
                 packages.push(guard::MODULE);
             }
-            self.install(reach, password, packages);
+            let _in_the_background = self.install(reach, password, packages);
         }
         let survey = if !own { Some(self.survey_in(&mut ubus, reach.at).await) } else { None };
         DriverRead { reading, survey, auth: if own { ReadAuth::Own } else { ReadAuth::Factory } }
@@ -354,9 +369,27 @@ impl Driver for OpenWrt {
         internet: &dyn Internet,
     ) -> Result<FirmwareNews, FirmwareTrouble> {
         let Some(running) = running else { return Ok(FirmwareNews::default()) };
-        let mut ubus = self.keeping(reach, creds).await.map_err(FirmwareTrouble::Device)?;
-        let board = firmware::board(&mut ubus, reach.at).await.map_err(FirmwareTrouble::Device)?;
-        Ok(FirmwareNews { running: Some(running.into()), newer: firmware::newer(running, &board, internet).await? })
+        let board = self.board(reach, creds).await.map_err(FirmwareTrouble::Device)?;
+        let mut newer = firmware::newer(running, &board, internet).await?;
+        // One that can't list its packages gets what does, once there is something to have.
+        if board.packages.is_none()
+            && newer.as_ref().is_some_and(|newer| !newer.is_empty())
+            && let Some(password) = creds.admin_password.as_deref()
+            && let Some(installing) = self.install(reach, password, vec![firmware::LISTER])
+        {
+            let _ = installing.await;
+            // The package has rpcd start afresh.
+            for _ in 0..10 {
+                tokio::time::sleep(self.timing.poll).await;
+                if let Ok(lists) = self.board(reach, creds).await
+                    && lists.packages.is_some()
+                {
+                    newer = firmware::newer(running, &lists, internet).await?;
+                    break;
+                }
+            }
+        }
+        Ok(FirmwareNews { running: Some(running.into()), newer })
     }
 
     async fn firmware_file(
@@ -367,13 +400,7 @@ impl Driver for OpenWrt {
         version: &str,
         internet: &dyn Internet,
     ) -> Result<FirmwareFile, FirmwareTrouble> {
-        let mut ubus = self.keeping(reach, creds).await.map_err(FirmwareTrouble::Device)?;
-        let board = {
-            // Listed once those being installed are in: the image has none it leaves out.
-            let changing = table::changing(self.key(reach.at));
-            let _changing = changing.lock().await;
-            firmware::board(&mut ubus, reach.at).await.map_err(FirmwareTrouble::Device)?
-        };
+        let board = self.board(reach, creds).await.map_err(FirmwareTrouble::Device)?;
         firmware::file(version, &board, self.timing.poll * 20, internet).await
     }
 

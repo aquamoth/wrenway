@@ -271,6 +271,15 @@ The owner tried group subnets and a VLAN-capable switch on the box ([#156](https
 - **From Visitors:** the internet, the box's DNS, `router.home.arpa` and `router.local` (both the box's address in Visitors' subnet) work; the router's management, the owner's computer in Home and the switch's management don't. Home doesn't reach Visitors either: Visitors are isolated from the home's own networks, and what a group may reach waits for access group configuration (blueprint).
 - **Not tried:** a move after a longer lease (the behaviour suite moves systemd-networkd's client at the start of its 4-minute lease, and dhcpcd behaved as it does), the bounce of a device alone on one of the box's ports, and the wiring scheme on a phone. MAB and RADIUS Disconnect still wait for hardware that does them (#183).
 
+## Upgrading what the router adopted
+
+Tried with the makers' own sites ([#416](https://github.com/aquamoth/wrenway/issues/416)), before the merge:
+
+- **Zyxel NWA50AX PRO**, a real one: from V7.12(ACGE.0) to V7.12(ACGE.1) from its sheet in 1 min 44 s, with the same password, and it passed its check. FTP over TLS showed the certificate its CLI tells. It numbers its progress lines 999, not in the protocol's range. An upload broken off while it verifies the image installs nothing, and it takes no other until it is restarted.
+- **Zyxel GS1900-10HP**, a real one: from V2.90(AAZI.3) to V2.90(AAZI.4) from its sheet in 2 min 8 s, settings and password kept, and it passed its check. The access points it powers restarted with it and were back a minute after it.
+- **OpenWrt**, the hands-on lab's switch: from 25.12.6 to 25.12.7 from its sheet in 2 minutes, of which the build service took 82 s and the restart 34 s; settings, password and certificate the same, byte for byte, and the router's packages in the image. Then again by itself, the box's clock set to 03:01, on Stable.
+- **Not tried:** a night on real hardware, a real OpenWrt device, and an image that breaks a device.
+
 ## Measurements handed to the Debian HAL
 
 These come from the research and belong to the Debian HAL's follow-up. They are run in the behaviour suite's containers where the host's kernel will do, and otherwise in the hands-on lab or on the alpha's box:

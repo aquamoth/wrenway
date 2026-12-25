@@ -6,7 +6,8 @@
 //!
 //! The plain image OpenWrt publishes has only its first boot's packages: an upgrade to it would lose
 //! the ones the router installed (#214), and any the owner did. So the image is always the build
-//! service's, and a device that can't list its packages is only told of.
+//! service's. A device that can't list its packages gets what lists them ([`LISTER`]), and is only
+//! told of where that fails.
 
 use std::{collections::BTreeMap, net::Ipv4Addr, path::Path, time::Duration};
 
@@ -65,6 +66,11 @@ fn choose(running: Version, list: &[Version], tested: &[Version]) -> Vec<Version
     chosen
 }
 
+/// What lets root's session list the packages, on a device that came without it: LuCI's own upgrade
+/// page, which OpenWrt's published images have, and its file that tells it is installed.
+pub(super) const LISTER: (&str, &str) =
+    ("luci-app-attendedsysupgrade", "/usr/share/rpcd/acl.d/luci-app-attendedsysupgrade.json");
+
 /// What the device is, for OpenWrt's lists.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Board {
@@ -77,7 +83,7 @@ pub(super) struct Board {
     /// Whether it is a computer that starts by EFI.
     efi: bool,
     /// Its packages, by name; `None` where its session may not list them.
-    packages: Option<Vec<String>>,
+    pub(super) packages: Option<Vec<String>>,
 }
 
 impl Board {
@@ -319,7 +325,7 @@ fn said(ran: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Mutex;
 
     use super::*;
@@ -344,13 +350,13 @@ mod tests {
 
     /// OpenWrt's sites as a script: each address asked for, with the body posted, and its answers in
     /// order, the last one again and again.
-    struct Sites {
+    pub(crate) struct Sites {
         pages: Vec<(&'static str, Vec<(u16, Value)>)>,
         asked: Mutex<Vec<(String, Option<Value>)>>,
     }
 
     impl Sites {
-        fn new(pages: Vec<(&'static str, Vec<(u16, Value)>)>) -> Sites {
+        pub(crate) fn new(pages: Vec<(&'static str, Vec<(u16, Value)>)>) -> Sites {
             Sites { pages, asked: Mutex::default() }
         }
 

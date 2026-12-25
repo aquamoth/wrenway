@@ -1,0 +1,19 @@
+#!/bin/sh /etc/rc.common
+#
+# Names the lab switch's NICs lan1 to lan4 where preinit hasn't: at the first boot of an image from
+# OpenWrt itself, which has its own 02_network until sysupgrade's kept files are back. From the next
+# boot on, 02_network names them again.
+#
+
+START=11
+
+boot() {
+	local port nic
+
+	for port in 1 2 3 4; do
+		[ -e "/sys/class/net/lan$port" ] && continue
+		nic="$(ls "/sys/devices/pci0000:00/0000:00:1$((port - 1)).0/virtio$((port - 1))/net")"
+		ip link set "$nic" down
+		ip link set "$nic" name "lan$port"
+	done
+}
