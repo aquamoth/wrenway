@@ -1,0 +1,104 @@
+---
+import { Image } from 'astro:assets'
+import look from '../assets/wren-wide.png'
+import flight from '../assets/wren-flight.png'
+import dawn from '../assets/wren-dawn.png'
+import Button from '../components/Button.astro'
+import Mark from '../components/Mark.astro'
+import Page from '../layouts/Page.astro'
+import { to } from '../lib/site'
+
+const FILES = [
+  { href: '/brand/wrenway-lockup-on-dark.svg', text: 'Mark and name, for dark ground', kind: 'SVG' },
+  { href: '/brand/wrenway-lockup-on-light.svg', text: 'Mark and name, for light ground', kind: 'SVG' },
+  { href: '/brand/wrenway-mark.svg', text: 'The mark alone', kind: 'SVG' },
+  { href: '/brand/wrenway-mono.svg', text: 'The mark in one color', kind: 'SVG' },
+  { href: '/brand/wrenway-icon.svg', text: 'The icon', kind: 'SVG' },
+]
+const COLORS = [
+  { name: 'Ink', hex: '#120E26' },
+  { name: 'Dusk', hex: '#3A2F7A' },
+  { name: 'Violet', hex: '#9333EA' },
+  { name: 'Russet', hex: '#A4552A' },
+  { name: 'Window', hex: '#FFC56B' },
+  { name: 'Apricot', hex: '#FF9A5A' },
+  { name: 'Cream', hex: '#F6E7CB' },
+  { name: 'Morning', hex: '#F3EDF7' },
+]
+---
+<Page title="The wren, and the logo · Wrenway" description="Why a wren, what the logo is made of, the files, and how the pictures and films were made." light="day" shortFooter>
+  <section class="bg-ink pt-32 pb-16 text-milk md:pt-44 md:pb-24">
+    <div class="wrap grid items-end gap-10 lg:grid-cols-[1.2fr_1fr] lg:gap-20">
+      <h1 class="text-hero leading-[0.88] font-bold tracking-[-0.045em]">Why a wren?</h1>
+      <div class="story text-lede space-y-4 leading-snug text-milk/85">
+        <p>It weighs about nine grams. It is in nearly every garden, and hardly anyone sees it. The male builds several nests and keeps an eye on all of them. And for its size, it has one of the loudest voices there is.</p>
+        <p>Small, always there, looking after more than one nest, and heard when it matters. We couldn’t think of a better router.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="bg-ink pb-20 md:pb-28">
+    <div class="wrap grid gap-5 md:grid-cols-2">
+      <Image src={look} alt="The wren on its post at dusk, looking back at you." widths={[800, 1600]} sizes="(max-width: 767px) 100vw, 84rem" class="aspect-video w-full rounded-[1.75rem] object-cover md:col-span-2" />
+      <Image src={flight} alt="The wren takes off from the post towards the house." widths={[600, 1200]} sizes="(max-width: 767px) 100vw, 42rem" class="aspect-video w-full rounded-[1.75rem] object-cover" />
+      <Image src={dawn} alt="The wren sings at first light." widths={[600, 1200]} sizes="(max-width: 767px) 100vw, 42rem" class="aspect-video w-full rounded-[1.75rem] object-cover" />
+    </div>
+  </section>
+
+  <section class="py-20 md:py-28">
+    <div class="wrap grid items-center gap-12 lg:grid-cols-2 lg:gap-20">
+      <div class="grid aspect-[4/3] place-items-center rounded-[2rem] bg-ink"><Mark class="w-3/5" /></div>
+      <div>
+        <h2 class="text-title leading-[0.95] font-bold">The mark</h2>
+        <div class="story text-lede mt-6 space-y-4 leading-snug text-bark-2">
+          <p>A wren from behind, its tail cocked, looking back over its shoulder at you. The head, the folded wings and the tail are also the four strokes of a W.</p>
+          <p>The three bars across the tail are a wren’s own. If they also remind you of a signal, that is no accident.</p>
+        </div>
+        <p class="mt-6 text-lg leading-snug text-bark-2">Leave room around it, at least the width of its tail. Don’t redraw it, tilt it or give it other colors. You may use it to write about Wrenway, but not to suggest that something is ours or approved by us.</p>
+      </div>
+    </div>
+    <div class="wrap mt-16 grid gap-14 lg:grid-cols-2 lg:gap-20">
+      <div>
+        <h3 class="text-2xl font-bold">Files</h3>
+        <ul class="mt-5">
+          {FILES.map((f) => (
+            <li class="border-t border-bark/15">
+              <a href={to(f.href)} download class="flex min-h-14 items-center justify-between gap-6 py-2 text-lg font-medium underline-offset-4 hover:text-violet-deep hover:underline">{f.text}<span class="text-base text-bark-2">{f.kind}</span></a>
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <h3 class="text-2xl font-bold">Colors</h3>
+        <ul class="mt-5 grid grid-cols-4 gap-3">
+          {COLORS.map((c) => (
+            <li>
+              <span class="block aspect-square rounded-2xl ring-1 ring-bark/10 ring-inset" style={`background:${c.hex}`}></span>
+              <span class="mt-2 block font-semibold">{c.name}</span>
+              <span class="block text-sm text-bark-2 tabular-nums">{c.hex}</span>
+            </li>
+          ))}
+        </ul>
+        <p class="mt-6 text-lg leading-snug text-bark-2">Set in <a href="https://github.com/Familjen-Sthlm/Familjen-Grotesk" class="underline underline-offset-4 hover:text-violet-deep">Familjen Grotesk</a> and <a href="https://github.com/productiontype/Newsreader" class="underline underline-offset-4 hover:text-violet-deep">Newsreader</a>, both open fonts.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="made" class="bg-morning-2 py-20 md:py-28">
+    <div class="wrap grid gap-12 lg:grid-cols-[1fr_1.35fr] lg:gap-20">
+      <h2 class="text-title leading-[0.95] font-bold">How the pictures were made</h2>
+      <div class="story text-lede space-y-4 leading-snug text-bark-2" id="credits">
+        <p>The wren isn’t a photograph. The pictures of it were made with an image model, and it was brought to life from those stills on a computer at home.</p>
+        <p>The house is a 3D model, built and lit in Blender.</p>
+        <p>Every screen of the router is the real thing: the program itself, running against a hardware simulator with a made-up family. Nothing in it is drawn or faked. When time runs faster than it should, the film says so.</p>
+        <slot name="credits" />
+      </div>
+    </div>
+  </section>
+  <section class="py-20 md:py-28">
+    <div class="wrap flex flex-wrap items-center justify-between gap-8">
+      <h2 class="text-title max-w-2xl leading-[0.95] font-bold">Seen it sing yet?</h2>
+      <Button href={to('/#film')} look="violet" big>Play the film</Button>
+    </div>
+  </section>
+</Page>

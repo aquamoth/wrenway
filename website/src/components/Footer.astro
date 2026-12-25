@@ -1,0 +1,46 @@
+---
+import { Image } from 'astro:assets'
+import dawn from '../assets/wren-dawn.png'
+import { RELEASES, REPO, to } from '../lib/site'
+import Button from './Button.astro'
+import Logo from './Logo.astro'
+
+interface Props { short: boolean }
+const { short } = Astro.props
+const COLUMNS = [
+  { title: 'See', links: [{ href: to('/#film'), text: 'The film' }, { href: to('/#night'), text: 'One night at home' }, { href: to('/learn/'), text: 'Learn' }] },
+  { title: 'Do', links: [{ href: to('/get-started/'), text: 'Get started' }, { href: RELEASES, text: 'Downloads' }, { href: `${REPO}/issues`, text: 'Report a problem' }] },
+  { title: 'Know', links: [{ href: to('/questions/'), text: 'Questions' }, { href: `${REPO}/blob/main/LICENSE.md`, text: 'License' }, { href: to('/the-wren/'), text: 'The wren, and the logo' }] },
+]
+---
+<footer class="relative isolate overflow-hidden bg-ink text-milk">
+  {!short && (
+    <div class="relative">
+      <Image src={dawn} alt="The wren on its post at first light, singing with its bill wide open." widths={[800, 1400, 2000, 2560]} sizes="100vw" class="h-[78svh] w-full object-cover object-[70%_40%] md:h-[92svh]" />
+      <div class="absolute inset-0 bg-linear-to-t from-ink via-ink/10 to-transparent"></div>
+      <div class="wrap absolute inset-x-0 bottom-0 pb-12 md:pb-20">
+        <p class="text-hero max-w-4xl leading-[0.88] font-bold tracking-[-0.045em]" data-rise>Good morning.</p>
+        <p class="story text-lede mt-6 max-w-xl leading-snug text-milk/90" data-rise>Try it from a USB stick tonight. Pull the stick out again, and your PC is as it was.</p>
+        <div class="mt-8 flex flex-wrap gap-3.5" data-rise>
+          <Button href={to('/get-started/')} big>Get started</Button>
+          <Button href={REPO} look="line" big>Read the code</Button>
+        </div>
+      </div>
+    </div>
+  )}
+  <div class:list={['wrap grid gap-12 pt-14 pb-10 md:grid-cols-[1.4fr_repeat(3,1fr)]', short && 'border-t border-milk/10']}>
+    <div>
+      <a href={to('/')} aria-label="Wrenway, to the start page" class="-m-2 inline-block rounded-xl p-2"><Logo /></a>
+      <p class="story mt-4 max-w-xs text-lg leading-snug text-milk/65">Router software for homes. Small bird, whole house.</p>
+    </div>
+    {COLUMNS.map((c) => (
+      <nav aria-label={c.title}>
+        <h2 class="text-sm font-semibold tracking-normal text-milk/55">{c.title}</h2>
+        <ul class="mt-3">
+          {c.links.map((l) => <li><a href={l.href} class="inline-flex min-h-10 items-center text-lg text-milk/90 underline-offset-4 hover:text-window hover:underline">{l.text}</a></li>)}
+        </ul>
+      </nav>
+    ))}
+  </div>
+  <p class="wrap pb-10 text-sm text-milk/50">Source-available under the PolyForm Noncommercial license 1.0.0. Other makers’ names are theirs, and only say what works with what.</p>
+</footer>

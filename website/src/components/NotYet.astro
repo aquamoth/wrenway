@@ -1,0 +1,26 @@
+---
+import { to } from '../lib/site'
+const MISSING = [
+  'IPv6',
+  'Port forwarding and UPnP',
+  'Connections with a login (PPPoE)',
+  'WPA3',
+  'Ad and content filters',
+  'A phone app, or notifications',
+  'VPNs other than Tailscale',
+  'Other languages than English',
+  'Setting up mesh kits',
+]
+---
+<section id="not-yet" class="bg-ink py-24 text-milk md:py-36">
+  <div class="wrap grid gap-12 lg:grid-cols-[1fr_1.25fr] lg:gap-20">
+    <div data-rise>
+      <h2 class="text-title leading-[0.95] font-bold">Songs it doesn’t know yet.</h2>
+      <p class="story text-lede mt-6 leading-snug text-milk/80">Wrenway is young: version 0.1, first released in December 2026. If you need one of these today, wait a little.</p>
+      <p class="mt-6 text-[0.97rem] leading-relaxed text-milk/65">What the films show is in the Canary build, made from every change that is merged. The stable release is older and has less of it. <a href={to('/get-started/#which')} class="font-medium text-window underline decoration-window/40 underline-offset-4 hover:decoration-window">Which one to take</a></p>
+    </div>
+    <ul class="grid content-start gap-x-10 sm:grid-cols-2" data-rise>
+      {MISSING.map((m) => <li class="border-t border-milk/15 py-4 text-xl font-medium">{m}</li>)}
+    </ul>
+  </div>
+</section>

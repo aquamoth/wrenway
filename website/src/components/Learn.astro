@@ -1,0 +1,18 @@
+---
+import { LESSONS } from '../data/lessons'
+import { to } from '../lib/site'
+import Button from './Button.astro'
+import LessonCard from './LessonCard.astro'
+---
+<section id="learn" class="by-day bg-morning pb-24 text-bark md:pb-36">
+  <div class="wrap">
+    <div class="flex flex-wrap items-end justify-between gap-6" data-rise>
+      <h2 class="text-title max-w-3xl leading-[0.95] font-bold">Learn it in under a minute. Six times.</h2>
+      <Button href={to('/learn/')} look="bark">All the films</Button>
+    </div>
+    <p class="story text-lede mt-5 max-w-2xl leading-snug text-bark-2" data-rise>Short films of the real product, driven for real, with a made-up family on its hardware simulator.</p>
+    <div class="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+      {LESSONS.map((l, i) => <LessonCard lesson={l} number={i} />)}
+    </div>
+  </div>
+</section>

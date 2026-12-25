@@ -1,0 +1,55 @@
+---
+import '../styles/global.css'
+import Footer from '../components/Footer.astro'
+import Nav from '../components/Nav.astro'
+import { to } from '../lib/site'
+
+interface Props {
+  title: string
+  description: string
+  /** The page's picture when it is shared, under public/. */
+  picture?: string
+  /** Whether the page is read by night or by morning light. */
+  light?: 'night' | 'day'
+  /** Without the big picture of the wren at dawn at the end. */
+  shortFooter?: boolean
+}
+const { title, description, picture = 'brand/social.png', light = 'night', shortFooter = false } = Astro.props
+const canonical = new URL(Astro.url.pathname, Astro.site)
+const image = new URL(to(picture), Astro.site)
+---
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    <link rel="canonical" href={canonical} />
+    <link rel="icon" href={to('/favicon.svg')} type="image/svg+xml" />
+    <link rel="icon" href={to('/favicon.ico')} sizes="32x32" />
+    <link rel="apple-touch-icon" href={to('/apple-touch-icon.png')} />
+    <meta name="theme-color" content="#120e26" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Wrenway" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonical} />
+    <meta property="og:image" content={image} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="generator" content={Astro.generator} />
+    <script is:inline>document.documentElement.classList.add('js')</script>
+    <slot name="head" />
+  </head>
+  <body class={light === 'day' ? 'by-day bg-morning text-bark' : 'bg-ink text-milk'}>
+    <a href="#main" class="sr-only z-[60] rounded-full bg-window px-5 py-3 font-semibold text-ink focus:not-sr-only focus:fixed focus:top-3 focus:left-3">Skip to the content</a>
+    <Nav />
+    <main id="main"><slot /></main>
+    <Footer short={shortFooter} />
+    <script>
+      import '../scripts/page'
+    </script>
+  </body>
+</html>

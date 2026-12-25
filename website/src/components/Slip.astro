@@ -1,0 +1,122 @@
+---
+// "Lock yourself out": a drawing of the ninety seconds, to try. The phone is drawn here, not
+// recorded, and says so; its two notices are worded as the router's own.
+import { Image } from 'astro:assets'
+import lit from '../assets/house-lit.png'
+import dark from '../assets/house-dark.png'
+---
+<section id="undo" class="by-day bg-morning pb-24 text-bark md:pb-36">
+  <div class="wrap">
+    <div data-slip data-state="calm" class="relative isolate overflow-hidden rounded-[2rem] bg-ink text-milk md:rounded-[2.5rem]">
+      <Image src={dark} alt="" class="absolute inset-0 -z-20 size-full object-cover object-[60%_50%]" sizes="100vw" widths={[800, 1400, 2000]} />
+      <Image src={lit} alt="" class="lights absolute inset-0 -z-10 size-full object-cover object-[60%_50%]" sizes="100vw" widths={[800, 1400, 2000]} />
+      <div class="absolute inset-0 -z-10 bg-linear-to-b from-ink/85 via-ink/45 to-ink/80 lg:bg-linear-to-r lg:from-ink/90 lg:via-ink/45 lg:to-ink/20"></div>
+
+      <div class="grid gap-10 p-6 pt-12 md:p-12 lg:min-h-[44rem] lg:grid-cols-[1fr_22rem] lg:items-center lg:gap-16 lg:p-16">
+        <div class="max-w-xl">
+          <h2 class="text-title leading-[0.95] font-bold">Go on. Lock yourself out.</h2>
+          <p class="story mt-5 text-lede leading-snug text-milk/85">Change the Wi-Fi password, and every phone in the house falls off, yours too. Then either join again with the new one, or do nothing at all.</p>
+          <div class="mt-8 flex min-h-14 flex-wrap items-center gap-3">
+            <button type="button" data-do="change" class="inline-flex min-h-14 items-center rounded-full bg-window px-7 text-lg font-semibold text-ink transition hover:bg-[#ffd694] active:scale-[0.98]">Change the password</button>
+            <button type="button" data-do="rejoin" hidden class="inline-flex min-h-14 items-center rounded-full bg-window px-7 text-lg font-semibold text-ink transition hover:bg-[#ffd694] active:scale-[0.98]">Join again in time</button>
+            <button type="button" data-do="again" hidden class="inline-flex min-h-14 items-center rounded-full px-7 text-lg font-semibold ring-1 ring-milk/40 transition ring-inset hover:bg-milk/10">Once more</button>
+          </div>
+          <p data-says role="status" class="story mt-7 min-h-[4.5em] max-w-lg text-lg leading-snug text-milk/80">There is no “keep these settings” button in Wrenway. If it worked, it notices.</p>
+        </div>
+
+        <div class="mx-auto w-full max-w-[19rem]" aria-hidden="true">
+          <div class="relative aspect-[9/17.5] overflow-hidden rounded-[2.6rem] bg-slate-50 text-slate-900 shadow-[0_40px_100px_-20px_rgb(0_0_0/0.9)] ring-8 ring-[#0b0818]">
+            <div data-strip class="strip absolute inset-x-0 top-0 z-10 px-5 pt-4 pb-1.5 text-center text-xs font-semibold"></div>
+            <div class="px-5 pt-16">
+              <p class="text-2xl font-bold tracking-tight">Wi-Fi</p>
+              <div class="mt-5 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-slate-200">
+                <p class="text-xs text-slate-500">Name</p>
+                <p class="font-semibold">Maple Cabin</p>
+                <p class="mt-4 text-xs text-slate-500">Password</p>
+                <p data-password class="font-semibold tabular-nums">otter-lamp-quiet-seven</p>
+              </div>
+              <div data-ring class="ring mx-auto mt-9 grid size-40 place-items-center rounded-full">
+                <div class="text-center">
+                  <p data-left class="text-5xl font-bold tracking-tight tabular-nums">90</p>
+                  <p class="text-xs font-medium text-slate-500">seconds</p>
+                </div>
+              </div>
+            </div>
+            <div data-toast class="toast absolute inset-x-3 bottom-4 rounded-2xl bg-red-700 px-4 py-3 text-[0.8rem] leading-snug text-white"><b>Reverted:</b> Changed the Wi-Fi password. It wasn’t confirmed within 90 seconds.</div>
+          </div>
+          <p class="mt-4 text-center text-sm text-milk/60">A drawing, ten times as fast as the real thing.</p>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .lights { transition: opacity 1.4s var(--ease-wing); }
+  [data-state='waiting'] .lights { opacity: 0; transition-duration: 0.5s; }
+  .strip { translate: 0 -110%; transition: translate 0.5s var(--ease-wing), background 0.3s; background: #1e293b; color: white; }
+  [data-state='waiting'] .strip, [data-state='kept'] .strip { translate: 0 0; }
+  [data-state='kept'] .strip { background: #dcfce7; color: #052e16; }
+  .ring { --p: 1; background: radial-gradient(closest-side, #f8fafc 86%, transparent 87%), conic-gradient(#d97706 calc(var(--p) * 1turn), #e2e8f0 0); opacity: 0; scale: 0.92; transition: opacity 0.4s, scale 0.6s var(--ease-wing); }
+  [data-state='waiting'] .ring { opacity: 1; scale: 1; }
+  .toast { translate: 0 140%; transition: translate 0.6s var(--ease-wing); }
+  [data-state='reverted'] .toast { translate: 0 0; }
+</style>
+
+<script>
+  const slip = document.querySelector<HTMLElement>('[data-slip]')
+  if (slip) {
+    const find = <T extends HTMLElement>(s: string) => slip.querySelector<T>(s)
+    const change = find<HTMLButtonElement>('[data-do=change]')
+    const rejoin = find<HTMLButtonElement>('[data-do=rejoin]')
+    const again = find<HTMLButtonElement>('[data-do=again]')
+    const says = find('[data-says]')
+    const left = find('[data-left]')
+    const ring = find('[data-ring]')
+    const strip = find('[data-strip]')
+    const password = find('[data-password]')
+    const OLD = 'otter-lamp-quiet-seven'
+    const NEW = 'maple-window-tin-four'
+    const FAST = 10
+    let timer = 0
+
+    const state = (name: string, say: string, focus?: HTMLButtonElement | null) => {
+      // The button that had the focus may be about to go: the next one takes it over.
+      const held = slip.contains(document.activeElement)
+      slip.dataset.state = name
+      if (says) says.textContent = say
+      if (change) change.hidden = name !== 'calm'
+      if (rejoin) rejoin.hidden = name !== 'waiting'
+      if (again) again.hidden = name !== 'kept' && name !== 'reverted'
+      if (held) focus?.focus({ preventScroll: true })
+    }
+    change?.addEventListener('click', () => {
+      if (password) password.textContent = NEW
+      if (strip) strip.textContent = 'Can’t reach the router · reconnecting…'
+      state('waiting', 'Everyone is off the Wi-Fi. The router doesn’t trust the change yet: it waits for a page that is signed in to reach it again.', rejoin)
+      const began = performance.now()
+      const tick = () => {
+        const gone = ((performance.now() - began) / 1000) * FAST
+        const rest = Math.max(0, 90 - gone)
+        if (left) left.textContent = String(Math.ceil(rest))
+        ring?.style.setProperty('--p', String(rest / 90))
+        if (rest > 0) {
+          timer = requestAnimationFrame(tick)
+          return
+        }
+        if (password) password.textContent = OLD
+        state('reverted', 'Nobody came back, so it can’t have been a good idea. The old password is on again, the phones have joined again, and the page says what happened.', again)
+      }
+      timer = requestAnimationFrame(tick)
+    })
+    rejoin?.addEventListener('click', () => {
+      cancelAnimationFrame(timer)
+      if (strip) strip.textContent = '✅ Confirmed: Changed the Wi-Fi password'
+      state('kept', 'You joined with the new password and the page reached the router. That is all the confirming there is. The change stays.', again)
+    })
+    again?.addEventListener('click', () => {
+      if (password) password.textContent = OLD
+      state('calm', 'There is no “keep these settings” button in Wrenway. If it worked, it notices.', change)
+    })
+  }
+</script>

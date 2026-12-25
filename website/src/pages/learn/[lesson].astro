@@ -1,0 +1,57 @@
+---
+import LessonCard from '../../components/LessonCard.astro'
+import Player from '../../components/Player.astro'
+import { LESSONS, type Lesson } from '../../data/lessons'
+import Page from '../../layouts/Page.astro'
+import { filmFacts } from '../../lib/films'
+import { to } from '../../lib/site'
+
+export function getStaticPaths() {
+  return LESSONS.map((lesson) => ({ params: { lesson: lesson.id }, props: { lesson } }))
+}
+interface Props { lesson: Lesson }
+const { lesson } = Astro.props
+const facts = filmFacts(lesson.id)
+const at = LESSONS.indexOf(lesson)
+const after = [LESSONS[(at + 1) % LESSONS.length], LESSONS[(at + 2) % LESSONS.length]].filter((l) => l !== undefined)
+const media = to(`/media/lessons/${lesson.id}`)
+---
+<Page title={`${lesson.title} · Learn Wrenway`} description={lesson.summary} picture={`media/lessons/${lesson.id}/poster.webp`} light="day" shortFooter>
+  <section class="bg-ink pt-28 pb-14 text-milk md:pt-36 md:pb-20">
+    <div class="wrap max-w-[72rem]">
+      <a href={to('/learn/')} class="inline-flex min-h-11 items-center gap-2 font-medium text-lilac hover:text-window">
+        <svg viewBox="0 0 12 12" class="size-3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 2 4 6l4 4" /></svg>
+        All six films
+      </a>
+      <h1 class="text-title mt-2 leading-[0.95] font-bold">{lesson.title}</h1>
+      <p class="story text-lede mt-4 mb-9 max-w-2xl leading-snug text-milk/85">{lesson.summary}</p>
+      <Player id="film" title={lesson.title} src={`${media}/film.mp4`} poster={`${media}/poster.webp`} captions={`${media}/captions.vtt`} length={facts?.length ?? 45} chapters={facts?.steps ?? []} />
+    </div>
+  </section>
+  <section class="py-16 md:py-24">
+    <div class="wrap grid max-w-[72rem] gap-14 lg:grid-cols-[1.3fr_1fr] lg:gap-20">
+      <div>
+        <h2 class="text-3xl font-bold md:text-4xl">Step by step</h2>
+        <ol class="mt-6">
+          {lesson.steps.map((s, i) => (
+            <li class="grid grid-cols-[2.5rem_1fr] gap-x-3 border-t border-bark/15 py-5">
+              <span class="text-2xl leading-tight font-bold text-violet tabular-nums" aria-hidden="true">{i + 1}</span>
+              <div>
+                <h3 class="text-xl leading-tight font-bold">{s.title}</h3>
+                <p class="story mt-1.5 text-xl leading-snug text-bark-2">{s.say}</p>
+              </div>
+            </li>
+          ))}
+        </ol>
+      </div>
+      <aside>
+        <h2 class="text-3xl font-bold md:text-4xl">Good to know</h2>
+        <ul class="mt-6">{lesson.more.map((m) => <li class="border-t border-bark/15 py-4 text-lg leading-snug text-bark-2">{m}</li>)}</ul>
+      </aside>
+    </div>
+    <div class="wrap mt-20 max-w-[72rem]">
+      <h2 class="text-3xl font-bold md:text-4xl">Next</h2>
+      <div class="mt-6 grid gap-5 md:grid-cols-2">{after.map((l, i) => <LessonCard lesson={l} number={i} />)}</div>
+    </div>
+  </section>
+</Page>

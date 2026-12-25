@@ -1,0 +1,79 @@
+@import "tailwindcss";
+@import "@fontsource-variable/familjen-grotesk";
+@import "@fontsource-variable/newsreader/opsz.css";
+@import "@fontsource-variable/newsreader/opsz-italic.css";
+
+@theme {
+  /* One night at home: the page goes from dusk, through the night, to morning. */
+  --color-ink: #120e26;
+  --color-night: #1d1740;
+  --color-night-2: #282057;
+  --color-dusk: #3a2f7a;
+  --color-heather: #6a58c0;
+  --color-violet: #9333ea;
+  --color-violet-deep: #6d1fb8;
+  --color-lilac: #c9b8ff;
+  --color-apricot: #ff9a5a;
+  --color-window: #ffc56b;
+  --color-russet: #a4552a;
+  --color-russet-deep: #8a431e;
+  --color-cream: #f6e7cb;
+  --color-milk: #fbf4e6;
+  --color-morning: #f3edf7;
+  --color-morning-2: #e6dcef;
+  --color-bark: #2a1b14;
+  --color-bark-2: #5b4a48;
+
+  /* The access groups, as the threads in the house. */
+  --color-g-home: #5fe0a8;
+  --color-g-kids: #c4a6ff;
+  --color-g-things: #ffc45e;
+  --color-g-visitors: #7db8ff;
+  --color-g-untrusted: #ff7f62;
+
+  --font-sans: "Familjen Grotesk Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-story: "Newsreader Variable", ui-serif, Georgia, serif;
+
+  --text-hero: clamp(3.35rem, 8vw, 8.25rem);
+  --text-title: clamp(2.35rem, 5vw, 4.5rem);
+  --text-lede: clamp(1.2rem, 1.6vw, 1.5rem);
+
+  --ease-wing: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@view-transition { navigation: auto; }
+
+@layer base {
+  html {
+    background: var(--color-ink);
+    color: var(--color-milk);
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+    text-rendering: optimizeLegibility;
+    scroll-padding-top: 5rem;
+  }
+  body { min-height: 100dvh; overflow-x: clip; }
+  ::selection { background: var(--color-window); color: var(--color-ink); }
+  :focus:not(:focus-visible) { outline: none; }
+  :focus-visible { outline: 3px solid var(--color-window); outline-offset: 3px; border-radius: 4px; }
+  .by-day :focus-visible { outline-color: var(--color-violet); }
+  .by-day ::selection { background: var(--color-violet); color: white; }
+  h1, h2, h3 { text-wrap: balance; letter-spacing: -0.03em; }
+  p, li, dd { text-wrap: pretty; }
+  button, summary, [role="radio"] { cursor: pointer; }
+  summary::-webkit-details-marker { display: none; }
+  @media (prefers-reduced-motion: no-preference) { html { scroll-behavior: smooth; } }
+  @media (prefers-reduced-motion: reduce) {
+    *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+    ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
+  }
+}
+
+@utility wrap { width: 100%; max-width: 84rem; margin-inline: auto; padding-inline: clamp(1.25rem, 4vw, 3.5rem); }
+@utility story { font-family: var(--font-story); font-optical-sizing: auto; letter-spacing: -0.005em; }
+
+/* What comes into view rises a little, once. Without scripts everything is simply there. */
+@layer components {
+  .js [data-rise] { opacity: 0; translate: 0 1.5rem; transition: opacity 0.9s var(--ease-wing), translate 0.9s var(--ease-wing); transition-delay: var(--delay, 0s); }
+  .js [data-rise].risen { opacity: 1; translate: 0 0; }
+}

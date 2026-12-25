@@ -1,0 +1,23 @@
+---
+// The mark: a wren seen from behind that is also a W. It blinks now and then, and when you point at it.
+// The same shapes as public/brand/wrenway-mark.svg. `pale`: the white bird, for ground too close to its own russet.
+interface Props { class?: string; pale?: boolean }
+const { class: cls, pale } = Astro.props
+---
+<svg class:list={[pale && 'pale', cls]} viewBox="0 0 484 389" aria-hidden="true">
+  <path fill="var(--mark-body, #A4552A)" d="M183.2 387.6C41.4 362.6 23.5 292.7 23.5 253.7C23.5 208.4 47.6 196.9 41.6 120.1C40.4 105.4 39.2 90.1 41.9 75.2A89 89 0 0 1 129.5 1.7A89 89 0 0 1 217.6 103.1C216 114.7 212.1 125.8 208.3 136.8C199.8 161 189.2 192 197.2 229.6C232.2 191.6 257.2 145.6 269.2 99.6C280.2 145.6 300.2 191.6 328.2 229.6C345.7 165.5 359.4 93.8 368.4 23.7A9 9 0 0 1 375.5 16.1A112 112 0 0 1 479.9 48.8A9 9 0 0 1 481.3 59.2C461.4 96.8 433.2 129.7 433.2 171.6C433.2 201.6 447.2 225.6 447.2 259.6C447.2 323.6 400.2 367.6 336.2 387.6C301.2 343.6 276.2 289.6 261.2 221.6C246.2 289.6 219.2 343.6 183.2 387.6Z"/>
+  <path fill="var(--mark-bar, #2A1B14)" d="M365.2 47.4C365.8 43.4 366.3 39.4 366.9 35.4A124 124 0 0 1 475.9 69C473.9 72.5 471.9 75.9 469.9 79.3A124 124 0 0 0 365.2 47.4ZM360.5 78.3C361.1 74.3 361.8 70.2 362.4 66.1A124 124 0 0 1 460.3 95.1C458.3 98.6 456.2 102.1 454.2 105.6A124 124 0 0 0 360.5 78.3ZM355.1 109.5C355.9 105.4 356.6 101.3 357.3 97.2A124 124 0 0 1 445.5 122.4C443.7 126.2 442 130 440.6 133.9A124 124 0 0 0 355.1 109.5Z"/>
+  <path fill="var(--mark-brow, #F6E7CB)" d="M95.4 99.9C97.4 42.3 178.7 15.1 210.5 101.9C191.3 77.1 165.9 67.1 141.1 70.1C118.3 72.9 104.5 83.7 95.4 99.9ZM76.7 91.1C69.5 57.8 46.7 56.5 46 95.9C51.5 83.1 63.8 80.6 76.7 91.1Z"/>
+  <path fill="#FF9A5A" d="M81 122.4C49.8 130.7 21.1 151.4 1.7 182C27.1 159.7 54.6 145.2 83.8 136.6C95.4 133.2 104.4 128.5 111.8 119.1C104.9 123.9 99.5 125.4 93.8 123.7C89 122.3 85.4 121.3 81 122.4Z"/>
+  <g class="eye"><path fill="#120E26" d="M119.4 105a25 25 0 1 0 50 0a25 25 0 1 0 -50 0Z"/><path fill="#F6E7CB" d="M145.1 96.5a8.8 8.8 0 1 0 17.6 0a8.8 8.8 0 1 0 -17.6 0Z"/></g>
+  <g class="eye"><path fill="#120E26" d="M51.1 106.9a9.3 15.5 -7 1 0 18.5 -2.3a9.3 15.5 -7 1 0 -18.5 2.3Z"/><path fill="#F6E7CB" d="M59.1 100.5a3.8 3.8 0 1 0 7.6 0a3.8 3.8 0 1 0 -7.6 0Z"/></g>
+</svg>
+
+<style>
+  .pale { --mark-body: var(--color-milk); --mark-bar: var(--color-dusk); --mark-brow: #6f5ad0; }
+  .eye { transform-box: fill-box; transform-origin: 50% 55%; animation: blink 7s infinite; }
+  :global(:is(a, button):hover) .eye { animation: blink-now 0.5s; }
+  @keyframes blink { 0%, 95.4%, 98.6%, 100% { transform: none; } 96.4%, 97.4% { transform: scaleY(0.08); } }
+  @keyframes blink-now { 0%, 60%, 100% { transform: none; } 20%, 36% { transform: scaleY(0.08); } }
+  @media (prefers-reduced-motion: reduce) { .eye, :global(:is(a, button):hover) .eye { animation: none; } }
+</style>

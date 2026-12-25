@@ -1,0 +1,64 @@
+---
+// The night story: the house stands still while the reader scrolls from dusk to dawn. The pictures
+// are one camera move, a frame at a time, drawn on a canvas (scripts/night.ts); without scripts, or
+// for someone who asked for less motion, each hour has its own still.
+import { FRAMES, NIGHT } from '../data/night'
+import { to } from '../lib/site'
+
+const still = (at: number, shape: 'wide' | 'tall') => to(`/media/night/${shape}/${String(Math.round(at / 2) * 2).padStart(4, '0')}.webp`)
+---
+<section id="night" data-night data-frames={FRAMES} data-src={to('/media/night')} data-plan={JSON.stringify(NIGHT.map(({ at, run, time }) => ({ at, run, time })))} class="relative bg-ink">
+  <h2 class="sr-only">One night at home, hour by hour</h2>
+  <div data-stage class="pointer-events-none sticky top-0 hidden h-lvh overflow-clip">
+    <canvas data-canvas class="absolute inset-0 size-full" aria-hidden="true"></canvas>
+    <div class="absolute inset-0 hidden bg-linear-to-r from-ink/80 via-ink/25 via-40% to-transparent md:block"></div>
+    <div class="absolute inset-x-0 bottom-0 h-[62%] bg-linear-to-t from-ink from-35% via-ink/85 via-60% to-transparent md:hidden"></div>
+    <div data-morning class="absolute inset-x-0 bottom-0 h-3/5 bg-linear-to-t from-morning to-transparent opacity-0"></div>
+    <div class="wrap absolute inset-x-0 top-0 h-svh">
+      <div class="absolute top-24 left-[clamp(1.25rem,4vw,3.5rem)] flex items-center gap-4 md:top-auto md:bottom-10" aria-hidden="true">
+        <span data-clock class="text-2xl font-semibold text-milk tabular-nums [text-shadow:0_1px_12px_rgb(18_14_38/0.8)] md:text-3xl">17:40</span>
+        <span class="h-px w-24 overflow-hidden bg-milk/25 md:w-40"><i data-bar class="block h-full origin-left scale-x-0 bg-window"></i></span>
+      </div>
+    </div>
+  </div>
+  <ol data-hours class="relative">
+    {NIGHT.map((h) => (
+      <li data-hour style={`--run:${h.run}`} class="hour relative flex min-h-svh items-end md:items-center">
+        <picture class="still absolute inset-0 -z-0">
+          <source media="(max-width: 767px)" srcset={still(h.at, 'tall')} />
+          <img src={still(h.at, 'wide')} alt="" loading="lazy" class="size-full object-cover object-top" />
+          <span class="absolute inset-0 bg-linear-to-t from-ink via-ink/50 to-transparent md:bg-linear-to-r md:via-ink/40"></span>
+        </picture>
+        <div class="wrap relative pb-14 md:pb-0">
+          <div data-words class="max-w-[27rem] text-milk">
+            <p class="time mb-3 text-sm font-semibold tracking-wide text-window tabular-nums">{h.time}</p>
+            <h3 class="text-[clamp(2.1rem,4.3vw,3.9rem)] leading-[0.96] font-bold">{h.title}</h3>
+            <p class="story mt-4 text-[clamp(1.1rem,1.45vw,1.35rem)] leading-snug text-milk/90 md:mt-5">{h.text}</p>
+            {h.clip && (
+              <figure class="mt-5 w-[min(100%,23rem)] md:mt-7">
+                <video data-loop muted loop playsinline preload="none" poster={to(`/media/clips/${h.clip.name}.webp`)} aria-label={h.clip.label} class="w-full rounded-2xl bg-slate-100 shadow-[0_24px_60px_-18px_rgb(0_0_0/0.8)] ring-1 ring-milk/15">
+                  <source src={to(`/media/clips/${h.clip.name}.mp4`)} type="video/mp4" />
+                </video>
+                <figcaption class="mt-2.5 text-sm text-milk/60">The real product, on its simulator</figcaption>
+              </figure>
+            )}
+          </div>
+        </div>
+      </li>
+    ))}
+  </ol>
+</section>
+
+<style>
+  /* With the canvas: the hours scroll over it, further apart the more happens between them. */
+  [data-live] [data-stage] { display: block; }
+  [data-live] [data-hours] { margin-top: -100lvh; }
+  [data-live] .still { display: none; }
+  [data-live] .time { visibility: hidden; height: 0; margin: 0; }
+  [data-live] .hour { margin-bottom: calc((var(--run) - 1) * 100svh); }
+  [data-live] .hour:last-child { margin-bottom: 0; }
+</style>
+
+<script>
+  import '../scripts/night'
+</script>

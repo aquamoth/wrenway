@@ -1,0 +1,29 @@
+---
+import { CHAPTERS, FILM_LENGTH, WORDS } from '../data/film'
+import { to } from '../lib/site'
+import Player from './Player.astro'
+---
+<section id="film" class="relative bg-ink pt-20 pb-28 md:pt-28 md:pb-40">
+  <div class="wrap">
+    <div class="mb-10 grid items-end gap-6 md:mb-14 md:grid-cols-[1.3fr_1fr] md:gap-16" data-rise>
+      <h2 class="text-title leading-[0.95] font-bold">Two minutes, one night, one small bird.</h2>
+      <p class="story text-lede leading-snug text-milk/80">A wren weighs about nine grams, builds several nests, and notices everything. That is roughly what we wanted from a router.</p>
+    </div>
+    <Player
+      id="intro"
+      title="Wrenway, the film"
+      src={to('/media/film/wrenway.mp4')}
+      poster={to('/media/film/poster.jpg')}
+      captions={to('/media/film/captions.vtt')}
+      length={FILM_LENGTH}
+      chapters={CHAPTERS}
+    />
+    <details class="group mt-6 max-w-3xl">
+      <summary class="inline-flex min-h-11 list-none items-center gap-2 font-medium text-lilac">
+        <svg viewBox="0 0 12 12" class="size-3 transition group-open:rotate-90" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 2 4 4-4 4" /></svg>
+        Read it instead
+      </summary>
+      <div class="story mt-3 space-y-3 text-lg leading-relaxed text-milk/80">{WORDS.map((w) => <p>{w}</p>)}</div>
+    </details>
+  </div>
+</section>

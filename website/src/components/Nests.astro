@@ -1,0 +1,113 @@
+---
+// The access groups, to try: pick a nest and see what the router lets through from it. What each
+// one reaches is in data/groups.ts, as the router's rules have it.
+import { GROUPS, type Way } from '../data/groups'
+
+const TARGETS = [
+  { key: 'internet', name: 'The internet' },
+  { key: 'own', name: 'Its own nest' },
+  { key: 'others', name: 'The other nests' },
+  { key: 'router', name: 'The router’s page' },
+] as const
+const SAYS: Record<Way, string> = { open: 'Open', slow: 'A thin line, 1 Mbit/s', shut: 'Stopped' }
+---
+<section id="groups" class="by-day bg-morning py-24 text-bark md:py-36">
+  <div class="wrap">
+    <div class="grid gap-6 md:grid-cols-[1.25fr_1fr] md:items-end md:gap-16" data-rise>
+      <h2 class="text-title leading-[0.95] font-bold">A wren builds several nests. So does your router.</h2>
+      <p class="story text-lede leading-snug text-bark-2">Everyone joins the same Wi-Fi. Who may reach what is decided by the group they are in. Pick one.</p>
+    </div>
+
+    <div data-nests class="mt-12 grid gap-4 md:mt-16 lg:grid-cols-[22rem_1fr]">
+      <div role="radiogroup" aria-label="Access group" class="flex gap-2 max-lg:-mx-5 max-lg:snap-x max-lg:overflow-x-auto max-lg:px-5 max-lg:py-1 lg:flex-col">
+        {GROUPS.map((g, i) => (
+          <button
+            type="button"
+            role="radio"
+            aria-checked={i === 0 ? 'true' : 'false'}
+            tabindex={i === 0 ? 0 : -1}
+            data-pick={g.id}
+            style={`--g:${g.color}`}
+            class="group flex min-h-14 shrink-0 snap-start items-center gap-3.5 rounded-2xl px-4 text-left text-lg font-semibold transition duration-300 ease-wing hover:bg-white/70 aria-checked:bg-white aria-checked:shadow-[0_18px_50px_-24px_rgb(42_27_20/0.45)] lg:min-h-18 lg:px-5 lg:text-xl"
+          >
+            <span class="grid size-8 place-items-center rounded-full bg-(--g)/25 transition group-aria-checked:bg-ink" aria-hidden="true"><i class="size-3 rounded-full bg-(--g) shadow-[0_0_14px_var(--g)]"></i></span>
+            <span class="whitespace-nowrap">{g.name}</span>
+            {!g.builtIn && <span class="ml-auto hidden text-sm font-medium text-bark-2 lg:block">you make it</span>}
+          </button>
+        ))}
+      </div>
+
+      <div class="relative overflow-hidden rounded-[2rem] bg-ink text-milk shadow-[0_50px_120px_-50px_rgb(18_14_38/0.8)]" aria-live="polite">
+        {GROUPS.map((g, i) => (
+          <div data-nest={g.id} hidden={i !== 0} style={`--g:${g.color}`} class="nest p-6 md:p-10 lg:p-12">
+            <div class="flex flex-wrap gap-2">
+              {g.devices.map((d) => <span class="rounded-full bg-(--g)/12 px-3.5 py-1.5 text-[0.95rem] text-(--g) ring-1 ring-(--g)/40 ring-inset">{d}</span>)}
+            </div>
+            <p class="story mt-5 max-w-2xl text-xl leading-snug text-milk/90 md:text-2xl">{g.about}</p>
+            <dl class="mt-9 space-y-1 md:mt-12">
+              {TARGETS.map((t, n) => {
+                const way = g[t.key]
+                return (
+                  <div class="grid grid-cols-[1fr_auto] items-center gap-x-5 border-t border-milk/10 py-4 md:grid-cols-[minmax(6rem,1fr)_12rem_12rem] md:py-5">
+                    <div class:list={['thread col-span-2 mb-3 md:col-span-1 md:mb-0', way]} style={`--n:${n}`} aria-hidden="true"><i></i><b></b></div>
+                    <dt class="text-lg font-semibold md:text-xl">{t.name}</dt>
+                    <dd class:list={['text-right text-[0.97rem] md:text-left', way === 'shut' ? 'text-milk/55' : 'text-(--g)']}>{g.id === 'black-hole' && way === 'shut' ? 'No answer' : SAYS[way]}</dd>
+                  </div>
+                )
+              })}
+            </dl>
+          </div>
+        ))}
+      </div>
+    </div>
+
+    <p class="mt-7 max-w-3xl text-[0.97rem] leading-relaxed text-bark-2">
+      The router enforces this on everything that passes through it. Two devices on the same ordinary switch or access point can still reach each other, and behind most of them that is how it is. Each device’s page says how well it is kept apart, in one word: Strong or Weak.
+    </p>
+  </div>
+</section>
+
+<style>
+  .nest:not([hidden]) { animation: settle 0.6s var(--ease-wing); }
+  @keyframes settle { from { opacity: 0; translate: 0.75rem 0; } }
+
+  /* One thread from the nest: it runs all the way, or it ends at the router. */
+  .thread { position: relative; height: 1.25rem; }
+  .thread::before { content: ''; position: absolute; left: 0; top: 50%; width: 0.7rem; height: 0.7rem; translate: 0 -50%; border-radius: 99px; background: var(--g); box-shadow: 0 0 16px var(--g); }
+  .thread i { position: absolute; left: 0.35rem; right: 0; top: 50%; height: 2px; translate: 0 -50%; border-radius: 2px; background: linear-gradient(90deg, var(--g), color-mix(in oklab, var(--g) 55%, transparent)); transform-origin: left; animation: grow 0.9s var(--ease-wing) both; animation-delay: calc(var(--n) * 0.09s); }
+  .thread b { position: absolute; top: 50%; width: 3rem; height: 3px; translate: 0 -50%; border-radius: 3px; background: linear-gradient(90deg, transparent, white); filter: drop-shadow(0 0 6px var(--g)); animation: run 2.4s linear infinite; animation-delay: calc(var(--n) * 0.37s + 0.7s); opacity: 0; }
+  .slow i { height: 1px; background: repeating-linear-gradient(90deg, var(--g) 0 5px, transparent 5px 12px); }
+  .slow b { width: 0.75rem; animation-duration: 7s; }
+  .shut i { right: 62%; background: linear-gradient(90deg, color-mix(in oklab, var(--g) 70%, transparent), color-mix(in oklab, var(--g) 25%, transparent)); }
+  .shut b { left: 38%; width: 3px; height: 1.25rem; background: rgb(251 244 230 / 0.45); filter: none; opacity: 1; animation: grow-y 0.5s var(--ease-wing) both; animation-delay: calc(var(--n) * 0.09s + 0.35s); }
+  @keyframes grow { from { scale: 0 1; } }
+  @keyframes grow-y { from { scale: 1 0; } }
+  @keyframes run { 0% { left: 0; opacity: 0; } 8% { opacity: 1; } 88% { opacity: 1; } 100% { left: calc(100% - 3rem); opacity: 0; } }
+</style>
+
+<script>
+  const nests = document.querySelector<HTMLElement>('[data-nests]')
+  if (nests) {
+    const picks = [...nests.querySelectorAll<HTMLButtonElement>('[data-pick]')]
+    const panels = [...nests.querySelectorAll<HTMLElement>('[data-nest]')]
+    const pick = (button: HTMLButtonElement, focus = false) => {
+      for (const b of picks) {
+        b.setAttribute('aria-checked', String(b === button))
+        b.tabIndex = b === button ? 0 : -1
+      }
+      for (const p of panels) p.hidden = p.dataset.nest !== button.dataset.pick
+      if (focus) button.focus()
+      button.scrollIntoView({ block: 'nearest', inline: 'center' })
+    }
+    picks.forEach((b, i) => {
+      b.addEventListener('click', () => pick(b))
+      b.addEventListener('keydown', (e) => {
+        const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
+        const to = step === undefined ? undefined : picks[(i + step + picks.length) % picks.length]
+        if (!to) return
+        e.preventDefault()
+        pick(to, true)
+      })
+    })
+  }
+</script>
