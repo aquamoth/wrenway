@@ -71,8 +71,9 @@ pub(super) fn site_of(server: &str) -> Option<Site> {
         SERVICES.domains.get(name).or_else(|| SERVICES.domains.get(starts_so().as_str()))
     });
     let known = known.or_else(|| {
-        // Only one there is: a device can make up any number.
-        let (label, _) = domain.split_once('.').filter(|(_, suffix)| SUFFIXES.contains(suffix))?;
+        // Only one there is, or a country's: a device can make up any number.
+        let is_one = |suffix: &str| suffix == "com" || suffix.len() == 2 || SUFFIXES.contains(suffix);
+        let (label, _) = domain.split_once('.').filter(|(_, suffix)| is_one(suffix))?;
         SERVICES.domains.get(format!("{label}.*").as_str())
     });
     match known {
@@ -153,7 +154,9 @@ mod tests {
         assert_eq!(site_of("rr3---sn-abc.googlevideo.com"), service("youtube", "googlevideo.com"));
         assert_eq!(site_of("youtubei.googleapis.com"), service("youtube", "googleapis.com"));
         assert_eq!(site_of("fonts.googleapis.com"), service("google", "googleapis.com"));
-        assert_eq!(site_of("www.google.co.nz"), service("google", "google.co.nz"));
+        for domain in ["google.com", "google.se", "google.co.nz"] {
+            assert_eq!(site_of(&format!("www.{domain}")), service("google", domain));
+        }
         assert_eq!(site_of("svt-vod-1a.akamaized.net"), service("svt", "akamaized.net"));
         assert_eq!(site_of("other-vod-1a.akamaized.net"), site("akamaized.net"));
         assert_eq!(site_of("www.google.anything"), site("google.anything"));
