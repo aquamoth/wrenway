@@ -1,11 +1,11 @@
 name: CI
 
-# Every pull request, and every push to main: web checks, lint, Rust unit/crate tests, sharded API
-# tests, sharded behaviour container tests, sharded Playwright e2e tests (+ dedicated timing job),
-# plugin builds, and the release key check. A final `CI` gate job aggregates all checks as the
-# single required status check for `main` branch protection. A published build waits for this run
-# of its commit on main (ci-passed.yml). security.yml starts it on main by hand after merging one
-# of Dependabot's pull requests: a merge a workflow makes starts none.
+# Every pull request, and every push to main: lint + release key, Rust unit/crate tests, API
+# tests, sharded behaviour container tests, sharded Playwright e2e tests, web checks + dedicated
+# e2e timing job, and plugin builds. A final `CI` gate job aggregates all checks as the single
+# required status check for `main` branch protection. A published build waits for this run of its
+# commit on main (ci-passed.yml). security.yml starts it on main by hand after merging one of
+# Dependabot's pull requests: a merge a workflow makes starts none.
 on:
   push:
     branches: [main]
@@ -26,24 +26,8 @@ env:
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  web:
-    name: Web
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - uses: ./.github/actions/setup
-        with:
-          podman: "false"
-          rust: "false"
-      - run: |
-          pnpm --dir web check:api
-          pnpm --dir web typecheck
-          pnpm --dir web lint
-          pnpm --dir web test
-          pnpm --dir web exec vite build
-
   lint:
-    name: Lint
+    name: Lint & release key
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -53,9 +37,19 @@ jobs:
           web: "false"
           rust-components: "rustfmt, clippy"
           rust-cache-shared-key: lint-v2
-      - run: |
+      - name: Lint
+        run: |
           cargo fmt --all -- --check
           cargo clippy --workspace --all-targets -- -D warnings
+      # A pull request from a fork, or of Dependabot's, gets no secrets: nothing to check there.
+      - name: Release key
+        if: >-
+          github.event_name != 'pull_request' ||
+          (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
+        run: cargo xtask release check
+        env:
+          WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
+          WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
 
   rust:
     name: Rust tests
@@ -77,12 +71,8 @@ jobs:
           path: test-results/
 
   api:
-    name: API tests (${{ matrix.shard }}/2)
+    name: API tests
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -90,11 +80,11 @@ jobs:
           podman: "false"
           web: "false"
           rust-cache-shared-key: api-v2
-      - run: cargo xtask test rust --only-api --shard ${{ matrix.shard }}/2
+      - run: cargo xtask test rust --only-api
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: api-results-${{ matrix.shard }}
+          name: api-results
           path: test-results/
 
   # The plugins build static, and pack, for both platforms (docs/development/plugins.md). Shares
@@ -110,15 +100,15 @@ jobs:
           rust-cache-shared-key: plugins
       - run: cargo xtask plugin
 
-  # Sharded across 6 runners (~29 container tests each) with cached Podman images (keyed weekly
+  # Sharded across 7 runners (~25 container tests each) with cached Podman images (keyed weekly
   # plus every file that goes into the Debian and OpenWrt testbed images).
   behaviour-shard:
-    name: Behaviour suite (${{ matrix.shard }}/6)
+    name: Behaviour suite (${{ matrix.shard }}/7)
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6]
+        shard: [1, 2, 3, 4, 5, 6, 7]
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
@@ -138,7 +128,7 @@ jobs:
       - name: Load cached container images
         if: steps.behaviour-images.outputs.cache-hit == 'true'
         run: zstd -dc ~/.cache/wrenway-behaviour/images.tar.zst | podman load -q
-      - run: cargo xtask test behaviour --shard ${{ matrix.shard }}/6
+      - run: cargo xtask test behaviour --shard ${{ matrix.shard }}/7
       - name: Export behaviour container images for cache
         if: matrix.shard == 1 && steps.behaviour-images.outputs.cache-hit != 'true'
         run: |
@@ -159,8 +149,7 @@ jobs:
           name: behaviour-results-${{ matrix.shard }}
           path: test-results/
 
-  # Playwright parallel project sharded across 3 runners; @timing tests run on their own dedicated
-  # runner so they never contend with parallel workers.
+  # Playwright parallel project sharded across 3 runners.
   e2e-shard:
     name: End-to-end tests (${{ matrix.shard }}/3)
     runs-on: ubuntu-24.04
@@ -182,8 +171,10 @@ jobs:
           name: e2e-results-${{ matrix.shard }}
           path: test-results/
 
-  e2e-timing:
-    name: End-to-end timing
+  # Web static checks + unit tests, followed by @timing e2e tests (whose globalSetup also runs
+  # `vite build`), sharing one runner without contending with parallel Playwright workers.
+  web-and-e2e-timing:
+    name: Web & E2E timing
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -192,60 +183,43 @@ jobs:
           podman: "false"
           playwright: "true"
           rust-cache-shared-key: e2e-v2
-      - run: pnpm --dir web exec playwright test --project=timing --no-deps
+      - name: Web checks
+        run: |
+          pnpm --dir web check:api
+          pnpm --dir web typecheck
+          pnpm --dir web lint
+          pnpm --dir web test
+      - name: End-to-end timing
+        run: pnpm --dir web exec playwright test --project=timing --no-deps
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: e2e-results-timing
           path: test-results/
 
-  release-key:
-    name: Release key
-    runs-on: ubuntu-24.04
-    # A pull request from a fork, or of Dependabot's, gets no secrets: nothing to check there.
-    if: >-
-      github.event_name != 'pull_request' ||
-      (github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]')
-    steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          shared-key: xtask
-      - run: cargo xtask release check
-        env:
-          WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}
-          WRENWAY_RELEASE_PASSWORD: ${{ secrets.WRENWAY_RELEASE_PASSWORD }}
-
   # Single aggregator gate job required by main branch protection and Dependabot auto-merge.
   ci:
     name: CI
-    needs: [web, lint, rust, api, plugins, behaviour-shard, e2e-shard, e2e-timing, release-key]
+    needs: [lint, rust, api, plugins, behaviour-shard, e2e-shard, web-and-e2e-timing]
     if: always() && !cancelled()
     runs-on: ubuntu-latest
     steps:
       - name: Check all suites passed
         env:
-          WEB: ${{ needs.web.result }}
           LINT: ${{ needs.lint.result }}
           RUST: ${{ needs.rust.result }}
           API: ${{ needs.api.result }}
           PLUGINS: ${{ needs.plugins.result }}
           BEHAVIOUR: ${{ needs.behaviour-shard.result }}
           E2E: ${{ needs.e2e-shard.result }}
-          E2E_TIMING: ${{ needs.e2e-timing.result }}
-          RELEASE_KEY: ${{ needs.release-key.result }}
+          WEB_AND_TIMING: ${{ needs.web-and-e2e-timing.result }}
         run: |
           failed=0
-          for name in WEB LINT RUST API PLUGINS BEHAVIOUR E2E E2E_TIMING; do
+          for name in LINT RUST API PLUGINS BEHAVIOUR E2E WEB_AND_TIMING; do
             val="${!name}"
             echo "$name: $val"
             if [ "$val" != "success" ]; then
               failed=1
             fi
           done
-          echo "RELEASE_KEY: $RELEASE_KEY"
-          if [ "$RELEASE_KEY" != "success" ] && [ "$RELEASE_KEY" != "skipped" ]; then
-            failed=1
-          fi
           exit "$failed"
