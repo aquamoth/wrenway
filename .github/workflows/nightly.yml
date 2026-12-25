@@ -19,7 +19,7 @@ jobs:
   plan:
     name: Plan
     if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     outputs:
       moved: ${{ steps.plan.outputs.moved }}
       version: ${{ steps.plan.outputs.version }}
@@ -28,6 +28,9 @@ jobs:
         with:
           fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: xtask
       - id: plan
         env:
           GH_TOKEN: ${{ github.token }}

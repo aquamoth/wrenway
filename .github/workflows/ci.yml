@@ -1,10 +1,10 @@
 name: CI
 
 # Every pull request, and every push to main: the quick suites and the heavy ones
-# (`cargo xtask test --full` but the image, docs/development.md), and whether the release key CI
-# holds opens and is a signer (docs/development/release.md). A published build waits for this run
-# of its commit on main (ci-passed.yml). security.yml starts it on main by hand after merging one of
-# Dependabot's pull requests: a merge a workflow makes starts none.
+# (`cargo xtask test --full` but the image, docs/development.md), the plugins, and whether the
+# release key CI holds opens and is a signer (docs/development/release.md). A published build waits
+# for this run of its commit on main (ci-passed.yml). security.yml starts it on main by hand after
+# merging one of Dependabot's pull requests: a merge a workflow makes starts none.
 on:
   push:
     branches: [main]
@@ -30,31 +30,62 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup
+        with:
+          podman: "false"
+          rust-components: "rustfmt, clippy"
+          rust-cache-shared-key: quick
       - run: cargo xtask test
-      # The plugins build static, and pack, for both platforms (docs/development/plugins.md).
-      - run: cargo xtask plugin
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
           name: quick-results
           path: test-results/
 
-  # The heavy suites, each on a runner of its own: together on one, they starve each other and
-  # the end-to-end tests' timings fail.
-  behaviour:
-    name: Behaviour suite
+  # The plugins build static, and pack, for both platforms (docs/development/plugins.md). Shares
+  # its Rust cache with plugins.yml so publishing plugins on main reuses the musl build cache.
+  plugins:
+    name: Plugins
     runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          web: "false"
+          rust-cache-shared-key: plugins
+      - run: cargo xtask plugin
+
+  # The heavy suites, each on runners of its own: together on one, they starve each other and
+  # the end-to-end tests' timings fail. The behaviour suite is sharded across 3 runners so all
+  # 170+ container tests finish well under 10 minutes.
+  behaviour-shard:
+    name: Behaviour suite (${{ matrix.shard }}/3)
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup
-      - run: cargo xtask test behaviour
+        with:
+          web: "false"
+          rust-targets: x86_64-unknown-linux-musl
+          rust-cache-shared-key: behaviour
+      - run: cargo xtask test behaviour --shard ${{ matrix.shard }}/3
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: behaviour-results
+          name: behaviour-results-${{ matrix.shard }}
           path: test-results/
+
+  behaviour:
+    name: Behaviour suite
+    needs: behaviour-shard
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "All behaviour suite shards passed."
 
   e2e:
     name: End-to-end tests
@@ -65,7 +96,9 @@ jobs:
           fetch-depth: 0
       - uses: ./.github/actions/setup
         with:
+          podman: "false"
           playwright: "true"
+          rust-cache-shared-key: e2e
       - run: cargo xtask test e2e
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -84,6 +117,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: xtask
       - run: cargo xtask release check
         env:
           WRENWAY_RELEASE_KEY: ${{ secrets.WRENWAY_RELEASE_KEY }}

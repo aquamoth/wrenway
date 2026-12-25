@@ -50,7 +50,11 @@ jobs:
         run: test ! -s "$PATCH" || git apply --verbose "$PATCH"
       - uses: ./.github/actions/setup
         with:
+          podman: ${{ matrix.suite == 'behaviour' }}
+          web: ${{ matrix.suite != 'behaviour' }}
           playwright: ${{ matrix.suite == 'e2e' }}
+          rust-targets: ${{ matrix.suite == 'behaviour' && 'x86_64-unknown-linux-musl' || '' }}
+          rust-cache-shared-key: ${{ matrix.suite == 'behaviour' && 'behaviour' || matrix.suite == 'e2e' && 'e2e' || 'quick' }}
       - run: cargo xtask test ${{ matrix.suite }}
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -78,6 +82,10 @@ jobs:
           PATCH: ${{ runner.temp }}/security/${{ inputs.version }}/packages/changes.patch
         run: test ! -s "$PATCH" || git apply --verbose "$PATCH"
       - uses: ./.github/actions/setup
+        with:
+          web: "false"
+          rust-targets: x86_64-unknown-linux-musl
+          rust-cache-shared-key: behaviour
       - run: cargo xtask test behaviour
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -122,6 +130,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/setup
+        with:
+          web: "false"
+          rust-cache-shared-key: xtask
       - uses: actions/download-artifact@v4
         with:
           pattern: package-${{ inputs.version }}-*

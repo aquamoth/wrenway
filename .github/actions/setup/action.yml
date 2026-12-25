@@ -1,15 +1,33 @@
 name: Set up
 description: >-
-  What every Wrenway job needs on a fresh Ubuntu runner: Rust, Node and pnpm with the web UI's
-  packages, and rootless podman that may make user namespaces (docs/development.md, "Once, on a
-  new computer").
+  What a Wrenway job needs on a fresh Ubuntu runner: Rust (with optional components/targets and
+  cache key), optional Node and pnpm with the web UI's packages, and optional rootless podman
+  that may make user namespaces (docs/development.md, "Once, on a new computer").
 inputs:
+  podman:
+    description: Install rootless podman and allow unprivileged user namespaces.
+    default: "true"
+  web:
+    description: Install Node and pnpm with the web UI's packages.
+    default: "true"
   playwright:
     description: Install Playwright's Chromium too, for the e2e suite.
     default: "false"
   images:
-    description: Make room for image builds, and run arm64 programs through QEMU, for the Pi's.
+    description: Ensure enough disk space for image builds.
     default: "false"
+  qemu:
+    description: Install QEMU user-mode emulation for cross-arch image builds.
+    default: "false"
+  rust-components:
+    description: Comma-separated rustup components to install (e.g. "rustfmt, clippy").
+    default: ""
+  rust-targets:
+    description: Comma-separated rustup targets to install (e.g. "x86_64-unknown-linux-musl").
+    default: ""
+  rust-cache-shared-key:
+    description: Shared key for Swatinem/rust-cache so related jobs share one cache.
+    default: ""
 runs:
   using: composite
   steps:
@@ -17,9 +35,14 @@ runs:
       if: inputs.images == 'true'
       shell: bash
       run: |
-        sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+        avail_gb=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+        echo "Free disk space on /: ${avail_gb}G"
+        if [ "$avail_gb" -lt 25 ]; then
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+        fi
         df -h /
     - name: Rootless podman
+      if: inputs.podman == 'true'
       shell: bash
       run: |
         # Ubuntu 24.04 keeps unprivileged user namespaces from programs AppArmor doesn't know,
@@ -29,24 +52,28 @@ runs:
         sudo apt-get install -y -q podman uidmap
         podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}'
     - name: QEMU for arm64
-      if: inputs.images == 'true'
+      if: inputs.qemu == 'true'
       shell: bash
       run: sudo apt-get install -y -q qemu-user-static binfmt-support
     - uses: dtolnay/rust-toolchain@stable
       with:
-        components: rustfmt, clippy
-        # The behaviour suite's plugins are static.
-        targets: x86_64-unknown-linux-musl
+        components: ${{ inputs.rust-components }}
+        targets: ${{ inputs.rust-targets }}
     - uses: Swatinem/rust-cache@v2
+      with:
+        shared-key: ${{ inputs.rust-cache-shared-key }}
     - uses: pnpm/action-setup@v4
+      if: inputs.web == 'true'
       with:
         version: 12.18.0
     - uses: actions/setup-node@v4
+      if: inputs.web == 'true'
       with:
         node-version: 22
         cache: pnpm
         cache-dependency-path: web/pnpm-lock.yaml
     - name: The web UI's packages
+      if: inputs.web == 'true'
       shell: bash
       run: pnpm --dir web install --frozen-lockfile
     - name: Chromium
