@@ -210,8 +210,9 @@ impl Engine {
             if !same {
                 self.device_connected(&address, now)?;
             }
-            // Before clients hear of it, so they hear it where the open door let it in.
-            if !recognised {
+            // Before clients hear of it, so they hear it where the open door let it in. Only one that asked
+            // just now: a lease told again may be one of a forgotten device that left long ago.
+            if !recognised && granted.is_some() {
                 self.let_in(&mut conn, &recorded).await;
             }
             changed.extend(before.changes(self.shown()?));

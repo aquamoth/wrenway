@@ -17,6 +17,17 @@ async fn at_noon() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
     (engine, mock, tablet)
 }
 
+/// The device whose lease `observation` tells just asked for it and got it.
+pub(super) fn just_granted(mut observation: Observation) -> Observation {
+    observation.lease.as_mut().unwrap().granted = Some(wrenway_hal::Time("2030-01-07T12:00:00Z".parse().unwrap()));
+    observation
+}
+
+/// A device with the hardware address `mac` joined: it asked for an address and got it.
+fn joined(mac: &str, hostname: &str) -> Observation {
+    just_granted(lease(mac, hostname))
+}
+
 async fn open_to(engine: &Engine, group: GroupId) -> OpenDoor {
     engine.open_the_door(&OpenDoorSpec { group }, root_on_the_web()).await.unwrap()
 }
@@ -39,7 +50,7 @@ async fn a_new_device_goes_straight_into_the_group_and_history_says_who_let_it_i
     let mut live = engine.subscribe();
     mock.clear_calls();
 
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
 
     let phone = device(&engine, PHONE);
     assert_eq!((phone.spec.name.as_str(), &phone.spec.group), ("iPhone", &GroupId::visitors()));
@@ -89,7 +100,7 @@ async fn a_device_known_before_stays_where_it_is() {
     let (engine, _mock, tablet) = at_noon().await;
     open_to(&engine, GroupId::home()).await;
 
-    engine.observed(lease(TABLET, "tablet")).await.unwrap();
+    engine.observed(joined(TABLET, "tablet")).await.unwrap();
 
     assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::untrusted());
     assert_eq!(engine.open_door().unwrap().status.let_in, []);
@@ -100,8 +111,8 @@ async fn several_new_devices_come_in_one_after_the_other() {
     let (engine, _mock, _) = at_noon().await;
     open_to(&engine, GroupId::visitors()).await;
 
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
-    engine.observed(lease("02:00:00:00:00:52", "Pixel")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined("02:00:00:00:00:52", "Pixel")).await.unwrap();
 
     let names: Vec<String> =
         engine.open_door().unwrap().status.let_in.iter().map(|id| engine.device(id).unwrap().spec.name).collect();
@@ -113,7 +124,7 @@ async fn after_five_minutes_the_hals_alarm_closes_it_and_a_new_device_lands_in_u
     let (engine, mock, _) = at_noon().await;
     open_to(&engine, GroupId::visitors()).await;
     assert_eq!(mock.alarm(), wakes_at("2030-01-07T12:05:00Z"));
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
     let mut live = engine.subscribe();
 
     clock_at(&engine, &mock, "2030-01-07T12:05:00Z").await;
@@ -122,9 +133,9 @@ async fn after_five_minutes_the_hals_alarm_closes_it_and_a_new_device_lands_in_u
     assert_eq!(drained(&mut live), [Changed::OpenDoor(None)]);
     assert_eq!(mock.dhcp(), Some(served_from(&[], &[PHONE], &[TABLET])));
     assert_eq!(mock.radius(), Some(answered(&engine, &[], &[PHONE], &[TABLET])));
-    engine.observed(lease("02:00:00:00:00:52", "Pixel")).await.unwrap();
+    engine.observed(joined("02:00:00:00:00:52", "Pixel")).await.unwrap();
     assert_eq!(group_of(&engine, "02:00:00:00:00:52"), GroupId::untrusted());
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
     assert_eq!(group_of(&engine, PHONE), GroupId::visitors(), "back the next day, it is still there");
 }
 
@@ -134,7 +145,7 @@ async fn a_device_that_comes_as_time_is_up_is_not_let_in_though_the_alarm_is_sti
     open_to(&engine, GroupId::visitors()).await;
     mock.set_time(utc("2030-01-07T12:05:00Z"));
 
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
 
     assert_eq!(group_of(&engine, PHONE), GroupId::untrusted());
     assert_eq!(engine.open_door(), None);
@@ -155,11 +166,11 @@ async fn a_clock_set_back_closes_it() {
 async fn one_taken_out_again_stays_out_though_the_door_is_open() {
     let (engine, _mock, _) = at_noon().await;
     open_to(&engine, GroupId::visitors()).await;
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
     let phone = device(&engine, PHONE).id;
 
     engine.update_device(&phone, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
 
     assert_eq!(group_of(&engine, PHONE), GroupId::untrusted());
     assert_eq!(engine.open_door().unwrap().status.let_in, [phone]);
@@ -175,7 +186,7 @@ async fn a_new_device_seen_on_the_network_before_its_lease_is_not_sent_to_untrus
 
     let moved = |call: &Call| matches!(call, Call::ApplyDhcp(_) | Call::ApplyRadius(_));
     assert!(!handed(&mock).iter().any(moved), "still a newcomer, on the group's subnet and VLAN");
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
     assert_eq!(device(&engine, PHONE).spec.name, "iPhone", "named as it asked for its address");
     assert_eq!(group_of(&engine, PHONE), GroupId::visitors());
 }
@@ -186,9 +197,24 @@ async fn a_forgotten_device_heard_again_is_new_and_is_let_in() {
     engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();
     open_to(&engine, GroupId::home()).await;
 
-    engine.observed(lease(TABLET, "tablet")).await.unwrap();
+    engine.observed(joined(TABLET, "tablet")).await.unwrap();
 
     assert_eq!(group_of(&engine, TABLET), GroupId::home());
+}
+
+#[tokio::test]
+async fn a_forgotten_device_that_isnt_there_is_not_let_in_as_its_lease_is_told_again() {
+    let (engine, _mock, tablet) = at_noon().await;
+    engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();
+    open_to(&engine, GroupId::home()).await;
+
+    // The DHCP server tells every lease it holds again when it grants another device one.
+    engine.observed(lease(TABLET, "tablet")).await.unwrap();
+
+    assert_eq!(group_of(&engine, TABLET), GroupId::untrusted());
+    assert_eq!(engine.open_door().unwrap().status.let_in, []);
+    engine.observed(joined(TABLET, "tablet")).await.unwrap();
+    assert_eq!(group_of(&engine, TABLET), GroupId::home(), "now it is there");
 }
 
 #[tokio::test]
@@ -200,7 +226,7 @@ async fn opening_another_closes_the_first_and_a_page_closes_only_its_own() {
     engine.close_the_door(&first.id).await.unwrap();
 
     assert_eq!(engine.open_door().map(|door| door.id), Some(second.id.clone()));
-    engine.observed(lease(PHONE, "iPhone")).await.unwrap();
+    engine.observed(joined(PHONE, "iPhone")).await.unwrap();
     assert_eq!(group_of(&engine, PHONE), GroupId::home());
     engine.close_the_door(&second.id).await.unwrap();
     assert_eq!(engine.open_door(), None);
@@ -265,7 +291,7 @@ async fn a_switch_nobody_trusts_keeps_its_place_and_goes_through_no_door() {
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(false)), root()).await.unwrap();
 
     open_to(&engine, GroupId::home()).await;
-    engine.observed(lease("02:00:00:00:00:15", "hall-switch")).await.unwrap();
+    engine.observed(joined("02:00:00:00:00:15", "hall-switch")).await.unwrap();
 
     let served = mock.dhcp().unwrap();
     let untrusted = served.groups.iter().find(|g| g.id == "untrusted").unwrap();

@@ -911,12 +911,14 @@ pub(super) async fn a_device_the_open_door_lets_in_is_taken_off_the_ap_only_when
 
     // Its access point asked RADIUS, so it has the group's address already.
     let (phone, late) = ("02:00:00:00:00:51", "02:00:00:00:00:52");
-    engine.observed(merge::leased(phone, "phone", &address_in(GroupId::visitors()))).await.unwrap();
+    let joined = door::just_granted(merge::leased(phone, "phone", &address_in(GroupId::visitors())));
+    engine.observed(joined).await.unwrap();
     engine.sync_wifi().await.unwrap();
     assert_eq!(engine.open_door().unwrap().status.let_in.len(), 1);
     assert_eq!(taken_off(), Vec::<String>::new());
 
-    engine.observed(merge::leased(late, "late-phone", &address_in(GroupId::untrusted()))).await.unwrap();
+    let joined = door::just_granted(merge::leased(late, "late-phone", &address_in(GroupId::untrusted())));
+    engine.observed(joined).await.unwrap();
     engine.sync_wifi().await.unwrap();
     assert_eq!(engine.open_door().unwrap().status.let_in.len(), 2);
     assert_eq!(taken_off(), [late], "it joined in Untrusted, so it has to join again");
