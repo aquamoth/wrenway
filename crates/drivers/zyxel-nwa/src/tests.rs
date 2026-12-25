@@ -556,6 +556,8 @@ fn house(active: bool) -> HouseholdWifi {
         active,
         group_vlans: vec![10, 20],
         radius: None,
+        stations: vec![],
+        default_vlan: Some(20),
         moved_stations: vec![],
     }
 }

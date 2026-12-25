@@ -10,7 +10,8 @@
 //! - **Its VLAN settings**: from UCI's `bridge-vlan` sections on its bridge.
 //! - **Who is behind it**: its forwarding table where the router installed its reader
 //!   ([`crate::table`], #214), else none, and bursts locate them (#221); no LLDP neighbours. Access
-//!   points report Wi-Fi clients via `iwinfo`.
+//!   points report Wi-Fi clients via `iwinfo`, and whether their Wi-Fi puts each on its group's VLAN
+//!   ([`crate::wifi::by_group`], #434).
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -66,8 +67,13 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) ->
         tracing::info!("the OpenWrt at {at}: no port stood out under a burst of calls, so its uplink isn't known");
     }
     let vlans = vlans(ubus, at, &ports, &names).await?;
-    let stations =
-        if status.contains_key("br-lan") { stations(ubus, at).await.unwrap_or_default() } else { Vec::new() };
+    // Not known counts as not by group: its clients show weak separation then.
+    let (stations, wifi_by_group) = match status.contains_key("br-lan") {
+        true => {
+            (stations(ubus, at).await.unwrap_or_default(), crate::wifi::by_group(ubus, at).await.unwrap_or_default())
+        }
+        false => Default::default(),
+    };
     let forwarding_table = table.is_some();
     let learned = table.unwrap_or_default();
     let octets_at = Some(octets_at);
@@ -78,6 +84,7 @@ pub async fn read(ubus: &mut Ubus, at: Ipv4Addr, table: Option<Vec<Learned>>) ->
         learned,
         forwarding_table,
         stations,
+        wifi_by_group,
         vlans: Some(vlans),
         uplink,
         octets,

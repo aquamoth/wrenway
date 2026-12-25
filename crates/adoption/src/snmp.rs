@@ -468,6 +468,7 @@ impl Table {
             learned: self.learned(),
             forwarding_table: true,
             stations: Vec::new(),
+            wifi_by_group: false,
             uplink: None,
             guard: Default::default(),
             poe: self.poe(),
