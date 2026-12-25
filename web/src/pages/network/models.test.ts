@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { discOf, faceOf, FACES, LOGO, MODELS, PLAIN, PLAIN_FACE, ROUTER_FACE } from './models'
 
 describe('how a hub is drawn, by its model', () => {
-  it('draws the router as the logotype and its front panel purple, whatever it says it is', () => {
+  it('draws the router as the logo and its front panel purple, whatever it says it is', () => {
     expect(discOf({ kind: 'appliance', model: 'Example GS-8' })).toBe(LOGO)
     expect(faceOf({ kind: 'appliance' })).toBe(ROUTER_FACE)
   })

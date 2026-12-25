@@ -172,7 +172,7 @@ test('the router is selected, with the Internet on its WAN port’s interface, a
   // The router's own sheet shows its ports, opening on the Internet's, and the Settings tab.
   await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
   const router = page.getByRole('dialog', { name: 'Router' })
-  await expect(router.getByRole('img', { name: 'Router', exact: true }), 'the logotype, as on the map').toBeVisible()
+  await expect(router.getByRole('img', { name: 'Router', exact: true }), 'the logo, as on the map').toBeVisible()
   const ports = router.getByRole('region', { name: 'Ports' })
   await expect(ports.getByRole('button', { name: 'Port 1' })).toHaveAttribute('aria-pressed', 'true')
   await expect(ports.getByRole('button', { name: 'Port 1' }).getByRole('img', { name: 'Internet' })).toBeVisible()
