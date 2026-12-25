@@ -12537,7 +12537,7 @@
           "period",
           "from",
           "until",
-          "so_far",
+          "today",
           "sites",
           "other"
         ],
@@ -12571,9 +12571,11 @@
             },
             "description": "Each site that was used for a minute at least on one of its days, the longest used first."
           },
-          "so_far": {
-            "type": "boolean",
-            "description": "Whether the period is still going on."
+          "today": {
+            "type": "string",
+            "format": "date",
+            "description": "The appliance's day as it answered.",
+            "example": "2030-01-10"
           },
           "until": {
             "type": "string",

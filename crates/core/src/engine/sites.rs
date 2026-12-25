@@ -95,15 +95,7 @@ impl Engine {
             .collect();
         // The sort is stable: sites used as much stay in the order of their ids.
         sites.sort_by_key(|site| std::cmp::Reverse((site.minutes, site.received_bytes + site.sent_bytes)));
-        Ok(SitesUsed {
-            period,
-            from,
-            until,
-            so_far: (from..until).contains(&today),
-            kept_since: told.kept_since,
-            sites,
-            other: told.other,
-        })
+        Ok(SitesUsed { period, from, until, today, kept_since: told.kept_since, sites, other: told.other })
     }
 
     /// Erases what is kept of the sites `of`, a device or an access group, used.

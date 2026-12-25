@@ -5115,8 +5115,12 @@ export interface components {
             period: components["schemas"]["SitesPeriod"];
             /** @description Each site that was used for a minute at least on one of its days, the longest used first. */
             sites: components["schemas"]["SiteUsed"][];
-            /** @description Whether the period is still going on. */
-            so_far: boolean;
+            /**
+             * Format: date
+             * @description The appliance's day as it answered.
+             * @example 2030-01-10
+             */
+            today: string;
             /**
              * Format: date
              * @description The day after its last.

@@ -261,12 +261,12 @@ impl Done {
         }
     }
 
-    /// The sites `item`'s devices use are counted from now on, or no longer.
-    fn counting_sites(item: &str, on: bool) -> Done {
+    /// Which sites `item`'s devices use is counted from now on, or no longer.
+    fn time_per_site(item: &str, on: bool) -> Done {
         let word = if on { "on" } else { "off" };
         Done {
-            first: format!("Turned {word} the counting of sites for {item}"),
-            then: format!("turned {word} the counting of its sites"),
+            first: format!("Turned {word} time per site for {item}"),
+            then: format!("turned {word} its time per site"),
         }
     }
 

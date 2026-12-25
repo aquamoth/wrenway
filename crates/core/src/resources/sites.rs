@@ -25,8 +25,9 @@ pub struct SitesUsed {
     /// The day after its last.
     #[schema(value_type = String, format = Date, example = "2030-01-14")]
     pub until: jiff::civil::Date,
-    /// Whether the period is still going on.
-    pub so_far: bool,
+    /// The appliance's day as it answered.
+    #[schema(value_type = String, format = Date, example = "2030-01-10")]
+    pub today: jiff::civil::Date,
     /// The first day anything is kept of, of any period: a year ago at most. Null while there is
     /// nothing.
     #[schema(value_type = Option<String>, format = Date, example = "2029-11-20")]

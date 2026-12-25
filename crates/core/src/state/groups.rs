@@ -332,7 +332,7 @@ impl GroupSpec {
         }
         done.extend(icon_done(&item, &before.icon, &self.icon));
         if self.count_sites != before.count_sites {
-            done.push(Done::counting_sites(&item, self.count_sites));
+            done.push(Done::time_per_site(&item, self.count_sites));
         }
         // The engine saves no change that changes nothing, so this fallback is never a revision's.
         Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
@@ -747,8 +747,8 @@ mod tests {
         assert_eq!(count(true).apply_to(&id, &spec).unwrap_err().code(), "black_hole");
 
         let on = GroupSpec { count_sites: true, ..home() };
-        assert_eq!(on.summary_since(&home()), "Turned on the counting of sites for access group \"Home\"");
-        assert_eq!(home().summary_since(&on), "Turned off the counting of sites for access group \"Home\"");
+        assert_eq!(on.summary_since(&home()), "Turned on time per site for access group \"Home\"");
+        assert_eq!(home().summary_since(&on), "Turned off time per site for access group \"Home\"");
     }
 
     fn readdress(subnet: Option<&str>, vlan: Option<u64>) -> GroupSpecPatch {
