@@ -12,6 +12,7 @@ mod icons;
 mod infrastructure;
 mod jobs;
 mod links;
+mod open_door;
 mod plugins;
 mod revisions;
 mod schedules;
@@ -41,6 +42,7 @@ pub use infrastructure::{
 };
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
+pub use open_door::{OpenDoor, OpenDoorSpec, OpenDoorStatus};
 pub use plugins::{
     Plugin, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays, PluginSetting, PluginSettingKind,
     PluginSpec, PluginStage, PluginStatus, PluginStep, PluginSuccessor, PluginUndone, PluginUndoneWhy, PluginWait,

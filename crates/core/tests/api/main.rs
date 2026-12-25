@@ -24,6 +24,7 @@ mod jobs;
 mod likely_os;
 mod links;
 mod merge;
+mod open_door;
 mod openapi;
 mod openwrt;
 mod plugins;

@@ -29,6 +29,7 @@
 //! - [`plugins`]: what the core knows of plugins, where they come from, and what the HAL is to run.
 //! - [`releases`]: the project's releases of Wrenway, which one a router takes, and its file fetched.
 //! - [`fetching`]: how what the project publishes is fetched, over HTTPS or from a folder.
+//! - [`open_door`]: the open door, by which a new device goes straight into one access group (pure).
 //! - [`moves`]: what follows when a device moves to another access group: the bounce that has it ask
 //!   for an address at once where its attachment point allows one, and how long leases last (pure).
 //! - [`credentials`]: how passwords and session tokens are kept: hashes only.
@@ -82,6 +83,7 @@ pub mod lldp;
 pub mod locating;
 pub mod moves;
 pub mod observations;
+pub mod open_door;
 pub mod own_file;
 pub mod plan;
 pub mod plugins;
