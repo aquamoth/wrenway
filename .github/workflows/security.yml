@@ -70,7 +70,7 @@ jobs:
             checks=$(jq -r '[.statusCheckRollup[] | select(.__typename == "CheckRun")] |
               if any(.[]; .status == "COMPLETED" and (.conclusion | IN("SUCCESS", "SKIPPED", "NEUTRAL") | not)) then "failed"
               elif any(.[]; .status != "COMPLETED") then "running"
-              elif (["Quick suites", "Behaviour suite", "End-to-end tests", "Build / Start (x86-64)"] -
+              elif (["Quick suites", "Plugins", "Behaviour suite", "End-to-end tests", "Build / Start (x86-64)"] -
                 [.[] | select(.conclusion == "SUCCESS").name]) == [] then "passed"
               else "missing" end' <<< "$pr")
             waits=$(jq -r '(now - (.updatedAt | fromdate)) / 86400 | floor' <<< "$pr")
@@ -109,6 +109,8 @@ jobs:
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup
+        with:
+          rust-cache-shared-key: xtask
       - name: cargo audit
         run: command -v cargo-audit || cargo install cargo-audit --locked
       - id: look

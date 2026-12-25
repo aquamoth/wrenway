@@ -245,7 +245,7 @@ fn main() -> ExitCode {
         Some("pi-smoke") if args.len() == 1 => lab::smoke(),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [SUITE ...]\n       cargo xtask image [--pi | --ea7500] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask security look <folder> | settled <folder>\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask boot-test <image.img.zst>\n       cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [--shard I/N] [SUITE ...]\n       cargo xtask image [--pi | --ea7500] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask security look <folder> | settled <folder>\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask boot-test <image.img.zst>\n       cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = match (s.heavy, s.alone) {
@@ -260,9 +260,75 @@ fn main() -> ExitCode {
     }
 }
 
+/// A 1-based shard `index` out of `total` shards (for splitting the behaviour suite across runners).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Shard {
+    index: usize,
+    total: usize,
+}
+
+impl Shard {
+    fn parse(spec: &str) -> Result<Self, String> {
+        let Some((i, n)) = spec.split_once('/') else {
+            return Err(format!("--shard expects I/N (e.g. 1/3), got {spec:?}"));
+        };
+        let index: usize = i.parse().map_err(|_| format!("invalid shard index in {spec:?}"))?;
+        let total: usize = n.parse().map_err(|_| format!("invalid shard count in {spec:?}"))?;
+        if total == 0 || index == 0 || index > total {
+            return Err(format!("shard {index}/{total} out of range (expected 1..={total}, N >= 1)"));
+        }
+        Ok(Self { index, total })
+    }
+
+    /// Selects this shard's tests from a list of test names, round-robin over sorted order so each
+    /// module's tests are spread evenly across shards.
+    fn pick(&self, mut tests: Vec<String>) -> Vec<String> {
+        tests.sort();
+        tests
+            .into_iter()
+            .enumerate()
+            .filter(|(idx, _)| idx % self.total == self.index - 1)
+            .map(|(_, name)| name)
+            .collect()
+    }
+}
+
+fn parse_listed_tests(output: &str) -> Vec<String> {
+    output.lines().filter_map(|line| line.strip_suffix(": test")).map(str::to_owned).collect()
+}
+
 fn test(args: &[String]) -> ExitCode {
-    let full = args.iter().any(|a| a == "--full");
-    let names: Vec<&String> = args.iter().filter(|a| *a != "--full").collect();
+    let mut full = false;
+    let mut shard = None;
+    let mut names: Vec<&String> = Vec::new();
+    let mut iter = args.iter();
+    while let Some(arg) = iter.next() {
+        if arg == "--full" {
+            full = true;
+        } else if arg == "--shard" {
+            let Some(spec) = iter.next() else {
+                eprintln!("xtask: --shard needs a value I/N");
+                return ExitCode::from(2);
+            };
+            match Shard::parse(spec) {
+                Ok(s) => shard = Some(s),
+                Err(e) => {
+                    eprintln!("xtask: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        } else if let Some(spec) = arg.strip_prefix("--shard=") {
+            match Shard::parse(spec) {
+                Ok(s) => shard = Some(s),
+                Err(e) => {
+                    eprintln!("xtask: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        } else {
+            names.push(arg);
+        }
+    }
     if full && !names.is_empty() {
         eprintln!("xtask: --full runs every suite; name suites, or give --full, not both");
         return ExitCode::from(2);
@@ -271,6 +337,10 @@ fn test(args: &[String]) -> ExitCode {
     if !unknown.is_empty() {
         let suites: Vec<&str> = here().map(|s| s.name).collect();
         eprintln!("xtask: no such suite: {unknown:?}; the suites are {}", suites.join(", "));
+        return ExitCode::from(2);
+    }
+    if shard.is_some() && names.iter().map(|s| s.as_str()).collect::<Vec<_>>() != ["behaviour"] {
+        eprintln!("xtask: --shard is only supported with the behaviour suite alone");
         return ExitCode::from(2);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
@@ -284,11 +354,11 @@ fn test(args: &[String]) -> ExitCode {
         // Those that run alone after the others, once they are done. The Pi smoke suite takes the lock
         // itself, alone.
         let (alone, together): (Vec<&Suite>, Vec<&Suite>) = heavy.iter().partition(|s| s.alone);
-        outcomes.extend(run_heavy(&root, &together, web_built));
+        outcomes.extend(run_heavy(&root, &together, web_built, shard));
         for suite in alone {
             match suite.name {
                 "pi" => outcomes.push(run_suite(&root, suite, &[], false)),
-                _ => outcomes.extend(run_heavy(&root, &[suite], web_built)),
+                _ => outcomes.extend(run_heavy(&root, &[suite], web_built, None)),
             }
         }
     } else {
@@ -354,7 +424,7 @@ fn run_quick(root: &Path, quick: &[&Suite]) -> Vec<Outcome> {
 /// and the e2e tests start once it has counted the instances in use (it makes `behaviour.counted`),
 /// so it doesn't count theirs as well as leave them. When `web_built`, `web/dist` was just built
 /// by the `web` suite so `e2e` skips rebuilding it.
-fn run_heavy(root: &Path, heavy: &[&Suite], web_built: bool) -> Vec<Outcome> {
+fn run_heavy(root: &Path, heavy: &[&Suite], web_built: bool, shard: Option<Shard>) -> Vec<Outcome> {
     if heavy.is_empty() {
         return Vec::new();
     }
@@ -411,6 +481,10 @@ fn run_heavy(root: &Path, heavy: &[&Suite], web_built: bool) -> Vec<Outcome> {
                         let _ = std::fs::remove_file(running);
                         outcome
                     }
+                    ("behaviour", false) => match shard {
+                        Some(shard) => run_behaviour_shard(root, suite, &[], together, shard),
+                        None => run_suite(root, suite, &[], together),
+                    },
                     ("e2e", false) => run_suite(root, suite, e2e_env, together),
                     _ => run_suite(root, suite, &[], together),
                 })
@@ -456,14 +530,90 @@ fn run_suite(root: &Path, suite: &Suite, env: &[(&str, &str)], named: bool) -> O
     Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
 }
 
-/// Runs one command in `root`, with `env` added to its environment, copying its output to the terminal
-/// (each line after `prefix`) and to the log as it comes.
-///
+/// Runs one shard of the behaviour suite: unit tests on shard 1, and every `index`-th test of
+/// `tests/behaviour/main.rs` (round-robin over sorted test names).
+fn run_behaviour_shard(root: &Path, suite: &Suite, env: &[(&str, &str)], named: bool, shard: Shard) -> Outcome {
+    let started = Instant::now();
+    let log_path = root.join("test-results").join(format!("{}.log", suite.name));
+    let log = Arc::new(Mutex::new(File::create(&log_path).expect("the log can be created")));
+    let prefix = if named { format!("{} | ", suite.name) } else { String::new() };
+    let mut failed_command = None;
+
+    if shard.index == 1 {
+        let cmd = &["cargo", "test", "-p", "wrenway-behaviour", "--lib", "--bins"];
+        let line = cmd.join(" ");
+        println!("xtask: {}: {line}", suite.name);
+        writeln!(log.lock().unwrap(), "$ {line}").unwrap();
+        if !tee(root, cmd, env, &log, &prefix) {
+            failed_command = Some(line);
+        }
+    }
+
+    let list_args = ["test", "-p", "wrenway-behaviour", "--test", "behaviour", "--", "--list", "--format", "terse"];
+    let mut list_cmd = cargo_command("cargo");
+    let listed = list_cmd
+        .args(list_args)
+        .current_dir(root)
+        .envs(env.iter().copied())
+        .stdin(Stdio::null())
+        .stderr(Stdio::inherit())
+        .output();
+    match listed {
+        Ok(out) if out.status.success() => {
+            let all = parse_listed_tests(&String::from_utf8_lossy(&out.stdout));
+            if all.is_empty() {
+                let msg = "xtask: behaviour: --list returned no tests";
+                eprintln!("{msg}");
+                writeln!(log.lock().unwrap(), "{msg}").unwrap();
+                if failed_command.is_none() {
+                    failed_command = Some(format!("cargo {}", list_args.join(" ")));
+                }
+            } else {
+                let picked = shard.pick(all);
+                println!("xtask: behaviour: shard {}/{} ({} tests)", shard.index, shard.total, picked.len());
+                if !picked.is_empty() {
+                    let mut cmd: Vec<&str> =
+                        vec!["cargo", "test", "-p", "wrenway-behaviour", "--test", "behaviour", "--", "--exact"];
+                    cmd.extend(picked.iter().map(String::as_str));
+                    let summary =
+                        format!("cargo test -p wrenway-behaviour --test behaviour -- --exact <{} tests>", picked.len());
+                    println!("xtask: {}: {summary}", suite.name);
+                    writeln!(log.lock().unwrap(), "$ {summary}").unwrap();
+                    if !tee(root, &cmd, env, &log, &prefix) && failed_command.is_none() {
+                        failed_command = Some(summary);
+                    }
+                }
+            }
+        }
+        Ok(out) => {
+            let msg = format!("xtask: behaviour: listing tests failed ({})", out.status);
+            eprintln!("{msg}");
+            writeln!(log.lock().unwrap(), "{msg}").unwrap();
+            if failed_command.is_none() {
+                failed_command = Some(format!("cargo {}", list_args.join(" ")));
+            }
+        }
+        Err(e) => {
+            let msg = format!("xtask: can't run cargo: {e}");
+            eprintln!("{msg}");
+            writeln!(log.lock().unwrap(), "{msg}").unwrap();
+            if failed_command.is_none() {
+                failed_command = Some(format!("cargo {}", list_args.join(" ")));
+            }
+        }
+    }
+
+    let passed = failed_command.is_none();
+    let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    println!("xtask: {} {} ({seconds} s)", suite.name, if passed { "passed" } else { "FAILED" });
+    Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
+}
+
 /// Clears Cargo's per-package variables (`CARGO_MANIFEST_*`, `CARGO_PKG_*`, etc.) that `cargo run
 /// --package xtask` sets for `xtask` itself; otherwise child `cargo` commands inherit them and
 /// invalidate build-script fingerprints (such as `ring`'s) on every run.
-fn tee(root: &Path, command: &[&str], env: &[(&str, &str)], log: &Arc<Mutex<File>>, prefix: &str) -> bool {
-    let mut cmd = Command::new(command[0]);
+fn cargo_command(program: &str) -> Command {
+    let mut cmd = Command::new(program);
     for (key, _) in std::env::vars_os() {
         let key_str = key.to_string_lossy();
         if key_str.starts_with("CARGO_MANIFEST_")
@@ -476,6 +626,13 @@ fn tee(root: &Path, command: &[&str], env: &[(&str, &str)], log: &Arc<Mutex<File
             cmd.env_remove(&key);
         }
     }
+    cmd
+}
+
+/// Runs one command in `root`, with `env` added to its environment, copying its output to the terminal
+/// (each line after `prefix`) and to the log as it comes.
+fn tee(root: &Path, command: &[&str], env: &[(&str, &str)], log: &Arc<Mutex<File>>, prefix: &str) -> bool {
+    let mut cmd = cargo_command(command[0]);
     let child = cmd
         .args(&command[1..])
         .current_dir(root)
@@ -566,5 +723,29 @@ mod tests {
         assert!(lock(&path, false, "behaviour", now).is_ok());
 
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn shards_parse_and_partition_tests_completely_without_overlap() {
+        assert_eq!(Shard::parse("1/3"), Ok(Shard { index: 1, total: 3 }));
+        assert_eq!(Shard::parse("3/3"), Ok(Shard { index: 3, total: 3 }));
+        assert!(Shard::parse("0/3").is_err());
+        assert!(Shard::parse("4/3").is_err());
+        assert!(Shard::parse("1/0").is_err());
+        assert!(Shard::parse("abc").is_err());
+
+        let listed =
+            parse_listed_tests("b::two: test\na::one: test\nc::three: test\nd::four: test\nsummary: 4 tests\n");
+        assert_eq!(listed, ["b::two", "a::one", "c::three", "d::four"]);
+
+        let mut combined = Vec::new();
+        for i in 1..=3 {
+            let shard = Shard { index: i, total: 3 };
+            combined.extend(shard.pick(listed.clone()));
+        }
+        combined.sort();
+        let mut expected = listed;
+        expected.sort();
+        assert_eq!(combined, expected);
     }
 }
