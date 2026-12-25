@@ -1,7 +1,7 @@
 // Adding a new device to an access group (#451): a sheet with the household's Wi-Fi code, opened from the
 // group's sheet. While the code shows, a new device that joins the Wi-Fi goes straight into the group
 // (./door.ts), and the sheet says who came, each with Undo, which puts it in Untrusted. When time is
-// up, the code gives way to a button that shows it again, in the same place, so nothing moves.
+// up, a button that shows it again takes its place, in a card of the same height, so nothing moves.
 import { api, type Device, type Group } from '../api/client'
 import { useLive } from '../api/live'
 import { write } from '../api/write'
@@ -45,11 +45,10 @@ function AddDeviceSheet({ id, open, onClose }: SheetProps & { id: string }) {
   return (
     <BottomSheet open={open} onClose={onClose} label={title} actions={[{ label: 'Done', primary: true, leaves: true }]}>
       <h2 className="px-1 text-xl font-semibold">{title}</h2>
-      <div className="mt-4 rounded-2xl bg-white p-4 text-center shadow-sm">
-        <div className="flex h-52 items-center justify-center">
-          {door.state === 'opening' && <Spinner />}
-          {door.state === 'open' && <WifiCode name={wifi.name} password={wifi.password} />}
-          {door.state === 'closed' && (
+      <div className="mt-4 flex h-75 flex-col items-center justify-center rounded-2xl bg-white p-4 text-center shadow-sm">
+        {door.state === 'closed' ? (
+          <>
+            <p className="font-semibold">The code is off.</p>
             <button
               type="button"
               {...blocked(hint)}
@@ -58,10 +57,16 @@ function AddDeviceSheet({ id, open, onClose }: SheetProps & { id: string }) {
             >
               Show the code again
             </button>
-          )}
-        </div>
-        <p className="mt-3 font-semibold">{door.state === 'closed' ? 'The code is off.' : "Scan with the new phone's camera."}</p>
-        <p className="mt-1 h-5 text-sm text-slate-500 tabular-nums">{door.state === 'open' && `${countdown(door.left)} left`}</p>
+          </>
+        ) : (
+          <>
+            <div className="flex h-52 items-center justify-center">
+              {door.state === 'open' ? <WifiCode name={wifi.name} password={wifi.password} /> : <Spinner />}
+            </div>
+            <p className="mt-3 font-semibold">Scan with the new phone's camera.</p>
+            <p className="mt-1 h-5 text-sm text-slate-500 tabular-nums">{door.state === 'open' && `${countdown(door.left)} left`}</p>
+          </>
+        )}
       </div>
       <div role="status">
         {came.length > 0 && (
