@@ -198,7 +198,7 @@ Tests: `crates/core/src/usage/tests.rs` (made-up time: borders, clocks that jump
 
 **Erasing** (`DELETE …/sites`, a device forgotten and heard again, a factory reset) overwrites the rows on the disk (`secure_delete`) and empties the write-ahead log.
 
-**To add a service,** or a domain to one, edit `services.tab`: an id nobody changes afterwards (it is in the file), its name, its domains. Take a domain only when it is that service's own; one that serves others too (`akamaized.net`) stays by itself. What was counted before keeps the site it had. **To follow Mozilla's list,** make `suffixes.txt` again with the command at its top.
+**To add a service,** or a domain to one, edit `services.tab`: an id nobody changes afterwards (it is in the file), its name, its domains. Take a domain only when it is that service's own; of one that serves others too, take what is the service's (`svt-*.akamaized.net`), and the rest stays by itself. What was counted before keeps the site it had. **To follow Mozilla's list,** make `suffixes.txt` again with the command at its top.
 
 Tests: `crates/core/src/sites/tests.rs`, `crates/core/tests/api/sites.rs`, `web/src/sites/sites.test.ts`, `web/e2e/sites.spec.ts`, and `crates/behaviour/tests/behaviour/sites.rs` for the names on the box. Try it: turn it on for a group, then `wrenway-sim site-traffic 02:00:00:00:00:01 www.youtube.com 5000000 100000`.
 

@@ -24,7 +24,7 @@ pub(super) struct Site {
 struct Services {
     /// Each one's name, by its id.
     names: BTreeMap<&'static str, &'static str>,
-    /// The id by a domain, or by `google.*`.
+    /// The id by a domain, by `google.*`, or by `svt-*.akamaized.net`.
     domains: BTreeMap<&'static str, &'static str>,
     /// The id by an address block: its first address, and how many of its bits count.
     blocks: Vec<(Ipv4Addr, u32, &'static str)>,
@@ -65,8 +65,13 @@ pub(super) fn site_of(server: &str) -> Option<Site> {
         return SERVICES.blocks.iter().find(its).map(|(_, _, id)| Site { id: id.to_string(), domain: None });
     }
     let domain = registrable(server)?;
-    let under_any_suffix = format!("{}.*", domain.split('.').next().unwrap_or_default());
-    let known = suffixes_of(server).chain([under_any_suffix.as_str()]).find_map(|name| SERVICES.domains.get(name));
+    let known = suffixes_of(server).find_map(|name| {
+        let (label, parent) = name.split_once('.').unwrap_or((name, ""));
+        let starts_so = || format!("{}-*.{parent}", label.split('-').next().unwrap_or_default());
+        SERVICES.domains.get(name).or_else(|| SERVICES.domains.get(starts_so().as_str()))
+    });
+    let under_any_suffix = || format!("{}.*", domain.split('.').next().unwrap_or_default());
+    let known = known.or_else(|| SERVICES.domains.get(under_any_suffix().as_str()));
     match known {
         Some(&OTHER) => None,
         Some(id) => Some(Site { id: id.to_string(), domain: Some(domain.to_string()) }),
@@ -146,6 +151,8 @@ mod tests {
         assert_eq!(site_of("youtubei.googleapis.com"), service("youtube", "googleapis.com"));
         assert_eq!(site_of("fonts.googleapis.com"), service("google", "googleapis.com"));
         assert_eq!(site_of("www.google.co.nz"), service("google", "google.co.nz"));
+        assert_eq!(site_of("svt-vod-1a.akamaized.net"), service("svt", "akamaized.net"));
+        assert_eq!(site_of("other-vod-1a.akamaized.net"), site("akamaized.net"));
         assert_eq!(site_of("notyoutube.com"), site("notyoutube.com"));
         assert_eq!(name_of("youtube"), "YouTube");
         assert_eq!(name_of("example.com"), "example.com");
@@ -180,7 +187,7 @@ mod tests {
                         let (from, bits): (Ipv4Addr, u32) = (from.parse().unwrap(), bits.parse().unwrap());
                         assert_eq!(u32::from(from) << bits, 0, "{one} starts at its first address");
                     }
-                    None => assert!(one.ends_with(".*") || registrable(one).is_some(), "{one}"),
+                    None => assert!(one.ends_with(".*") || registrable(&one.replace('*', "a")).is_some(), "{one}"),
                 }
             }
         }

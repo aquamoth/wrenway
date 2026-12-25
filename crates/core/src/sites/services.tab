@@ -1,6 +1,7 @@
 # The well-known services: each one's id, its name, and the domains that are its own. A subdomain of one
-# is its too, and the longest that fits decides. "google.*" is google under any suffix, and
-# 192.0.2.0/24 an address block of the service's own, for its servers that have no name.
+# is its too, and the longest that fits decides. "google.*" is google under any suffix,
+# "svt-*.akamaized.net" each that starts with "svt-" at a network that delivers for many, and 192.0.2.0/24
+# an address block of the service's own, for its servers that have no name.
 #
 # "other" is no service: the domains of adverts and of what counts visits, which nobody chose to use.
 youtube	YouTube	youtube.com youtube-nocookie.com youtubekids.com youtubeeducation.com youtu.be googlevideo.com ytimg.com youtubei.googleapis.com youtube.googleapis.com yt3.ggpht.com yt3.googleusercontent.com
@@ -13,7 +14,8 @@ paramount	Paramount+	paramountplus.com pplusstatic.com cbsivideo.com
 apple-tv	Apple TV	tv.apple.com
 bbc	BBC	bbc.co.uk bbc.com bbci.co.uk
 ard	ARD	ard.de ardmediathek.de daserste.de tagesschau.de
-svt	SVT	svt.se svtplay.se svtstatic.se
+svt	SVT	svt.se svtplay.se svtstatic.se svt-*.akamaized.net
+sveriges-radio	Sveriges Radio	sr.se sverigesradio.se
 twitch	Twitch	twitch.tv ttvnw.net jtvnw.net twitchcdn.net ext-twitch.tv live-video.net
 kick	Kick	kick.com playback.live-video.net
 vimeo	Vimeo	vimeo.com vimeocdn.com
