@@ -1,0 +1,22 @@
+220-
+220-You are user number 1 of 5 allowed.
+220-Local time is now 23:15. Server port: 21.
+220-This is a private system - No anonymous login
+220-IPv6 connections are also welcome on this server.
+220 You will be disconnected after 600 minutes of inactivity.
+234 AUTH TLS OK.
+331 User admin OK. Password required
+230 OK. Current restricted directory is /
+200 PBSZ=0
+200 Data protection level set to "private"
+200 TYPE is now 8-bit binary
+227 Entering Passive Mode (192,0,2,7,199,175)
+150 Accepted data connection
+999-File successfully transferred
+999-0.518 seconds (measured here), 73.27 Mbytes per second
+999 firmware verifying...
+999 firmware updating...
+999 Please Wait about 5 minutes!!
+999 Do not poweroff or reset,
+999 system will reboot automatically after finished updating.
+226 226 Transfer complete.

@@ -137,6 +137,12 @@ Built in [#315](https://github.com/aquamoth/wrenway/issues/315), from [`upgrades
 - **`POST /system/firmware/back`** answers `202` once the box goes down to restart into the other slot's version: on trial it falls back, else it goes back to the previous version and its configuration as it was. Refused with `409` `no_previous` when the other slot holds no previous version and nothing is on trial, and `409` `upgrading` while an upgrade runs.
 - **Upgrading and going back are the root account's** (`403` `root_only` for any other) and neither is a revision: the configuration goes with the slot, not through History. Any other refusal of the HAL is `422` `hal_failed` with its words, and none at all `422` `no_hal`; the table is in `crates/core/src/engine/firmware.rs`.
 
+**An adopted switch's or access point's** ([#416](https://github.com/aquamoth/wrenway/issues/416), [ADR 0021](../adr/0021-the-router-upgrades-what-it-adopted.md)):
+
+- **`status.adoption`** has the `firmware` it runs, and `upgrade`: the `newer` version there is and whether the router `installs` it, `unreachable` when its maker's site couldn't be read, `upgrading` with its `job` while one runs, and the `failure` of the last one.
+- **`POST /infrastructure/{id}/firmware/check`** has its maker's site read, unless it was in the last ten minutes, and answers the item once that came, or after 5 seconds; the rest comes on the topic.
+- **`POST /infrastructure/{id}/upgrade`** takes `{"version"}` and answers `202` with a job (`kind: upgrade_device`, its `item`, `version` and `steps`). Refused with `422` `not_adopted`, `offline`, `no_such_version` or `no_hal`, and `409` `adopting` or `upgrading` while another device, or the router, is worked on. It is no revision.
+
 ## Plugins
 
 Built in [#368](https://github.com/aquamoth/wrenway/issues/368), from [`plugins.md`](plugins.md).

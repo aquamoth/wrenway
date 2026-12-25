@@ -1,9 +1,9 @@
 //! The project's releases of Wrenway (`docs/design/upgrades.md`): the router looks for a new one when an
-//! owner opens Settings and at night, fetches it, and updates itself and its plugins by itself while the
-//! owner lets it.
+//! owner opens Settings and at night, fetches it, and updates itself, its plugins and the switches and
+//! access points it adopted ([`super::device_firmware`]) by itself while the owner lets it.
 //!
 //! **At night only** ([`crate::releases::at_night`]), by the clocks at home, one thing at a time, the
-//! plugins first: each on its trial before the next. Nothing begins while anything else is under way: a
+//! plugins first, each on its trial before the next, then the adopted devices, and the router itself last. Nothing begins while anything else is under way: a
 //! confirm window, a job, a trial. What couldn't be fetched is tried again the same night. The task keeps
 //! nothing that matters, so it may stop anywhere and start again.
 
@@ -81,6 +81,8 @@ struct Night {
     listed: bool,
     /// The plugin updates begun, each tried once a night.
     plugins: BTreeSet<(PluginId, PluginVersion)>,
+    /// The adopted devices looked at (#416), each once, with the job of its upgrade, if one began.
+    devices: BTreeMap<InfrastructureId, Option<JobId>>,
     /// The upgrade begun last, by its job.
     upgrade: Option<JobId>,
     /// Whether one was written, or an owner cancelled it: there is no other tonight.
@@ -179,7 +181,7 @@ impl Engine {
     }
 
     /// The time at home now, by a fresh reading of the HAL's clock, or else the last.
-    async fn time_at_home(&self) -> Option<Zoned> {
+    pub(super) async fn time_at_home(&self) -> Option<Zoned> {
         let fresh = {
             let conn = self.connection.lock().await;
             self.read_clock(&conn).await
@@ -373,7 +375,10 @@ impl Engine {
                 tracing::debug!("the plugins aren't updated: {e}");
             }
         }
-        if self.updates_a_plugin(&state, night)? || !told.upgradeable {
+        if self.updates_a_plugin(&state, night)?
+            || self.upgrades_a_device(&state, &mut night.devices, now.timestamp()).await?
+            || !told.upgradeable
+        {
             return Ok(look);
         }
         if !night.listed {

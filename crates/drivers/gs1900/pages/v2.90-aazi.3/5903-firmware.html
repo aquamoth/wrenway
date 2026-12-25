@@ -1,0 +1,189 @@
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Frameset//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-frameset.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" class="no-js">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<link rel="stylesheet" type="text/css" href="/css/zyxel.css">
+<script type="text/javascript" src="/js/baseJS.js"></script>
+<script type="text/javascript" src="/js/util.js"></script>
+<script type="text/javascript" src="/js/jquery.min.js"></script>
+<script type="text/javascript" src="/js/jquery.tablesorter.min.js"></script>
+<script type="text/javascript">
+</script>
+</head>
+
+<body onload="upgradeMethodChg();">
+<script language="JavaScript">
+function submitValidate() {
+var upmethod = document.getElementsByName('upmethod');
+    if (upmethod[0].checked){
+    if(!ipv4orv6Check('tftp_srvip')) {
+        alert('Invalid Server IP');
+        return false;
+    }
+    if(!validString('tftp_file',1, 128, 1)) {
+        alert('Invalid File Name');
+        return false;
+    }
+}
+    else if (upmethod[1].checked){
+        var filename = document.getElementById('http_file').value;
+        if (filename == null || filename.length == 0){ alert('Please Select Correct Upgrade Image'); return false;}
+  else { 
+  var newFileName = filename.split('\\');
+   newFileName = newFileName[newFileName.length-1];
+   if (newFileName.length > 128){ alert('Image name length invalid'); return false;}
+  } 
+    }
+    return true;
+}
+</script>
+
+<link rel="stylesheet" type="text/css" href="/css/input-file.css">
+<script language="JavaScript">
+function updateBrowse(act){
+    if (document.getElementById('http_file').disabled) { 
+        document.getElementById('browseImg').src = '/image/btn_browse_disable.png';
+        return;
+    }
+    if ('in' == act){
+        document.getElementById('browseImg').src = '/image/btn_browse_hover.png';
+        return;
+    }
+    if ('out' == act){
+        document.getElementById('browseImg').src = '/image/btn_browse_normal.png';
+        return;
+    }
+    if ('down' == act){
+        document.getElementById('browseImg').src = '/image/btn_browse_press.png';
+        return;
+    }
+}
+function Handlechange(){
+  var fileinput = document.getElementById("http_file");
+  var textinput = document.getElementById("filename");
+  var fileName = fileinput.value.split('\\');
+  textinput.value = fileName[fileName.length-1];
+}
+function upgradeMethodChg(){
+    var upmethod = document.getElementsByName('upmethod');
+    if (upmethod[0].checked){
+        document.getElementById('tftp_srvip').disabled = false;
+        document.getElementById('tftp_file').disabled = false;
+        document.getElementById('http_file').disabled = true;
+        document.getElementById('filename').disabled = true;
+        document.forms[0].action = "/cgi-bin/dispatcher.cgi";
+        document.forms[0].enctype = "text/plain; boundary=";
+        document.forms[0].encoding = "application/x-www-form-urlencoded";
+        updateBrowse('');
+    }
+    else if (upmethod[1].checked){
+        document.getElementById('tftp_srvip').disabled = true;
+        document.getElementById('tftp_file').disabled = true;
+        document.getElementById('http_file').disabled = false;
+        document.getElementById('filename').disabled = false;
+        document.forms[0].enctype = "multipart/form-data";
+        document.forms[0].encoding = "multipart/form-data";
+        document.forms[0].action = "/cgi-bin/httpupload.cgi";
+        updateBrowse('out');
+    }
+}
+function showLoader(){
+    var ret = submitValidate();
+    if(true == ret){
+    document.getElementById("loaderImage").style.visibility="visible";
+    return true;
+    }
+    return false;
+}
+</script>
+<form method="post" action="/cgi-bin/dispatcher.cgi" id="upform" method="post" onsubmit="return showLoader();">
+<input type="hidden" name="XSSID" value="0123456789ABCDEF0123456789ABCDEF">
+<table width="560" border="0" cellspacing="0" cellpadding="0">
+<tr><td>
+<table border="0" cellspacing="0" cellpadding="0">
+<tr>
+  <td width="35"><img src="/image/tb_home.gif"></td>
+  <td width="120" class="FontTitle" background="/image/tb_home_02.gif" align="center">Upload</td>
+  <td width="35"><img src="/image/tb_home_01.gif"></td>
+  <td width="360" class="font-5"><div align=right>
+<a href="/cgi-bin/dispatcher.cgi?cmd=5903">Upload</a>
+&nbsp;&nbsp;
+<a href="/cgi-bin/dispatcher.cgi?cmd=5905">Management</a>
+  </div></td>
+</tr>
+</table>
+</td></tr>
+<tr><td>
+<table width="560" border="0" cellspacing="0" cellpadding="0">
+<tr><td height="12" colspan="4" width="560"><img src="/image/title_bg6.gif" width="560" height="12"></td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Method</td>
+<td class=font-4_pdding width="354">
+<input type="radio" name="upmethod" id="upmethod_0" value="0" checked onclick="upgradeMethodChg();"><label for="upmethod_0">TFTP</label>
+<input type="radio" name="upmethod" id="upmethod_1" value="1" onclick="upgradeMethodChg()"><label for="upmethod_1">HTTP</label>
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Server IP</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="tftp_srvip" id="tftp_srvip" value="" maxlength="80" size="30">
+       (IPv4 or IPv6 Address) 
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >File Name</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="tftp_file" id="tftp_file" value="" maxlength="128" size="30">
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Image</td>
+<td class=font-4_pdding width="354">
+<input type="radio" name="partition" id="partition_1" value="1" ><label for="partition_1">Active</label>
+<input type="radio" name="partition" id="partition_0" value="0" checked><label for="partition_0">Backup</label>
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >File Path</td>
+<td class=font-4_pdding width="354">
+<div class="fileinputs" onmouseover="updateBrowse('in')" onmouseout="updateBrowse('out')" onmousedown="updateBrowse('down')">
+  <input type="file" class="file" name="http_file" id="http_file" onchange="Handlechange();"/>
+  <div class="fakefile">
+  <table border=0 cellspacing=0 cellpadding=0><tr>
+    <td valign=center><input type="text" id="filename" ></td>
+    <td valign=center style="padding-left:3px;"><img id="browseImg" src="/image/btn_browse_normal.png"> </td>
+  </tr></table>
+  </div>
+</div>
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr><td height="12" colspan="4" width="560"><img src="/image/title_bg7.gif" width="560" height="12"></td></tr>
+</table>
+</td></tr>
+<tr><td><hr noshade size="1" ></td></tr>
+<tr><td><div align=center>
+<input type="hidden" name="cmd" value="5904">
+<input name="sysSubmit" value="Apply" class="font-btn" type="submit"> 
+<input name="Cancel" value="Cancel" class="font-btn" type="reset" onclick="window.location.reload();">
+</div></td></tr>
+<tr><td><hr noshade size="1" style="visibility: hidden"></td></tr>
+<tr><td><span id="loaderImage" style="visibility:hidden"><img src="/admin/images/loader.gif"></img></span></td></tr>
+</table>
+</form>
+</body></html>

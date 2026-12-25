@@ -66,6 +66,10 @@ pub enum Fault {
     Management,
     /// Its web UI answers a save with an error, and saves nothing.
     Save,
+    /// Its web UI takes a firmware image, but finds it is no good.
+    RefusesImage,
+    /// It starts on the firmware it had, whichever image was picked.
+    KeepsOldFirmware,
     /// Its pages are another firmware's: its password page's script encodes passwords another way.
     OtherEncoding,
     /// Its pages are another firmware's: its IP page calls the management VLAN's field by another
@@ -98,6 +102,13 @@ pub(crate) struct Inner {
     /// Logins under way, by their `authId`, with whether the password was right.
     logins: Vec<(String, IpAddr, bool)>,
     tokens: u64,
+    /// The firmware in each partition, as it tells it.
+    pub(super) images: [String; 2],
+    /// The partition it runs, and the one it starts next time.
+    pub(super) runs: usize,
+    pub(super) next: usize,
+    /// What it says next of the image it was sent.
+    pub(super) writing: Option<&'static str>,
     /// Its ports with PoE.
     poe: BTreeSet<u32>,
     /// The ports a device that takes power is plugged into, with its class.
@@ -173,6 +184,10 @@ impl Gs1900 {
                 sessions: Vec::new(),
                 logins: Vec::new(),
                 tokens: 0,
+                images: ["V2.80(AAZI.1) | 08/08/2024".into(), firmware.into()],
+                runs: 1,
+                next: 1,
+                writing: None,
                 poe,
                 powered: BTreeMap::new(),
             })),
@@ -351,7 +366,7 @@ impl Gs1900 {
     }
 
     /// Saves its running configuration: from now on a restart brings it back.
-    pub(crate) fn save(&self, by: &str) {
+    pub fn save(&self, by: &str) {
         let running = self.running();
         let mut inner = self.inner();
         inner.saved = running;
@@ -369,6 +384,11 @@ impl Gs1900 {
             inner.sessions.clear();
             inner.logins.clear();
             inner.log.push("power cycle".into());
+            if !inner.faults.contains(&Fault::KeepsOldFirmware) {
+                inner.runs = inner.next;
+            }
+            let runs = inner.images[inner.runs].clone();
+            self.agent.set_value(Oid::new(mib::ZYXEL_SYS_SW_VERSION_STRING), Value::text(&runs));
             moved
         };
         self.agent.restore_config(saved.vlans.clone());

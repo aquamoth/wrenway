@@ -39,18 +39,20 @@ pub struct JobStatus {
     pub started_at: jiff::Timestamp,
     /// How far an install has come: null for any other job.
     pub phase: Option<InstallPhase>,
-    /// The version an upgrade writes, as its file says: null for any other job.
+    /// The version an upgrade, of the box or of a device, is to: null for any other job.
     #[schema(example = "1.2.0")]
     pub version: Option<String>,
-    /// The switch or access point an adoption adopts, by id: null for any other job.
+    /// The switch or access point an adoption adopts, or an upgrade is of, by id: null for any other
+    /// job.
     #[schema(value_type = Option<String>)]
     pub item: Option<crate::state::InfrastructureId>,
-    /// The steps of an adoption job, in order, declared by its driver; empty for any other job.
+    /// The steps of an adoption, in order, declared by its driver, or of a device's upgrade; empty for
+    /// any other job.
     pub steps: Vec<JobStep>,
-    /// The id of the step an adoption is at, or failed at: null for any other job. `progress.done`
+    /// The id of the step it is at, or failed at: null for a job without `steps`. `progress.done`
     /// counts the steps done.
     pub step: Option<String>,
-    /// Plain-words label of the step an adoption is at, or failed at: null for any other job.
+    /// Plain-words label of the step it is at, or failed at: null for a job without `steps`.
     pub step_label: Option<String>,
     /// Why it failed, when it did.
     pub error: Option<String>,
@@ -79,6 +81,9 @@ pub enum JobKind {
     /// Upgrading the box, from an upgrade file on a USB stick or a version online, which is fetched
     /// first: writing the other slot, `progress` in percent, then restarting into it on trial.
     Upgrade,
+    /// Upgrading the firmware of an adopted switch or access point (`item`, #416), step by step
+    /// (`steps`).
+    UpgradeDevice,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]

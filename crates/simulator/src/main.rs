@@ -26,7 +26,7 @@ use wrenway_hal::{
 
 use control::{
     areas::AreasProxy, clock::ClockProxy, devices::DevicesProxy, firmware::FirmwareProxy, install::InstallProxy,
-    plugins::PluginsProxy, ports::PortsProxy, releases::ReleasesProxy, snmp::SnmpProxy,
+    makers::MakersProxy, plugins::PluginsProxy, ports::PortsProxy, releases::ReleasesProxy, snmp::SnmpProxy,
 };
 
 /// The hardware simulator: a stand-in for the HAL, for development. Run it with no subcommand,
@@ -115,6 +115,11 @@ enum Command {
         /// it: made anew as the simulator starts, with none in it (release publish).
         #[arg(long, value_name = "DIR", default_value_os_t = default_releases())]
         releases: PathBuf,
+        /// The folder the firmware of switches and access points is published in, for a core started with
+        /// --device-firmware-from on it: made anew as the simulator starts, with none in it
+        /// (device-firmware).
+        #[arg(long, value_name = "DIR", default_value_os_t = default_device_firmware())]
+        device_firmware: PathBuf,
     },
     /// A device asks for an address and gets a lease, which the simulator reports to the core.
     Lease {
@@ -501,6 +506,12 @@ enum Command {
         #[command(subcommand)]
         action: ReleaseAction,
     },
+    /// The firmware the makers of switches and access points have out (#416), from the next time the core
+    /// looks: as one's sheet opens, or at night. And how the upgrades of one the simulator runs go.
+    DeviceFirmware {
+        #[command(subcommand)]
+        action: DeviceFirmwareAction,
+    },
     /// What is on offer of the example plugin, from the next time the core asks for the list: its versions
     /// up to 1.0.0 (as the simulator starts), 1.1.0 or 1.2.0, which never works; others, beside it one that
     /// takes 100 MiB of memory and one for a Raspberry Pi; newer-wrenway, versions
@@ -673,6 +684,35 @@ enum ReleaseAction {
     Unreachable,
 }
 
+#[derive(Debug, Subcommand)]
+enum DeviceFirmwareAction {
+    /// OpenWrt releases a version, such as 25.12.7.
+    Openwrt {
+        version: String,
+        /// When it was published (RFC 3339): long ago unless given.
+        #[arg(long, value_name = "TIME")]
+        published_at: Option<String>,
+    },
+    /// Zyxel publishes a version, such as "V7.12(ACGE.1)", for a model.
+    Zyxel {
+        version: String,
+        #[arg(long, default_value = "NWA50AX PRO")]
+        model: String,
+        /// The day it was published, as Zyxel's page writes it, such as "October 22, 2026".
+        #[arg(long)]
+        day: Option<String>,
+    },
+    /// How the upgrades of an OpenWrt switch or a Zyxel NWA go from now on.
+    Goes {
+        /// Its hardware address.
+        hardware_address: String,
+        /// well; refused, it doesn't take the image; back, it restarts on the version it had; or broken,
+        /// it never answers again.
+        #[arg(value_name = "well|refused|back|broken")]
+        how: String,
+    },
+}
+
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
 enum TrialOutcome {
     Passed,
@@ -704,6 +744,11 @@ fn default_plugins() -> PathBuf {
 /// `target/simulator-releases`, beside it.
 fn default_releases() -> PathBuf {
     in_target("simulator-releases")
+}
+
+/// `target/simulator-device-firmware`, beside it.
+fn default_device_firmware() -> PathBuf {
+    in_target("simulator-device-firmware")
 }
 
 fn in_target(folder: &str) -> PathBuf {
@@ -755,6 +800,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         plugins: default_plugins(),
         no_plugins: false,
         releases: default_releases(),
+        device_firmware: default_device_firmware(),
     };
     match cli.command.unwrap_or(run) {
         Command::Run {
@@ -774,6 +820,7 @@ async fn run(cli: Cli) -> Result<(), String> {
             plugins,
             no_plugins,
             releases,
+            device_firmware,
         } => {
             let since_boot = since_boot
                 .parse::<jiff::SignedDuration>()
@@ -790,6 +837,7 @@ async fn run(cli: Cli) -> Result<(), String> {
                 firmware,
                 plugins: (!no_plugins).then_some(plugins),
                 releases,
+                device_firmware,
             };
             let ports = Ports {
                 snmp: snmp_port,
@@ -1120,6 +1168,20 @@ async fn run(cli: Cli) -> Result<(), String> {
             println!("{}", told.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?.now);
             Ok(())
         }
+        Command::DeviceFirmware { action } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let told = match action {
+                DeviceFirmwareAction::Openwrt { version, published_at } => {
+                    conn.publish_openwrt(&version, published_at.as_deref()).await
+                }
+                DeviceFirmwareAction::Zyxel { version, model, day } => {
+                    conn.publish_zyxel(&model, &version, day.as_deref()).await
+                }
+                DeviceFirmwareAction::Goes { hardware_address, how } => conn.upgrades_go(&hardware_address, &how).await,
+            };
+            println!("{}", told.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?.now);
+            Ok(())
+        }
         Command::PluginList { listing } => {
             let mut conn = control::connect(&cli.control).await?;
             print_done(conn.list(&listing).await)
@@ -1231,6 +1293,8 @@ struct Says {
     plugins: Option<PathBuf>,
     /// Where the releases of Wrenway are published (`run --releases`).
     releases: PathBuf,
+    /// Where the firmware of switches and access points is published (`run --device-firmware`).
+    device_firmware: PathBuf,
 }
 
 /// The ports its switches answer on: SNMP, and their web UIs over HTTPS and HTTP.
@@ -1256,7 +1320,18 @@ async fn serve(
         .with_access_point_ssh(ports.access_point_ssh);
     let world = Arc::new(world);
     world.set_since_boot(since_boot);
-    let Says { contract_version, box_id, live, card, ports: box_ports, radio, firmware, plugins, releases } = says;
+    let Says {
+        contract_version,
+        box_id,
+        live,
+        card,
+        ports: box_ports,
+        radio,
+        firmware,
+        plugins,
+        releases,
+        device_firmware,
+    } = says;
     world.set_live(live);
     world.set_firmware(&firmware);
     world.set_ports(box_ports);
@@ -1274,6 +1349,9 @@ async fn serve(
     let failed = |e: std::io::Error| format!("--releases {}: {e}", releases.display());
     let releases = std::path::absolute(&releases).map_err(failed)?;
     world.publishes_releases(&releases).map_err(failed)?;
+    let failed = |e: std::io::Error| format!("--device-firmware {}: {e}", device_firmware.display());
+    let device_firmware = std::path::absolute(&device_firmware).map_err(failed)?;
+    world.publishes_device_firmware(&device_firmware).map_err(failed)?;
     let hal: Arc<dyn Hal> =
         Arc::new(hal::SimHal { world: world.clone(), contract_version, box_id, card, plugins: plugins.is_some() });
     let hal_server = HalServer::bind(hal.clone(), &socket).await.map_err(|e| format!("{socket}: {e}"))?;
@@ -1287,6 +1365,7 @@ async fn serve(
         None => println!("plugins: the box takes none"),
     }
     println!("releases: start the core with --releases-from {}", releases.display());
+    println!("device firmware: start the core with --device-firmware-from {}", device_firmware.display());
     let control_server = zlink::Server::new(control_listener, control::Control::new(world.clone()));
 
     // The box: its HAL serves until the core asks it to turn off. A restart closes the HAL's socket,

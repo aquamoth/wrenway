@@ -36,11 +36,11 @@ const MOST_LIST: u64 = 8 * 1024 * 1024;
 const MOST_FILE: u64 = 2 * 1024 * 1024 * 1024;
 
 /// How much of the disk stays free beside an upgrade file.
-const SPARE: u64 = 64 * 1024 * 1024;
+pub(crate) const SPARE: u64 = 64 * 1024 * 1024;
 
 /// How long a stable release is out before a router takes it by itself: one found to be bad is withdrawn
 /// meanwhile. The other rings are for finding out, so they wait for nothing.
-const STABLE_WAITS: jiff::SignedDuration = jiff::SignedDuration::from_hours(3 * 24);
+pub(crate) const STABLE_WAITS: jiff::SignedDuration = jiff::SignedDuration::from_hours(3 * 24);
 
 /// When the router updates itself, by the clocks at home: from the first hour until the second.
 const NIGHT: std::ops::Range<i8> = 3..5;
@@ -205,7 +205,7 @@ impl Source {
 }
 
 /// How much room there is in `folder`, when that can be told.
-fn free(folder: &Path) -> Option<u64> {
+pub(crate) fn free(folder: &Path) -> Option<u64> {
     #[cfg(unix)]
     {
         let disk = rustix::fs::statvfs(folder).ok()?;

@@ -1,0 +1,44 @@
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Frameset//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-frameset.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" class="no-js">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<link rel="stylesheet" type="text/css" href="/css/zyxel.css">
+<script type="text/javascript" src="/js/baseJS.js"></script>
+<script type="text/javascript" src="/js/util.js"></script>
+<script type="text/javascript" src="/js/jquery.min.js"></script>
+<script type="text/javascript" src="/js/jquery.tablesorter.min.js"></script>
+<script type="text/javascript">
+</script>
+</head>
+
+<body >
+<table width="560" border="0" cellspacing="0" cellpadding="0">
+<tr><td>
+<table border="0" cellspacing="0" cellpadding="0">
+<tr>
+  <td><img src="/image/tb_home.gif"></td>
+  <td class="FontTitle" background="/image/tb_home_02.gif">Reboot System</td>
+  <td><img src="/image/tb_home_01.gif"></td>
+</tr>
+</table>
+</td></tr>
+<script language="JavaScript">
+function confirmReboot(){
+  if(!confirm('Are you sure to reset system?')) return false;
+}
+</script>
+<form method="post" action="/cgi-bin/dispatcher.cgi" onsubmit="return confirmReboot();">
+<input type="hidden" name="XSSID" value="0123456789ABCDEF0123456789ABCDEF">
+<tr><td><br><br></td></tr>
+<tr><td><div align=center class="font-4">
+Reboot the Device
+</div></td></tr>
+<tr><td><hr noshade= size="1"></td></tr>
+<tr><td><div align=center>
+<input type="hidden" name="cmd" value="5889">
+<input class="font-btn" name="sysSubmit" value="Reboot" type="submit" />
+</div></td></tr>
+</form>
+</table>
+</body></html>

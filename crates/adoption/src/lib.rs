@@ -6,6 +6,7 @@
 //! Drivers depend on this crate (and whatever protocol crates they speak), never on `wrenway-core`.
 
 pub mod counters;
+pub mod firmware;
 pub mod form;
 pub mod http;
 pub mod manifest;
@@ -18,12 +19,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
     net::Ipv4Addr,
+    path::Path,
     time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
 
 pub use counters::{BURST, Counters, STANDS_OUT, StoodOut, rises, stands_out};
+pub use firmware::{FirmwareFile, FirmwareNews, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, Page};
 pub use jiff::Timestamp;
 pub use manifest::{
     DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, ModelSupport,
@@ -584,6 +587,41 @@ pub trait Driver: Send + Sync {
         _plan: &PortsPlan,
     ) -> Result<Option<PortsApplied>, Failure> {
         Err(Failure::new("its driver doesn't set its ports"))
+    }
+
+    /// What there is to know of the firmware of the device at `reach`, a `model` (#416): the version it
+    /// runs, and which newer ones its maker has out for it. `running` is what its last reading told
+    /// ([`ItemReading::firmware`]), `None` for one whose readings don't: a driver that can tell only by
+    /// signing in does so here, where it is asked rarely.
+    async fn firmware_news(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        _model: &str,
+        running: Option<&str>,
+        _internet: &dyn Internet,
+    ) -> Result<FirmwareNews, FirmwareTrouble> {
+        Ok(FirmwareNews { running: running.map(str::to_string), newer: None })
+    }
+
+    /// Where the file of `version`, one of [`Driver::firmware_news`]'s, is for this very device. It may
+    /// take minutes, where its maker builds it first.
+    async fn firmware_file(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        _model: &str,
+        _version: &str,
+        _internet: &dyn Internet,
+    ) -> Result<FirmwareFile, FirmwareTrouble> {
+        Err(FirmwareTrouble::Device(Failure::new("its driver doesn't install firmware")))
+    }
+
+    /// Hands the device at `reach` the fetched `file`, keeping its settings and the router's password,
+    /// and answers once it says it installs it: it restarts into it by itself. A failure is one before
+    /// that: the device runs on as it was. The driver may write beside `file`, which the core empties.
+    async fn install_firmware(&self, _reach: &Reach, _creds: &Credentials, _file: &Path) -> Result<(), Failure> {
+        Err(Failure::new("its driver doesn't install firmware"))
     }
 
     /// Opens a counter-watching session for locating devices behind switches without a readable

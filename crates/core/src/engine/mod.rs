@@ -22,7 +22,7 @@
 //! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
 //! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
 //! install's), `firmware` (upgrades), `releases` (the versions online, and the router updating itself
-//! at night), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
+//! at night), `device_firmware` (the adopted devices' newer firmware), `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
 //! `readings` (reading the switches and access points over SNMP), `counting` (what everything sent and
 //! received) and `hal` (the HAL
 //! connecting, going away, and what it observes). This file keeps the engine's fields and locks,
@@ -88,6 +88,7 @@ mod accounts;
 mod adopting;
 mod changesets;
 mod counting;
+mod device_firmware;
 mod factory;
 mod firmware;
 mod floor_plans;
@@ -113,6 +114,7 @@ mod write;
 
 pub use accounts::HANDOFF_LASTS;
 pub use counting::{COUNT_EVERY, COUNT_WATCHED_EVERY};
+pub use device_firmware::Timing as DeviceFirmwareTiming;
 pub use floor_plans::floor_plan_too_large;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
@@ -282,6 +284,10 @@ pub struct Engine {
     ports_changed: tokio::sync::Notify,
     /// Held for each round of setting adopted switches to the plan, a check's too: one at a time.
     following: tokio::sync::Mutex<()>,
+    /// Held for each round of setting the shared Wi-Fi on the access points ([`Engine::keep_wifi`]).
+    setting_wifi: tokio::sync::Mutex<()>,
+    /// The newer firmware of adopted devices (#416).
+    device_firmware: device_firmware::DeviceFirmware,
     /// Told when someone was heard where a switch or an access point may have just learned them, so
     /// they are read again once a burst of such news has settled ([`Engine::keep_reading`], #182).
     read_shortly: tokio::sync::Notify,
@@ -466,6 +472,8 @@ impl Engine {
             wifi_changed: tokio::sync::Notify::new(),
             ports_changed: tokio::sync::Notify::new(),
             following: tokio::sync::Mutex::new(()),
+            setting_wifi: tokio::sync::Mutex::new(()),
+            device_firmware: device_firmware::DeviceFirmware::default(),
             read_shortly: tokio::sync::Notify::new(),
             restarting: Mutex::new(std::collections::BTreeSet::new()),
             files: std::sync::OnceLock::new(),
@@ -844,6 +852,11 @@ impl Shown {
             .unwrap_or_default();
         let plan = derive::plan(state, infrastructure, &wiring, catalog, &adoptions.failed_switches(), wifi_refused);
         adoption::annotate(&mut items, state, adoptions, &tagged, &wiring, &plan, catalog);
+        let firmware = |(id, reading): (&InfrastructureId, &crate::readings::ItemReading)| {
+            Some((id.clone(), reading.firmware.clone()?))
+        };
+        let firmware = readings.items.iter().filter_map(firmware).collect();
+        crate::device_firmware::annotate(&mut items, state, adoptions, catalog, &firmware);
         let mut devices = derive::devices(state, seen, online, &wiring, handed, now);
         // Another DHCP server on the LAN (#318), or on a VLAN the appliance uses (#319), before
         // Activate carries the warning itself.

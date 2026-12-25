@@ -75,10 +75,15 @@ export function Adopt({ item }: { item: Infrastructure }) {
 
 /** How far `item`'s adoption is, as a ring; the step under way shows on hover, or once it is tapped. */
 export function Adopting({ item }: { item: Infrastructure }) {
-  const job: Job | undefined = useLive('jobs')?.find((j) => j.id === item.status.adoption?.job)
+  return <JobRing label="Adopting" job={item.status.adoption?.job} />
+}
+
+/** How far the job `job` of an item is, as a ring called `label`. */
+export function JobRing({ label, job: id }: { label: string; job?: string | null }) {
+  const job: Job | undefined = useLive('jobs')?.find((j) => j.id === id)
   const steps = job?.status.steps ?? []
   const total = Math.max(job?.status.progress.total ?? steps.length, 1)
   const done = Math.min(job?.status.progress.done ?? 0, total)
-  const step = job?.status.step_label ?? steps[Math.min(done, Math.max(steps.length - 1, 0))]?.label ?? 'Adopting'
-  return <ProgressRing label="Adopting" done={done} total={total} step={step} />
+  const step = job?.status.step_label ?? steps[Math.min(done, Math.max(steps.length - 1, 0))]?.label ?? label
+  return <ProgressRing label={label} done={done} total={total} step={step} />
 }

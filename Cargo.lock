@@ -5066,11 +5066,13 @@ dependencies = [
  "async-trait",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "wrenway-adoption",
  "wrenway-fakes",
  "wrenway-snmp",
+ "wrenway-zyxel-downloads",
 ]
 
 [[package]]
@@ -5081,6 +5083,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-rustls",
  "tracing",
@@ -5095,10 +5098,12 @@ dependencies = [
  "async-trait",
  "ring",
  "russh",
+ "tempfile",
  "tokio",
  "tracing",
  "wrenway-adoption",
  "wrenway-fakes",
+ "wrenway-zyxel-downloads",
 ]
 
 [[package]]
@@ -5261,6 +5266,17 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "zlink-core",
+]
+
+[[package]]
+name = "wrenway-zyxel-downloads"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "flate2",
+ "tempfile",
+ "tokio",
+ "wrenway-adoption",
 ]
 
 [[package]]

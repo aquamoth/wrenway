@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Infrastructure, Schemas } from '../api/client'
-import { guardRow, wifiRows } from './details'
+import { firmwareRows, guardRow, installable, wifiRows } from './details'
 
 type Radio = Schemas['RadioStatus']
 const adoption = (radio?: Radio): Schemas['Adoption'] => ({ state: 'adopted', retry: false, recovery_password_available: false, asks_label_password: false, radio })
@@ -37,5 +37,28 @@ describe('wifiRows', () => {
     expect(texts(plain)).toEqual(['Wi-Fi: On', 'Groups on Wi-Fi: Not kept apart by this model', 'Fast roaming: Not on this model'])
     expect(wifiRows(plain)[1].value.tone).toBe('plain')
     expect(wifiRows(ap(radio({ group_vlans: false })))[1].value.tone).toBe('bad')
+  })
+})
+
+describe('firmwareRows', () => {
+  const on = (upgrade?: Schemas['DeviceUpgrade'], online = true): Infrastructure => {
+    const item = ap(undefined, online)
+    return { ...item, status: { ...item.status, adoption: { ...adoption(), firmware: 'V7.12(ACGE.0)', upgrade } } }
+  }
+  const rows = (item: Infrastructure) => firmwareRows(item).map(({ label, value }) => `${label}: ${value.text}`)
+  const newer = { version: 'V7.12(ACGE.1)', installs: true }
+
+  it('tells the version it runs, and a newer one when there is one', () => {
+    expect(rows(on())).toEqual(['Firmware: V7.12(ACGE.0)'])
+    expect(rows(on({ newer }))).toEqual(['Firmware: V7.12(ACGE.0)', 'Newer firmware: V7.12(ACGE.1)'])
+    expect(rows(on({ newer: null, unreachable: true }))).toEqual(['Firmware: V7.12(ACGE.0)', "Newer firmware: Couldn't be looked up"])
+    expect(rows(ap())).toEqual([])
+  })
+
+  it('offers the upgrade where the router can install it, while it is online and not upgraded already', () => {
+    expect(installable(on({ newer }))).toBe('V7.12(ACGE.1)')
+    expect(installable(on({ newer }, false))).toBeUndefined()
+    expect(installable(on({ newer, upgrading: true }))).toBeUndefined()
+    expect(installable(on({ newer: { ...newer, installs: false } }))).toBeUndefined()
   })
 })

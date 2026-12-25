@@ -20,7 +20,7 @@ import { Section } from '../ui/Section'
 import { Spinner } from '../ui/Spinner'
 import { AdminPassword } from './AdminPassword'
 import { connectedTo, onePort } from './connectedTo'
-import { guardRow, wifiRows } from './details'
+import { firmwareRows, guardRow, wifiRows } from './details'
 import type { Follow } from './follow'
 import { FollowLink } from './FollowLink'
 import { speedText } from './ItemLinks'
@@ -49,7 +49,9 @@ export function Details({ item, follow }: { item: Infrastructure; follow?: Follo
     if (up.signal !== undefined && online) rows.push(['Signal', <Signal dbm={up.signal} />])
   }
   for (const { label, value } of wifiRows(item)) rows.push([label, <Line line={value} />])
-  rows.push(['Model', model ?? '—'], ['Address', ip_address ? <SettingsPage address={ip_address} page={settingsPage(item)} /> : '—'])
+  rows.push(['Model', model ?? '—'])
+  for (const { label, value } of firmwareRows(item)) rows.push([label, <Line line={value} />])
+  rows.push(['Address', ip_address ? <SettingsPage address={ip_address} page={settingsPage(item)} /> : '—'])
   if (adopted && adoption?.user) rows.push(['User', <code aria-label="User" className="font-mono">{adoption.user}</code>])
   if (adopted || adoption?.recovery_password_available) rows.push(['Admin password', <AdminPassword id={item.id} />])
   rows.push(['Hardware address', hardware_address ?? '—'])

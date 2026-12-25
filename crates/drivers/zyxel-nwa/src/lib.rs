@@ -18,19 +18,20 @@
 //! with the password on its label; one that locks sign-in is tried again later.
 
 pub mod cli;
+pub mod ftp;
 pub mod ssh;
 pub mod wifi;
 
 #[cfg(test)]
 mod tests;
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, path::Path};
 
 use wrenway_adoption::{
     AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest, DriverRead,
-    Failure, FeatureSupport, HouseholdWifi, ItemReading, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec,
-    PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, Station, StepOutcome, StepSpec, Survey, Timing,
-    WifiApplied, WifiCapabilities, http::Connector,
+    Failure, FeatureSupport, FirmwareFile, FirmwareNews, FirmwareTrouble, HouseholdWifi, Internet, ItemReading,
+    MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session,
+    Station, StepOutcome, StepSpec, Survey, Timing, WifiApplied, WifiCapabilities, http::Connector,
 };
 
 use crate::{
@@ -224,8 +225,10 @@ impl Driver for ZyxelNwa {
             Err(ssh::Error::NoAnswer(why)) => return DriverRead::no_answer(why),
         };
         let stations = shell.run("show wireless-hal station info").await;
+        let version = shell.run("show version").await.ok().and_then(|answer| cli::version(&answer));
         shell.close().await;
         let reading = stations.ok().map(|answer| ItemReading {
+            firmware: version.map(|v| v.firmware),
             stations: cli::stations(&answer)
                 .into_iter()
                 .map(|(hardware_address, signal_dbm)| Station { hardware_address, signal_dbm })
@@ -307,6 +310,62 @@ impl Driver for ZyxelNwa {
         let applied = wifi::reconcile(&mut shell, house).await;
         shell.close().await;
         Ok(Some(applied?))
+    }
+
+    async fn firmware_news(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        model: &str,
+        running: Option<&str>,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareNews, FirmwareTrouble> {
+        let newer = match running {
+            Some(running) => Some(wrenway_zyxel_downloads::newer(model, running, true, internet).await?),
+            None => None,
+        };
+        Ok(FirmwareNews { running: running.map(str::to_string), newer })
+    }
+
+    async fn firmware_file(
+        &self,
+        _reach: &Reach,
+        _creds: &Credentials,
+        model: &str,
+        version: &str,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareFile, FirmwareTrouble> {
+        wrenway_zyxel_downloads::file(model, version, internet).await
+    }
+
+    /// Over its own FTP server ([`ftp`]), turned on over its CLI for the while. Nothing is saved on
+    /// it: the settings it keeps through the upgrade are the ones it had.
+    async fn install_firmware(&self, reach: &Reach, creds: &Credentials, file: &Path) -> Result<(), Failure> {
+        let password =
+            creds.admin_password.as_deref().ok_or_else(|| Failure::new("no admin password is kept for it"))?;
+        let (image, name) = wrenway_zyxel_downloads::image_in(file, "bin").await?;
+        let signed_in = |e: ssh::Error| match e {
+            ssh::Error::Password | ssh::Error::Locked => Failure::refused(e.failure("couldn't sign in to it").0),
+            e => e.failure("couldn't sign in to it"),
+        };
+        let mut shell = self.configuring(reach, password).await.map_err(signed_in)?;
+        let on = ftp::turn_on(&mut shell).await;
+        shell.close().await;
+        let (was, pin) = on?;
+        let answer = self.timing.answer;
+        let put = ftp::put(&reach.connector, reach.at, was.port, &pin, password, &image, &name, answer).await;
+        if put.is_err() {
+            match self.configuring(reach, password).await {
+                Ok(mut shell) => {
+                    if let Err(why) = ftp::put_back(&mut shell, &was).await {
+                        tracing::warn!("the FTP server of the access point at {} was left on: {why}", reach.at);
+                    }
+                    shell.close().await;
+                }
+                Err(e) => tracing::warn!("the FTP server of the access point at {} was left on: {e:?}", reach.at),
+            }
+        }
+        put
     }
 }
 

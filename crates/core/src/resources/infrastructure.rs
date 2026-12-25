@@ -450,9 +450,12 @@ pub struct Adoption {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(example = "Wait while the router adopts Switch 2.")]
     pub waits: Option<String>,
-    /// Its firmware, as it tells it, where it does.
+    /// Its firmware, as it tells it, where it does; of one adopted the version alone.
     #[schema(example = "V2.90(AAZI.3)")]
     pub firmware: Option<String>,
+    /// On an adopted one (#416): the newer firmware there is for it, and how its last upgrade went.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<DeviceUpgrade>,
     /// The adoption under way, or the last one since the appliance started, by its job's id.
     #[schema(value_type = Option<String>)]
     pub job: Option<crate::resources::JobId>,
@@ -460,6 +463,38 @@ pub struct Adoption {
     /// `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
     #[schema(example = "admin")]
     pub user: Option<String>,
+}
+
+/// The newer firmware there is for an adopted switch or access point (#416), as last looked up
+/// (`POST /infrastructure/{id}/firmware/check`), and how its last upgrade went.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct DeviceUpgrade {
+    /// The version the router offers: null while it knows of none, or can't look for its model.
+    pub newer: Option<NewerFirmware>,
+    /// It is being upgraded now, by the job `job`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub upgrading: bool,
+    /// Its maker's site couldn't be read the last time: what is told is from before.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub unreachable: bool,
+    /// Why its last upgrade failed, for people, until one works.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(example = "The upgrade to 25.12.7 failed: it didn't come back.")]
+    pub failure: Option<String>,
+    /// The upgrade under way, or the last one since the appliance started, by its job's id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>)]
+    pub job: Option<crate::resources::JobId>,
+}
+
+/// A version newer than the one a switch or an access point runs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct NewerFirmware {
+    #[schema(example = "V2.90(AAZI.4)")]
+    pub version: String,
+    /// Whether the router can install it (`POST /infrastructure/{id}/upgrade`); otherwise the owner
+    /// does, on the device's own settings page.
+    pub installs: bool,
 }
 
 /// Whether an access point model supports a Wi-Fi capability.

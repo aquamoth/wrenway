@@ -10,6 +10,7 @@ mod anti_forgery;
 mod changesets;
 mod configuration;
 mod deadline;
+mod device_firmware;
 mod devices;
 mod events;
 mod firmware;

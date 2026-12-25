@@ -1,6 +1,6 @@
 // What the details of an adopted switch or access point say beside what every one has (#364), each a
-// row of a word or two: what its guard does against other DHCP servers, and how the household's Wi-Fi
-// is on an access point. Plain logic, no drawing.
+// row of a word or two: what its guard does against other DHCP servers, how the household's Wi-Fi is on
+// an access point, and its firmware. Plain logic, no drawing.
 import type { Infrastructure, Schemas } from '../api/client'
 import type { SetupLine } from './stage'
 
@@ -14,6 +14,24 @@ export function guardRow(adoption: Schemas['Adoption']): DetailRow {
       ? { tone: 'plain', text: 'Not blocked' }
       : { tone: 'plain', text: 'Unknown' }
   return { label: 'Other DHCP servers', value }
+}
+
+/** The version its firmware is, and the newer one its maker has, while it is adopted (#416). */
+export function firmwareRows(item: Infrastructure): DetailRow[] {
+  const adoption = item.status.adoption
+  if (adoption?.state !== 'adopted' || !adoption.firmware) return []
+  const { newer, unreachable } = adoption.upgrade ?? {}
+  const rows: DetailRow[] = [{ label: 'Firmware', value: { tone: 'plain', text: adoption.firmware } }]
+  if (newer) rows.push({ label: 'Newer firmware', value: { tone: 'plain', text: newer.version } })
+  else if (unreachable) rows.push({ label: 'Newer firmware', value: { tone: 'bad', text: "Couldn't be looked up" } })
+  return rows
+}
+
+/** The version the owner can have the router install on it now, if any. */
+export function installable(item: Infrastructure): string | undefined {
+  const adoption = item.status.adoption
+  const { newer, upgrading } = adoption?.upgrade ?? {}
+  return adoption?.state === 'adopted' && item.status.online && !upgrading && newer?.installs ? newer.version : undefined
 }
 
 /** The household's Wi-Fi on an adopted access point, and what it does with groups and roaming; nothing while it is offline. */

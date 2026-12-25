@@ -9,6 +9,7 @@
 //! from what it runs: what wasn't saved is staged again; one set up as the router set it is taken
 //! as done, and one changed since is left as it is.
 
+mod firmware;
 mod guard;
 mod ports;
 pub mod read;
@@ -19,15 +20,18 @@ pub mod wifi;
 use std::{
     collections::BTreeMap,
     net::{Ipv4Addr, SocketAddrV4},
+    path::Path,
     time::Duration,
 };
 
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
-    DriverRead, FactoryProbe, Failure, FeatureSupport, HouseholdWifi, Learned, MacAuthSupport, ModelPattern, ModelSpec,
-    PortRole, PortsApplied, PortsPlan, PortsReading, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session,
-    StepOutcome, StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
+    DriverRead, FactoryProbe, Failure, FeatureSupport, FirmwareFile, FirmwareNews, FirmwareTrouble, HouseholdWifi,
+    Internet, Learned, MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsReading,
+    PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, Unread, Watch,
+    WebPorts, WifiApplied, WifiCapabilities, http::Web,
 };
 
 use crate::ubus::Ubus;
@@ -106,6 +110,26 @@ impl OpenWrt {
         }
     }
 
+    /// A session signed in with the password the router keeps for it.
+    async fn keeping(&self, reach: &Reach, creds: &Credentials) -> Result<Ubus, Failure> {
+        let password = creds.admin_password.as_deref().filter(|_| reach.pin.is_some());
+        let password = password.ok_or_else(|| Failure::new("no root password is kept for it"))?;
+        self.signed_in(reach, password).await.map_err(|unread| match unread {
+            Unread::NoAnswer(why) => Failure::new(why),
+            Unread::Password => Failure::refused("it refuses the password the router gave it"),
+            Unread::OtherPin => Failure::new(wrenway_adoption::http::OTHER_PIN),
+        })
+    }
+
+    /// What it is, and its packages: read once those being installed are in, as its package manager
+    /// lists none meanwhile, and an image would leave them out.
+    async fn board(&self, reach: &Reach, creds: &Credentials) -> Result<firmware::Board, Failure> {
+        let changing = table::changing(self.key(reach.at));
+        let _changing = changing.lock().await;
+        let mut ubus = self.keeping(reach, creds).await?;
+        firmware::board(&mut ubus, reach.at).await
+    }
+
     /// What tells one OpenWrt from another to [`table::changing`]: its address, and the port its
     /// ubus answers on.
     fn key(&self, at: Ipv4Addr) -> SocketAddrV4 {
@@ -127,12 +151,17 @@ impl OpenWrt {
 
     /// Installs `packages` at `reach` in the background ([`table::install`]), in a session of its
     /// own: the install outlasts any answer a read waits for.
-    fn install(&self, reach: &Reach, password: &str, packages: Vec<(&'static str, &'static str)>) {
+    fn install(
+        &self,
+        reach: &Reach,
+        password: &str,
+        packages: Vec<(&'static str, &'static str)>,
+    ) -> Option<JoinHandle<()>> {
         if packages.is_empty() {
-            return;
+            return None;
         }
         let web = Web::https_only(self.web, MANAGER_WAIT).through(reach.connector.clone()).pinned_to(reach.pin.clone());
-        table::install(Ubus::new(web), reach.at, self.key(reach.at), password.to_string(), packages);
+        table::install(Ubus::new(web), reach.at, self.key(reach.at), password.to_string(), packages)
     }
 
     /// Surveys an already-signed-in factory session for its firmware and first-boot layout.
@@ -222,7 +251,7 @@ impl Driver for OpenWrt {
             if unguarded && guard::wants_module(&mut ubus, reach.at).await {
                 packages.push(guard::MODULE);
             }
-            self.install(reach, password, packages);
+            let _in_the_background = self.install(reach, password, packages);
         }
         let survey = if !own { Some(self.survey_in(&mut ubus, reach.at).await) } else { None };
         DriverRead { reading, survey, auth: if own { ReadAuth::Own } else { ReadAuth::Factory } }
@@ -329,6 +358,58 @@ impl Driver for OpenWrt {
         plan: &PortsPlan,
     ) -> Result<Option<PortsApplied>, Failure> {
         ports::configure(self, reach, creds, plan).await
+    }
+
+    async fn firmware_news(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        _model: &str,
+        running: Option<&str>,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareNews, FirmwareTrouble> {
+        let Some(running) = running else { return Ok(FirmwareNews::default()) };
+        let board = self.board(reach, creds).await.map_err(FirmwareTrouble::Device)?;
+        let mut newer = firmware::newer(running, &board, internet).await?;
+        // One that can't list its packages gets what does, once there is something to have.
+        if board.packages.is_none()
+            && newer.as_ref().is_some_and(|newer| !newer.is_empty())
+            && let Some(password) = creds.admin_password.as_deref()
+            && let Some(installing) = self.install(reach, password, vec![firmware::LISTER])
+        {
+            let _ = installing.await;
+            // The package has rpcd start afresh.
+            for _ in 0..10 {
+                tokio::time::sleep(self.timing.poll).await;
+                if let Ok(lists) = self.board(reach, creds).await
+                    && lists.packages.is_some()
+                {
+                    newer = firmware::newer(running, &lists, internet).await?;
+                    break;
+                }
+            }
+        }
+        Ok(FirmwareNews { running: Some(running.into()), newer })
+    }
+
+    async fn firmware_file(
+        &self,
+        reach: &Reach,
+        creds: &Credentials,
+        _model: &str,
+        version: &str,
+        internet: &dyn Internet,
+    ) -> Result<FirmwareFile, FirmwareTrouble> {
+        let board = self.board(reach, creds).await.map_err(FirmwareTrouble::Device)?;
+        firmware::file(version, &board, self.timing.poll * 20, internet).await
+    }
+
+    /// Held off while its settings are applied or its packages installed, and holding them off.
+    async fn install_firmware(&self, reach: &Reach, creds: &Credentials, file: &Path) -> Result<(), Failure> {
+        let changing = table::changing(self.key(reach.at));
+        let _changing = changing.lock().await;
+        let mut ubus = self.keeping(reach, creds).await?;
+        firmware::install(&mut ubus, reach.at, file).await
     }
 
     fn reads_ports(&self) -> bool {

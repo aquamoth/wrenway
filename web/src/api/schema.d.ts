@@ -729,6 +729,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/infrastructure/{id}/firmware/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Look up whether an adopted switch or access point has newer firmware (#416), as its sheet opens: at
+         *     its maker's site, unless that was read a moment ago. It answers with the item, what was found in
+         *     `status.adoption.upgrade`, within 5 seconds; what takes longer live subscribers hear once it came.
+         *     One that isn't adopted, or is offline, is answered as it is.
+         */
+        post: operations["check_device_firmware"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/infrastructure/{id}/ports/{port}/traffic": {
         parameters: {
             query?: never;
@@ -744,6 +766,32 @@ export interface paths {
         get: operations["port_traffic"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/infrastructure/{id}/upgrade": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Upgrade the firmware of an adopted switch or access point (#416): the router fetches the version from
+         *     its maker, checks that it is the file the maker names, and has the device install it. The device
+         *     restarts, and what is connected to it is offline meanwhile; it keeps its settings and the admin
+         *     password the router gave it.
+         * @description It runs on by itself as a job (`kind` `upgrade_device`, followed on the `jobs` topic), step by step
+         *     (`status.steps`), and is done once the device is back on that version and passed its check. One that
+         *     fails says why (`status.error`, and `status.adoption.upgrade.failure` on the item), and may be tried
+         *     again.
+         */
+        post: operations["upgrade_device"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1735,7 +1783,7 @@ export interface components {
             /** @description Adopt asks for the password on its label (`label_password`): each unit has its own. */
             asks_label_password?: boolean;
             /**
-             * @description Its firmware, as it tells it, where it does.
+             * @description Its firmware, as it tells it, where it does; of one adopted the version alone.
              * @example V2.90(AAZI.3)
              */
             firmware?: string | null;
@@ -1775,6 +1823,7 @@ export interface components {
             sets_poe?: boolean;
             state: components["schemas"]["AdoptionState"];
             untested?: components["schemas"]["UntestedAdoption"] | null;
+            upgrade?: components["schemas"]["DeviceUpgrade"] | null;
             /**
              * @description The user the admin password the router gives it signs in as, on its own settings page:
              *     `admin` on a GS1900, `root` on OpenWrt; null for a model the router doesn't know.
@@ -2728,6 +2777,32 @@ export interface components {
         DeviceUpdate: {
             spec: components["schemas"]["DeviceSpecPatch"];
         };
+        /**
+         * @description The newer firmware there is for an adopted switch or access point (#416), as last looked up
+         *     (`POST /infrastructure/{id}/firmware/check`), and how its last upgrade went.
+         */
+        DeviceUpgrade: {
+            /**
+             * @description Why its last upgrade failed, for people, until one works.
+             * @example The upgrade to 25.12.7 failed: it didn't come back.
+             */
+            failure?: string | null;
+            /** @description The upgrade under way, or the last one since the appliance started, by its job's id. */
+            job?: string | null;
+            newer?: components["schemas"]["NewerFirmware"] | null;
+            /** @description Its maker's site couldn't be read the last time: what is told is from before. */
+            unreachable?: boolean;
+            /** @description It is being upgraded now, by the job `job`. */
+            upgrading?: boolean;
+        };
+        /** @description The version to upgrade a switch or an access point to. */
+        DeviceUpgradeRequest: {
+            /**
+             * @description As `status.adoption.upgrade.newer.version` tells it.
+             * @example V2.90(AAZI.4)
+             */
+            version: string;
+        };
         /** @description One item a changeset would change, before and after. */
         Difference: {
             after?: components["schemas"]["Device"] | null;
@@ -3475,7 +3550,7 @@ export interface components {
          * @description What a job does.
          * @enum {string}
          */
-        JobKind: "install" | "adopt" | "upgrade";
+        JobKind: "install" | "adopt" | "upgrade" | "upgrade_device";
         /** @description Jobs, oldest first. */
         JobList: {
             items: components["schemas"]["Job"][];
@@ -3485,7 +3560,10 @@ export interface components {
         JobStatus: {
             /** @description Why it failed, when it did. */
             error?: string | null;
-            /** @description The switch or access point an adoption adopts, by id: null for any other job. */
+            /**
+             * @description The switch or access point an adoption adopts, or an upgrade is of, by id: null for any other
+             *     job.
+             */
             item?: string | null;
             /** @description What it does. */
             kind: components["schemas"]["JobKind"];
@@ -3501,16 +3579,19 @@ export interface components {
             /** @description Whether it runs, is done, or failed. */
             state: components["schemas"]["JobState"];
             /**
-             * @description The id of the step an adoption is at, or failed at: null for any other job. `progress.done`
+             * @description The id of the step it is at, or failed at: null for a job without `steps`. `progress.done`
              *     counts the steps done.
              */
             step?: string | null;
-            /** @description Plain-words label of the step an adoption is at, or failed at: null for any other job. */
+            /** @description Plain-words label of the step it is at, or failed at: null for a job without `steps`. */
             step_label?: string | null;
-            /** @description The steps of an adoption job, in order, declared by its driver; empty for any other job. */
+            /**
+             * @description The steps of an adoption, in order, declared by its driver, or of a device's upgrade; empty for
+             *     any other job.
+             */
             steps: components["schemas"]["JobStep"][];
             /**
-             * @description The version an upgrade writes, as its file says: null for any other job.
+             * @description The version an upgrade, of the box or of a device, is to: null for any other job.
              * @example 1.2.0
              */
             version?: string | null;
@@ -3689,6 +3770,16 @@ export interface components {
         /** @description A new schedule: its whole `spec`. */
         NewSchedule: {
             spec: components["schemas"]["ScheduleSpec"];
+        };
+        /** @description A version newer than the one a switch or an access point runs. */
+        NewerFirmware: {
+            /**
+             * @description Whether the router can install it (`POST /infrastructure/{id}/upgrade`); otherwise the owner
+             *     does, on the device's own settings page.
+             */
+            installs: boolean;
+            /** @example V2.90(AAZI.4) */
+            version: string;
         };
         /**
          * @description Whether the core has the plugin index.
@@ -6835,6 +6926,37 @@ export interface operations {
             };
         };
     };
+    check_device_firmware: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The switch or access point, with what was found */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Infrastructure"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     port_traffic: {
         parameters: {
             query?: never;
@@ -6866,6 +6988,59 @@ export interface operations {
                 };
             };
             /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    upgrade_device: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The switch's or access point's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DeviceUpgradeRequest"];
+            };
+        };
+        responses: {
+            /** @description The upgrade, running */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Job"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Another device is being adopted (`adopting`) or upgraded, or the router itself is (`upgrading`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router didn't adopt it (`not_adopted`), it is offline (`offline`), there is no such version for the router to install on it (`no_such_version`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

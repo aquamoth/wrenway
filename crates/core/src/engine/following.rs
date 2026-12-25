@@ -140,7 +140,7 @@ impl Engine {
     }
 
     /// Every adopted switch whose model's driver sets its ports, online, whose plan is known, but the
-    /// one being adopted.
+    /// one being adopted or upgraded.
     fn to_follow(&self, check: Option<&InfrastructureId>) -> Result<Vec<Follow>, Error> {
         let Some(registry) = self.drivers.get() else { return Ok(Vec::new()) };
         let (state, devices, infrastructure) = {
@@ -153,7 +153,7 @@ impl Engine {
         let plan = derive::plan(&state, &infrastructure, &wiring, catalog, &live.failed_switches(), None);
         let online = self.online().clone();
         let known = derive::known_infrastructure(&state, &infrastructure);
-        let running = live.running.as_ref().map(|(id, _)| id);
+        let running = live.running.as_ref().map(|running| &running.item);
         Ok(known
             .iter()
             .filter(|seen| derive::follows(&state, seen, catalog) && online.contains(&seen.hardware_address))
@@ -206,7 +206,7 @@ impl Engine {
 }
 
 /// How many links lie between `id` and the router, by `wiring`.
-fn depth(wiring: &Wiring, id: &InfrastructureId) -> usize {
+pub(super) fn depth(wiring: &Wiring, id: &InfrastructureId) -> usize {
     let mut at = id;
     let mut hops = 0;
     while let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == *at) {

@@ -679,3 +679,60 @@ async fn an_adopted_switch_s_ports_are_read_lightly_with_the_routers_community()
     let untrusted = Credentials { trusted: false, ..kept_creds() };
     assert_eq!(bench.driver.read_ports(&Reach::direct(AT), &untrusted).await, None);
 }
+
+// --- Newer firmware (#416) ----------------------------------------------------------------------
+
+/// Zyxel's zip with the image of `holds`, in a folder of its own.
+fn zyxels_file(holds: &str) -> (tempfile::TempDir, std::path::PathBuf) {
+    let folder = tempfile::tempdir().unwrap();
+    let makers = wrenway_fakes::makers::Makers::in_folder(&folder.path().join("makers")).unwrap();
+    makers.zyxel_holding("GS1900-10HP", "V2.90(AAZI.4)", "November 11, 2026", holds).unwrap();
+    let published = folder.path().join("makers/download.zyxel.com/GS1900-10HP/firmware");
+    let zip = std::fs::read_dir(published).unwrap().next().unwrap().unwrap().path();
+    let file = folder.path().join("firmware");
+    std::fs::rename(zip, &file).unwrap();
+    (folder, file)
+}
+
+async fn runs(bench: &Bench) -> String {
+    let read = bench.driver.read(&Reach::direct(AT), &kept_creds()).await;
+    wrenway_adoption::firmware_token(&read.reading.unwrap().firmware.unwrap()).to_string()
+}
+
+#[tokio::test]
+async fn an_adopted_switch_takes_zyxels_image_beside_the_one_it_runs_and_restarts_into_it_with_its_password() {
+    let bench = adopted().await;
+    bench.switch.save("test");
+    for (version, partition) in [("V2.90(AAZI.4)", 0), ("V2.90(AAZI.5)", 1)] {
+        let (_folder, file) = zyxels_file(version);
+        let before = bench.switch.log().len();
+        bench.driver.install_firmware(&Reach::direct(AT), &kept_creds(), &file).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let image = format!("web: image {partition}");
+        assert_eq!(
+            bench.switch.log()[before..],
+            ["web: login", &image, "web: next image", "web: restart", "power cycle"]
+        );
+        assert_eq!(runs(&bench).await, version);
+        assert_eq!(bench.switch.running().password, PASSWORD);
+    }
+}
+
+#[tokio::test]
+async fn an_image_the_switch_refuses_or_that_isnt_for_it_leaves_it_on_the_one_it_runs() {
+    let bench = adopted().await;
+    let before = runs(&bench).await;
+    let install = async |creds: &Credentials, holds: &str| {
+        let (_folder, file) = zyxels_file(holds);
+        bench.driver.install_firmware(&Reach::direct(AT), creds, &file).await.unwrap_err()
+    };
+    let other = install(&kept_creds(), "V2.90(AAHI.4)").await;
+    assert!(other.0.contains("isn't one for it"), "{other}");
+    let wrong = Credentials { admin_password: Some("not-its-password".into()), ..kept_creds() };
+    assert!(install(&wrong, "V2.90(AAZI.4)").await.was_refused());
+    bench.switch.fail(Fault::RefusesImage);
+    let refused = install(&kept_creds(), "V2.90(AAZI.4)").await;
+    assert!(refused.0.contains("refused the image"), "{refused}");
+    assert!(!bench.switch.log().iter().any(|did| did == "web: next image" || did == "web: restart"));
+    assert_eq!(runs(&bench).await, before);
+}

@@ -22,6 +22,7 @@ use std::{
 };
 
 use serde_json::{Value, json};
+use tokio::task::JoinHandle;
 use wrenway_adoption::{Failure, Learned, http::form};
 
 use crate::{
@@ -169,19 +170,19 @@ static FAILED: LazyLock<Mutex<BTreeMap<SocketAddrV4, Instant>>> = LazyLock::new(
 /// Installs `packages` at `at` (`key`: [`changing`]) in the background, signed in as root with
 /// `password` in `ubus`, a client that waits for the package manager: what OpenWrt's feed has for
 /// its release, through LuCI's package manager. Not while its settings change or another install
-/// runs there, nor within [`RETRY_AFTER`] of a failed one.
+/// runs there, nor within [`RETRY_AFTER`] of a failed one: `None` then, else what ends with it.
 pub fn install(
     mut ubus: Ubus,
     at: Ipv4Addr,
     key: SocketAddrV4,
     password: String,
     packages: Vec<(&'static str, &'static str)>,
-) {
+) -> Option<JoinHandle<()>> {
     if FAILED.lock().unwrap_or_else(|p| p.into_inner()).get(&key).is_some_and(|when| when.elapsed() < RETRY_AFTER) {
-        return;
+        return None;
     }
-    let Ok(changing) = changing(key).try_lock_owned() else { return };
-    tokio::spawn(async move {
+    let changing = changing(key).try_lock_owned().ok()?;
+    Some(tokio::spawn(async move {
         let _changing = changing;
         let names: Vec<&str> = packages.iter().map(|(package, _)| *package).collect();
         let names = names.join(", ");
@@ -195,7 +196,7 @@ pub fn install(
                 tracing::warn!("the OpenWrt at {at}: its packages aren't all installed: {failure}");
             }
         }
-    });
+    }))
 }
 
 async fn installing(
