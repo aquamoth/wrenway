@@ -188,7 +188,7 @@ Tests: `crates/core/src/usage/tests.rs` (made-up time: borders, clocks that jump
 
 ## Time per site
 
-(issue #390; `crates/core/src/sites/`, `engine/sites.rs`, `api/sites.rs`, `resources/sites.rs`; [ADR 0024](../adr/0024-sites-are-named-by-the-router-and-counted-by-the-kernel.md).) A group's `count_sites` turns it on (`GroupSpec`, a revision like any other change, off at first and in every group from before). It goes to the HAL as the group's `sites` in the reachability area, from Activate on.
+(issue #390; `crates/core/src/sites/`, `engine/sites.rs`, `api/sites.rs`, `resources/sites.rs`; [ADR 0025](../adr/0025-sites-are-named-by-the-router-and-counted-by-the-kernel.md).) A group's `count_sites` turns it on (`GroupSpec`, a revision like any other change, off at first and in every group from before). It goes to the HAL as the group's `sites` in the reachability area, from Activate on.
 
 **Counting** (`Engine::keep_counting_sites`): while any group counts, the core asks `Hal::server_counters` once a minute (`COUNT_SITES_EVERY`) and hands it to `Kept::count`, with the time by the HAL's clock in the appliance's time zone. `sites/names.rs` says which site a server is: an address block or the longest domain in `services.tab`, else the registered domain by `suffixes.txt`. A service's domains are added up first; then a site has the minute when it carried 100 KB (`LEAST`) and a tenth of all the device carried (`PART`); then a pause of at most 5 minutes (`PAUSE`) since its last such minute is filled in. A site gets its bytes from its first such minute of the day on, and everything before that and besides goes to Other.
 

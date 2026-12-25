@@ -8,6 +8,7 @@ use super::Flow;
 use crate::{
     netlink::{NETFILTER_HEADER, attribute, attributes, message, messages},
     probe::HardwareAddress,
+    render::servers::LOOKUP,
 };
 
 pub const TCP: u8 = 6;
@@ -60,12 +61,11 @@ pub enum Told {
 
 /// A packet the firewall copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Logged<'a> {
-    /// The hardware address it came from. None for one the box sent itself.
-    pub from: Option<HardwareAddress>,
-    /// The connection, from the sender's side.
-    pub flow: Flow,
-    pub transport: Transport<'a>,
+pub enum Copied<'a> {
+    /// One of the first a device sent of a connection, and the hardware address it came from.
+    Opening { from: HardwareAddress, flow: Flow, transport: Transport<'a> },
+    /// A DNS answer to a device.
+    Lookup { device: Ipv4Addr, answer: &'a [u8] },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,7 +168,7 @@ fn find<'a>(attributes: &[(u16, &'a [u8])], kind: u16) -> Option<&'a [u8]> {
 }
 
 /// The packets in `datagram`, those of TCP and UDP over IPv4.
-pub fn logged(datagram: &[u8]) -> Vec<Logged<'_>> {
+pub fn copied(datagram: &[u8]) -> Vec<Copied<'_>> {
     messages(datagram)
         .into_iter()
         .filter(|(kind, _)| *kind == PACKET)
@@ -176,14 +176,11 @@ pub fn logged(datagram: &[u8]) -> Vec<Logged<'_>> {
         .collect()
 }
 
-fn packet(message: &[u8]) -> Option<Logged<'_>> {
+fn packet(message: &[u8]) -> Option<Copied<'_>> {
     const HARDWARE_ADDRESS: u16 = 8;
     const PAYLOAD: u16 = 9;
+    const PREFIX: u16 = 10;
     let parts = attributes(message);
-    // Its length (u16, big endian), 2 bytes of padding, and the address in 8.
-    let from = find(&parts, HARDWARE_ADDRESS)
-        .filter(|address| address.starts_with(&[0, 6]))
-        .and_then(|address| Some(HardwareAddress(address.get(4..10)?.try_into().ok()?)));
     let packet = find(&parts, PAYLOAD)?;
 
     let header = usize::from(packet.first()? & 0x0f) * 4;
@@ -203,8 +200,16 @@ fn packet(message: &[u8]) -> Option<Logged<'_>> {
         UDP => Transport::Datagram(segment.get(8..)?),
         _ => return None,
     };
+    // Ends with a 0.
+    if find(&parts, PREFIX).is_some_and(|prefix| prefix.strip_suffix(&[0]) == Some(LOOKUP.as_bytes())) {
+        let Transport::Datagram(answer) = transport else { return None };
+        return Some(Copied::Lookup { device: address(16), answer });
+    }
+    // Its length (u16, big endian), 2 bytes of padding, and the address in 8.
+    let from = find(&parts, HARDWARE_ADDRESS).filter(|address| address.starts_with(&[0, 6]))?;
+    let from = HardwareAddress(from.get(4..10)?.try_into().ok()?);
     let flow = Flow { protocol, device: (address(12), port(0)?), server: (address(16), port(2)?) };
-    Some(Logged { from, flow, transport })
+    Some(Copied::Opening { from, flow, transport })
 }
 
 #[cfg(test)]
@@ -288,43 +293,51 @@ mod tests {
         assert_eq!(told(&[answer(1), answer(0)].concat()), [Told::Refused(1)]);
     }
 
-    /// A packet from the tablet to the server, as the firewall copies it, with `transport` after the ports.
-    fn copied(protocol: u8, hardware_address: &[u8], transport: &[u8]) -> Vec<u8> {
+    const FROM: [u8; 12] = [0, 6, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0];
+
+    /// A packet from the tablet to the server, as the firewall copies it with the `prefix`, and with
+    /// `transport` after the ports.
+    fn a_packet(prefix: &str, protocol: u8, transport: &[u8]) -> Vec<u8> {
         let mut ip = vec![0x45, 0, 0, 0, 0, 0, 0, 0, 64, protocol, 0, 0];
         ip.extend(TABLET.octets());
         ip.extend(SERVER.octets());
         ip.extend(40000_u16.to_be_bytes());
         ip.extend(443_u16.to_be_bytes());
         ip.extend(transport);
-        let parts = [netfilter_header(AF_INET, 390).to_vec(), attribute(8, hardware_address), attribute(9, &ip)];
+        let prefix = [prefix.as_bytes(), &[0]].concat();
+        let parts =
+            [netfilter_header(AF_INET, 390).to_vec(), attribute(10, &prefix), attribute(8, &FROM), attribute(9, &ip)];
         message(PACKET, 0, &parts.concat())
     }
 
     #[test]
     fn a_copied_packet_reads_with_its_sender_its_connection_and_its_payload() {
-        let from = [0, 6, 0, 0, 2, 0, 0, 0, 0, 1, 0, 0];
         // The sequence number, the acknowledged one, a header of 6 words, the flags (SYN), and an option.
         let segment = [&[0, 0, 1, 0], &[0; 4][..], &[0x60, 2], &[0; 6], &[1; 4], b"hello"].concat();
-        let datagram = [copied(TCP, &from, &segment), copied(UDP, &[0; 12], &[&[0; 4], &b"hi"[..]].concat())].concat();
+        let datagram = [a_packet("", TCP, &segment), a_packet("", UDP, &[&[0; 4], &b"hi"[..]].concat())].concat();
 
-        let flow = Flow { protocol: TCP, device: (TABLET, 40000), server: (SERVER, 443) };
+        let (from, flow) = (HardwareAddress([2, 0, 0, 0, 0, 1]), the_connection(true).flow);
+        let segment = Transport::Segment { sequence: 256, opens: true, payload: b"hello" };
         assert_eq!(
-            logged(&datagram),
+            copied(&datagram),
             [
-                Logged {
-                    from: Some(HardwareAddress([2, 0, 0, 0, 0, 1])),
-                    flow,
-                    transport: Transport::Segment { sequence: 256, opens: true, payload: b"hello" }
-                },
-                Logged { from: None, flow: Flow { protocol: UDP, ..flow }, transport: Transport::Datagram(b"hi") },
+                Copied::Opening { from, flow, transport: segment },
+                Copied::Opening { from, flow: Flow { protocol: UDP, ..flow }, transport: Transport::Datagram(b"hi") },
             ]
         );
     }
 
     #[test]
+    fn a_copied_dns_answer_reads_with_the_device_it_goes_to_whatever_port_it_is_from() {
+        let answer = a_packet(LOOKUP, UDP, &[&[0; 4], &b"answer"[..]].concat());
+
+        assert_eq!(copied(&answer), [Copied::Lookup { device: SERVER, answer: b"answer" }]);
+    }
+
+    #[test]
     fn a_packet_cut_short_is_none() {
         for transport in [&[0; 3][..], &[0; 9]] {
-            assert_eq!(logged(&copied(TCP, &[0; 12], transport)), []);
+            assert_eq!(copied(&a_packet("", TCP, transport)), []);
         }
     }
 }

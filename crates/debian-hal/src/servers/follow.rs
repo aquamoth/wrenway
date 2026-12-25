@@ -187,7 +187,7 @@ async fn answer(socket: &mut Socket) -> io::Result<&[u8]> {
 /// Takes in the packets of `received`, and says whether there may be more.
 fn copied_packets(received: io::Result<Option<&[u8]>>, servers: &mut Servers) -> io::Result<bool> {
     let datagram = datagram(received)?;
-    kernel::logged(datagram.unwrap_or_default()).iter().for_each(|logged| servers.logged(logged));
+    kernel::copied(datagram.unwrap_or_default()).iter().for_each(|copied| servers.copied(copied));
     Ok(datagram.is_some())
 }
 

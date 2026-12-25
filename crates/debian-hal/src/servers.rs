@@ -40,7 +40,7 @@ pub mod follow;
 pub mod kernel;
 pub mod opening;
 
-use kernel::{Counted, Logged, Transport};
+use kernel::{Copied, Counted, Transport};
 use opening::{Opening, Said};
 
 /// The most names of servers the HAL remembers, over all devices: some hours of a busy home's.
@@ -96,49 +96,50 @@ impl Servers {
     }
 
     /// A packet the firewall copied: a DNS answer to a device, or one of the first of a connection's.
-    pub fn logged(&mut self, logged: &Logged) {
-        let Flow { device: from, server: to, .. } = logged.flow;
-        if let Transport::Datagram(message) = logged.transport
-            && from.1 == crate::render::nftables::DNS
-        {
-            let Some((name, addresses)) = dns::looked_up(message) else { return };
-            let Some(name) = host_name(&name) else { return };
-            for address in addresses {
-                self.names.put((to.0, address), name.clone());
+    pub fn copied(&mut self, copied: &Copied) {
+        match *copied {
+            Copied::Lookup { device, answer } => {
+                let Some((name, addresses)) = dns::looked_up(answer) else { return };
+                let Some(name) = host_name(&name) else { return };
+                for address in addresses {
+                    self.names.put((device, address), name.clone());
+                }
             }
-            return;
+            Copied::Opening { from, flow, transport } => self.opens(from, flow, transport),
         }
-        if let Some(address) = logged.from {
-            self.devices.insert(from.0, address);
-        }
-        let known = || self.names.get(&(from.0, to.0));
-        let connection = self.connections.entry(logged.flow).or_insert_with(|| Connection {
+    }
+
+    fn opens(&mut self, from: HardwareAddress, flow: Flow, transport: Transport) {
+        let between = (flow.device.0, flow.server.0);
+        self.devices.insert(flow.device.0, from);
+        let known = || self.names.get(&between);
+        let connection = self.connections.entry(flow).or_insert_with(|| Connection {
             name: known(),
             listed: self.listings,
             ..Connection::default()
         });
-        if matches!(logged.transport, Transport::Segment { opens: true, .. }) {
+        if matches!(transport, Transport::Segment { opens: true, .. }) {
             // The same ports again.
             connection.name = known();
-            self.openings.remove(&logged.flow);
+            self.openings.remove(&flow);
         }
         if self.openings.len() >= MOST_OPENINGS {
             self.openings.clear();
         }
-        let opening = self.openings.entry(logged.flow).or_default();
-        let said = match logged.transport {
+        let opening = self.openings.entry(flow).or_default();
+        let said = match transport {
             Transport::Segment { sequence, payload, .. } => opening.segment(sequence, payload),
             Transport::Datagram(payload) => opening.datagram(payload),
         };
         if said == Said::NotYet {
             return;
         }
-        self.openings.remove(&logged.flow);
+        self.openings.remove(&flow);
         if let Said::Name(name) = said
             && name != ENCRYPTED
         {
             connection.name = Some(name.clone());
-            self.names.put((from.0, to.0), name);
+            self.names.put(between, name);
         }
     }
 
@@ -265,12 +266,12 @@ mod tests {
     }
 
     impl Servers {
-        fn opens(&mut self, flow: Flow) {
+        fn starts(&mut self, flow: Flow) {
             let transport = match flow.protocol {
                 TCP => Transport::Segment { sequence: 99, opens: true, payload: b"" },
                 _ => Transport::Datagram(b"something of its own"),
             };
-            self.logged(&Logged { from: Some(whose(flow.device.0)), flow, transport });
+            self.copied(&Copied::Opening { from: whose(flow.device.0), flow, transport });
         }
 
         fn sends(&mut self, flow: Flow, payload: &[u8]) {
@@ -278,7 +279,7 @@ mod tests {
                 TCP => Transport::Segment { sequence: 100, opens: false, payload },
                 _ => Transport::Datagram(payload),
             };
-            self.logged(&Logged { from: Some(whose(flow.device.0)), flow, transport });
+            self.copied(&Copied::Opening { from: whose(flow.device.0), flow, transport });
         }
 
         /// `device` looked `name` up, and was told the server's address.
@@ -288,8 +289,7 @@ mod tests {
             answer[7] = 1;
             answer.extend([0xc0, 12, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4]);
             answer.extend(SERVER.octets());
-            let flow = Flow { protocol: UDP, device: (Ipv4Addr::new(192, 168, 42, 1), 53), server: (device, 5000) };
-            self.logged(&Logged { from: None, flow, transport: Transport::Datagram(&answer) });
+            self.copied(&Copied::Lookup { device, answer: &answer });
         }
 
         /// What was carried, as `device's last octet server received`.
@@ -312,7 +312,7 @@ mod tests {
     fn a_connection_goes_by_the_name_in_its_opening_over_tcp_and_in_quic() {
         let mut servers = servers();
         let (tcp, quic) = (flow(TCP, TABLET, 1), flow(UDP, TABLET, 2));
-        servers.opens(tcp);
+        servers.starts(tcp);
         servers.sends(tcp, &hello("www.example.org"));
         servers.sends(quic, &bytes(QUIC_V1));
 
@@ -325,7 +325,7 @@ mod tests {
     fn what_a_connection_carried_is_told_once_as_it_goes_and_when_it_closes() {
         let mut servers = servers();
         let tcp = flow(TCP, TABLET, 1);
-        servers.opens(tcp);
+        servers.starts(tcp);
         servers.sends(tcp, &hello("example.com"));
 
         servers.listed(&[at(tcp, CHILDREN, 100)]);
@@ -343,8 +343,8 @@ mod tests {
         servers.looks_up(TABLET, "Game.Example.com");
         servers.looks_up(LAPTOP, "other.example.org");
         let (game, encrypted) = (flow(UDP, TABLET, 1), flow(TCP, TABLET, 2));
-        servers.opens(game);
-        servers.opens(encrypted);
+        servers.starts(game);
+        servers.starts(encrypted);
         servers.sends(encrypted, &hello(ENCRYPTED));
         servers.looks_up(TABLET, "later.example.com");
 
@@ -369,7 +369,7 @@ mod tests {
     fn a_server_nobody_named_is_told_by_its_address() {
         let mut servers = servers();
         let game = flow(UDP, TABLET, 1);
-        servers.opens(game);
+        servers.starts(game);
 
         servers.listed(&[at(game, CHILDREN, 100)]);
 
@@ -386,7 +386,7 @@ mod tests {
         assert_eq!(servers.told(), [""; 0], "whose it is isn't known yet");
 
         servers.looks_up(TABLET, "example.com");
-        servers.opens(flow(TCP, TABLET, 2));
+        servers.starts(flow(TCP, TABLET, 2));
         servers.listed(&[at(before, CHILDREN, 5300)]);
 
         assert_eq!(servers.told(), ["0a example.com 300"]);
@@ -396,7 +396,7 @@ mod tests {
     fn only_the_internet_and_the_groups_that_count_are_told() {
         let mut servers = servers();
         let (childs, homes, to_the_box) = (flow(TCP, TABLET, 1), flow(TCP, LAPTOP, 2), flow(TCP, TABLET, 3));
-        [childs, homes, to_the_box].into_iter().for_each(|flow| servers.opens(flow));
+        [childs, homes, to_the_box].into_iter().for_each(|flow| servers.starts(flow));
 
         let inside = Counted { internet: false, ..at(to_the_box, CHILDREN, 100) };
         servers.listed(&[at(childs, CHILDREN, 100), at(homes, HOME, 4000), inside]);
@@ -411,13 +411,13 @@ mod tests {
     fn another_connection_with_the_same_ports_starts_over_with_its_own_name() {
         let mut servers = servers();
         let tcp = flow(TCP, TABLET, 1);
-        servers.opens(tcp);
+        servers.starts(tcp);
         servers.sends(tcp, &hello("first.example.com"));
         servers.listed(&[at(tcp, CHILDREN, 1000)]);
         servers.told();
 
         servers.closed(&at(tcp, CHILDREN, 1000));
-        servers.opens(tcp);
+        servers.starts(tcp);
         servers.sends(tcp, &hello("second.example.com"));
         servers.listed(&[at(tcp, CHILDREN, 100)]);
         assert_eq!(servers.told(), ["0a second.example.com 100"]);
@@ -431,7 +431,7 @@ mod tests {
     fn a_connection_missing_from_two_listings_is_let_go() {
         let mut servers = servers();
         let tcp = flow(TCP, TABLET, 1);
-        servers.opens(tcp);
+        servers.starts(tcp);
         servers.listed(&[at(tcp, CHILDREN, 100)]);
 
         servers.listed(&[]);
@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(names.get(&whose(MOST_NAMES as u32 * 2 - 1)).as_deref(), Some("39999"));
 
         let mut servers = servers();
-        (0..=MOST_OPENINGS as u16 * 2).for_each(|port| servers.opens(flow(TCP, TABLET, port)));
+        (0..=MOST_OPENINGS as u16 * 2).for_each(|port| servers.starts(flow(TCP, TABLET, port)));
         assert!(servers.openings.len() <= MOST_OPENINGS);
     }
 

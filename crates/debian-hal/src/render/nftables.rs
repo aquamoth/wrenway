@@ -1092,20 +1092,22 @@ pub(crate) mod tests {
         };
         let of_home = is(ct("mark"), json!(mark("home")));
         let copy = json!({"log": {"group": 390, "snaplen": 4096, "queue-threshold": 1}});
-        let from_dns = is(payload("udp", "sport"), json!(53));
+        let answer = [
+            of_home,
+            is(meta("l4proto"), json!("udp")),
+            is(json!({"ct": {"key": "proto-dst", "dir": "original"}}), json!(53)),
+            json!({"log": {"prefix": "lookup", "group": 390, "snaplen": 4096, "queue-threshold": 1}}),
+        ];
 
         let forward = rules(&counting, Some("wp1"), "forward");
-        assert_eq!(forward[1], [is(meta("iifname"), json!("wp1")), of_home.clone(), from_dns.clone(), copy.clone()]);
+        assert_eq!(forward[1], [&[is(meta("iifname"), json!("wp1"))], answer.as_slice()].concat());
         assert_eq!(forward[2], replies(), "only then, for they end there");
         let first_packets = json!({"ct": {"key": "packets", "dir": "original"}});
-        let opening = [
-            is(meta("l4proto"), json!({"set": ["tcp", "udp"]})),
-            is(first_packets, json!({"range": [1, 10]})),
-            copy.clone(),
-        ];
+        let opening =
+            [is(meta("l4proto"), json!({"set": ["tcp", "udp"]})), is(first_packets, json!({"range": [1, 10]})), copy];
         assert_eq!(forward[4], [&forward[5][..3], opening.as_slice()].concat(), "what goes out, right before it does");
         let output = rules(&counting, Some("wp1"), "output");
-        assert_eq!(output[2], [vlans().matches("oifname"), of_home, from_dns, copy]);
+        assert_eq!(output[2], [&[vlans().matches("oifname")], answer.as_slice()].concat());
 
         // Nothing else changes, and nothing at all while no group's are.
         let without = |mut rules: Vec<Vec<Value>>| {

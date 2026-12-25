@@ -12,10 +12,13 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 use wrenway_hal::Reachability;
 
-use super::nftables::{DNS, is, mark, payload};
+use super::nftables::{DNS, is, mark};
 
 /// The `nfnetlink_log` group the packets are copied to, which the HAL listens to.
 pub const COPIED_TO: u16 = 390;
+
+/// What the copy of a DNS answer is marked with, to tell it from an opening's packets.
+pub const LOOKUP: &str = "lookup";
 
 /// How many of a connection's first packets are copied: TCP's own opening, a ClientHello of two or three
 /// packets, and some that were sent again.
@@ -23,6 +26,9 @@ const OPENING: u32 = 10;
 
 /// How much of each packet is copied. The NIC's driver may have merged several into one.
 const COPIED: u32 = 4096;
+
+/// Each packet is sent on at once: the kernel would else wait up to a second for more to send with it.
+const AT_ONCE: u32 = 1;
 
 /// The groups whose sites are counted, by the mark their connections have: a group without the internet
 /// has none.
@@ -37,18 +43,18 @@ pub(super) fn openings(mut to_the_internet: Vec<Value>) -> Vec<Value> {
         is(json!({"meta": {"key": "l4proto"}}), json!({"set": ["tcp", "udp"]})),
         // A connection the kernel hasn't counted from its start has none.
         is(json!({"ct": {"key": "packets", "dir": "original"}}), json!({"range": [1, OPENING]})),
-        copy(),
+        json!({"log": {"group": COPIED_TO, "snaplen": COPIED, "queue-threshold": AT_ONCE}}),
     ]);
     to_the_internet
 }
 
-/// Copies the DNS answers that `to_a_device` matches.
+/// Copies the DNS answers that `to_a_device` matches, by the port the device asked: the box may answer from
+/// another of its own.
 pub(super) fn lookups(mut to_a_device: Vec<Value>) -> Vec<Value> {
-    to_a_device.extend([is(payload("udp", "sport"), json!(DNS)), copy()]);
+    to_a_device.extend([
+        is(json!({"meta": {"key": "l4proto"}}), json!("udp")),
+        is(json!({"ct": {"key": "proto-dst", "dir": "original"}}), json!(DNS)),
+        json!({"log": {"prefix": LOOKUP, "group": COPIED_TO, "snaplen": COPIED, "queue-threshold": AT_ONCE}}),
+    ]);
     to_a_device
-}
-
-/// Copies the packet at once: the kernel would else wait up to a second, for more to copy with it.
-fn copy() -> Value {
-    json!({"log": {"group": COPIED_TO, "snaplen": COPIED, "queue-threshold": 1}})
 }
