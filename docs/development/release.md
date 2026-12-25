@@ -59,7 +59,7 @@ What a run does:
    - **Crates and web packages** that ship: `cargo audit` ([RustSec](https://rustsec.org)) and `pnpm audit` read the release's lock files. Each with an advisory is raised to the nearest version with the fix, in a copy of the commit. An advisory nobody has fixed is passed over.
 
    The canary build is left alone while a newer one is being made. A release from before the `.img.zst` files (`v0.1.0`) is passed over: Stable takes part from the next release.
-3. **It tests** each rebuild: every suite when crates or web packages were raised, else the behaviour suite, whose container installs the newest packages (`rebuild.yml`). If the suites fail with the raised crates, the packages' fixes are tested and published without them: they never wait for each other.
+3. **It tests** each rebuild: every suite but lint when crates or web packages were raised, else the behaviour suite, whose container installs the newest packages (`rebuild.yml`). If the suites fail with the raised crates, the packages' fixes are tested and published without them: they never wait for each other.
 4. **It builds** both official images, starts the x86-64 one, as for every published build, checks that nothing is missing any more (`cargo xtask security settled <folder>`), and publishes.
 5. **It reports** what it couldn't do in one issue, labelled `security-fixes` and `ready-for-agent`: a crate whose fix needs a change to the code, a test or a build that failed, a pull request that is red. It rewrites the issue each day, and closes it when a run gets everything out. No issue: nothing to do.
 
