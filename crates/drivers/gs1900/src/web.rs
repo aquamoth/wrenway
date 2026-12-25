@@ -306,6 +306,29 @@ mod tests {
             }
         }
 
+        /// So what the tests below say of V2.90(AAZI.3)'s holds for V2.90(AAZI.4) too.
+        #[test]
+        fn v2_90_aazi_4_serves_the_pages_v2_90_aazi_3_does() {
+            macro_rules! same {
+                ($($file:literal),+) => {
+                    $(assert_eq!(
+                        include_str!(concat!("../pages/v2.90-aazi.4/", $file)).trim_end(),
+                        page!($file).trim_end(),
+                        "{}",
+                        $file
+                    );)+
+                };
+            }
+            same!(
+                "30-change-password.html",
+                "31-password-changed.html",
+                "2572-communities.html",
+                "2573-community-add.html",
+                "516-ip.html",
+                "5889-rebooting.html"
+            );
+        }
+
         #[test]
         fn its_password_page_has_the_form_the_driver_fills_and_encodes_as_it_encodes() {
             let page = page!("30-change-password.html");
