@@ -5,6 +5,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 assets=$here/../../target/lab/wifi
 mkdir -p -m700 "$assets"
 cd "$assets"
+# The images keep these files' modes, and OpenWrt's ubus, which isn't root, has to read `/etc`.
+umask 022
 work=$(mktemp -d "$PWD/build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"

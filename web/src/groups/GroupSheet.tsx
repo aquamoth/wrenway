@@ -19,6 +19,7 @@ import { cx } from '../ui/cx'
 import { InlineField } from '../ui/InlineField'
 import { refuse } from '../ui/Refusal'
 import { Section } from '../ui/Section'
+import { AddDevice } from './AddDeviceSheet'
 import { DeleteGroupDialog } from './DeleteGroupDialog'
 import { GroupPause } from './GroupPause'
 import { useGroup } from './live'
@@ -89,11 +90,11 @@ function GroupAbout({ group }: { group: Group }) {
   )
 }
 
-/** Every device in the group the web UI shows, live. */
+/** Every device in the group the web UI shows, live, with a code that adds another (./AddDeviceSheet.tsx). */
 function GroupDevices({ group }: { group: Group }) {
   const devices = useShownDevices()?.filter((d) => d.spec.group === group.id)
   return (
-    <Section title="Devices">
+    <Section title="Devices" action={<AddDevice group={group} />}>
       <DeviceList devices={devices} empty="No devices." />
     </Section>
   )

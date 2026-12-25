@@ -28,7 +28,7 @@ const LAPTOP: &str = "02:00:00:00:00:03";
 const KIDS: &str = "192.168.45.1";
 const VISITORS: &str = "192.168.43.1";
 
-fn seen(id: &str, mac: &str) -> SeenDevice {
+pub fn seen(id: &str, mac: &str) -> SeenDevice {
     let at = "2030-01-01T10:00:00Z".parse().unwrap();
     SeenDevice {
         id: DeviceId(id.into()),
@@ -44,7 +44,7 @@ fn seen(id: &str, mac: &str) -> SeenDevice {
 
 /// An activated appliance with the WAN on port 1, Home on the LAN subnet and Visitors and Untrusted
 /// on subnets of their own, as the core picks them.
-fn activated() -> State {
+pub fn activated() -> State {
     let mut state =
         State { activated: true, wan_port: Some(1), lan: Some(LanSubnet::slash_24(192, 168, 37)), ..State::default() };
     for (id, third, vlan) in [(GroupId::home(), 37, 10), (GroupId::visitors(), 43, 20), (GroupId::untrusted(), 44, 30)]
@@ -60,7 +60,7 @@ fn activated() -> State {
 }
 
 /// `state` with `operation` made, as the core makes it.
-fn made(state: &State, seen: &[SeenDevice], operation: Operation) -> State {
+pub fn made(state: &State, seen: &[SeenDevice], operation: Operation) -> State {
     let context = Context { seen, ..Default::default() };
     operation.apply(state, &context).expect("it can be made").expect("it changes something").state
 }
@@ -75,7 +75,7 @@ async fn hand(core: &Core, state: &State, seen: &[SeenDevice]) {
     core.apply_dhcp(derive::dhcp(state, &ports, seen, &[], None)).await.expect("the DHCP area converges");
 }
 
-async fn address_of(bed: &Testbed, client: &Client) -> String {
+pub async fn address_of(bed: &Testbed, client: &Client) -> String {
     bed.ask_for_address(client).await.expect("an address")
 }
 

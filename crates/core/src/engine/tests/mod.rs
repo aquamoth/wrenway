@@ -12,6 +12,7 @@ mod check;
 mod community;
 mod devices;
 mod dhcp_servers;
+mod door;
 mod factory;
 mod following;
 mod forget;

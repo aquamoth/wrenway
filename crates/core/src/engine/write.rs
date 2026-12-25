@@ -271,6 +271,8 @@ impl Engine {
         // Whatever changed may change the plan for an adopted switch, which follows it (#259).
         self.ports_changed();
         self.plugins_changed();
+        // The door closes with the group it is open to.
+        changed.extend(self.close_door_if(|door| !door.stands_in(after)));
         let wifi = self.wifi_in(after, &infrastructure);
         if self.wifi_in(before, &infrastructure) != wifi {
             changed.push(Changed::Wifi(wifi));

@@ -67,12 +67,16 @@ The access group whose rules the HAL applies to a hardware address the appliance
 _Avoid_: fallback group, catch-all
 
 **Newcomer**:
-A hardware address the appliance hasn't placed in an access group or the Infrastructure network yet: a new device until the core hears its lease, or a switch or an access point not trusted yet. It gets the default group's rules, and its address before Activate from the LAN subnet, which is Home's, and from Activate on from Untrusted's subnet, from its very first DHCP request, so it never shares Home's subnet unless it is placed in Home ([#206](https://github.com/aquamoth/wrenway/issues/206)). The one device a recovery admits isn't one: it is on the LAN subnet while the recovery lasts.
+A hardware address the appliance hasn't placed in an access group or the Infrastructure network yet: a new device until the core hears its lease, or a switch or an access point not trusted yet. It gets the default group's rules, and its address before Activate from the LAN subnet, which is Home's, and from Activate on from Untrusted's subnet, from its very first DHCP request, so it never shares Home's subnet unless it is placed in Home ([#206](https://github.com/aquamoth/wrenway/issues/206)). While a door is open, that address is from the subnet of the group it is open to. The one device a recovery admits isn't one: it is on the LAN subnet while the recovery lasts.
 _Avoid_: unknown device, stranger
 
 **Promotion**:
 Moving a device from Untrusted into another access group, done by a person from a phone.
 _Avoid_: validation, approval
+
+**Open door**:
+The few minutes in which a new device goes straight into one access group instead of Untrusted, because someone who may move devices shows that group's code ([ADR 0023](docs/adr/0023-a-groups-code-opens-the-door-for-new-devices.md)). The code is the household's ordinary Wi-Fi code; what makes it the group's is that the door is open. It lets in only devices the appliance has never seen, each as a change by whoever opened it, and it closes when the page that shows the code does, after five minutes at most. There is one at a time.
+_Avoid_: group code or group password (the code has nothing of the group in it), pairing, invitation
 
 **Icon**:
 The picture a device or an access group shows wherever it appears, picked by a person from the icon pack bundled with the web UI (Tabler Icons), or an image of their own they uploaded, and kept by name in the item's spec. Without one, a device shows the logo of its likely operating system, or the icon for any device when there is none, and a built-in group its own.

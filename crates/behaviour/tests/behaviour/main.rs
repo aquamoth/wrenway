@@ -25,6 +25,7 @@ mod lldp;
 mod moves;
 mod networks;
 mod observations;
+mod open_door;
 mod openwrt;
 mod other_dhcp_server;
 mod own_groups;

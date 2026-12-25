@@ -23,6 +23,7 @@
 //! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
 //! install's), `firmware` (upgrades), `releases` (the versions online, and the router updating itself
 //! at night), `device_firmware` (the adopted devices' newer firmware), `speed` (the speed tests),
+//! `door` (the open door, by which a new device goes straight into an access group),
 //! `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
 //! `readings` (reading the switches and access points over SNMP), `counting` (what everything sent and
 //! received) and `hal` (the HAL
@@ -63,7 +64,8 @@
 //!   running), held only to read or change them, never with another;
 //! - `plugins` holds two plain locks (what is known of the plugins, and what clients last heard of them),
 //!   held only to read or change them, never with another but `store`, which is taken first;
-//! - `speed` (a plain lock) guards the speed tests, held only to read or change them, never with another.
+//! - `speed` (a plain lock) guards the speed tests, held only to read or change them, never with another;
+//! - `doors` (a plain lock) guards the open door, held only to read or change it, never with another.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -91,6 +93,7 @@ mod adopting;
 mod changesets;
 mod counting;
 mod device_firmware;
+mod door;
 mod factory;
 mod firmware;
 mod floor_plans;
@@ -147,9 +150,9 @@ use crate::{
     resources::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, BuiltInRadio, ChangesetSpec,
         ConfirmWindow, Device, Firmware, FirmwareStatus, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId,
-        JobKind, JobState, JobStatus, Link, PortsReading, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE,
-        RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, SpeedTest, System,
-        TrafficReading, Via, Wan, WanId, Wifi,
+        JobKind, JobState, JobStatus, Link, OpenDoor, PortsReading, Preview, PreviewStatus, Progress,
+        REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup,
+        SpeedTest, System, TrafficReading, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
@@ -230,6 +233,8 @@ pub enum Changed {
     FloorPlans(crate::resources::FloorPlans),
     /// Every speed test, as they are now: whenever any changed, as while one runs.
     SpeedTests(Vec<SpeedTest>),
+    /// The open door as it is now: it was opened, or let a device in, or `None` once it is closed.
+    OpenDoor(Option<OpenDoor>),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
@@ -398,6 +403,8 @@ pub struct Engine {
     floor_plans: Mutex<crate::floor_plans::Kept>,
     /// The speed tests (`speed`).
     speed: Mutex<speed::Speed>,
+    /// The open door (`door`): in memory only, so a core that starts has none open.
+    doors: Mutex<door::Doors>,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -528,6 +535,7 @@ impl Engine {
             plugins: plugins::Plugins::default(),
             floor_plans: Mutex::default(),
             speed: Mutex::new(speed),
+            doors: Mutex::default(),
         })
     }
 
@@ -646,9 +654,10 @@ impl Engine {
         self.note_over_wifi()?;
         self.hold_links()?;
         // Copied before the store is locked: the readings' lock is never held with another, nor is
-        // when each device was handed over.
+        // when each device was handed over, nor the door's.
         let readings = self.readings().clone();
         let handed = self.handed_over().clone();
+        let door = self.door();
         let store = self.store();
         let ports = self.ports().clone();
         let window = store.window()?;
@@ -663,6 +672,7 @@ impl Engine {
             self.since_boot(),
             window.as_ref(),
             &handed,
+            door.as_ref(),
         );
         desired.onboard = self.onboard();
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings, self.catalog());

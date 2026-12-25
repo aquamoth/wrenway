@@ -28,6 +28,7 @@ impl Engine {
         let told = told_heard(&hal, conn.connected_since_start).await;
         conn.hal = Some(hal);
         conn.handed = None;
+        self.announce_all(self.close_door_if(|_| true));
         // In order and each once, whatever the HAL sent, so that every list of ports the core
         // derives from them (the WAN's, the DHCP area's) reads the same however a HAL wrote them.
         ports.sort_unstable();
@@ -83,6 +84,8 @@ impl Engine {
         conn.hal = None;
         conn.handed = None;
         self.plugins_hal_gone();
+        // Nobody can come through, or tell when it closes.
+        self.announce_all(self.close_door_if(|_| true));
         if let Some(known) = self.ports().as_ref() {
             conn.heard_before = known.heard();
             conn.box_address = known.box_address.clone();
@@ -149,9 +152,12 @@ impl Engine {
                 since_boot: reading.since_boot(),
             })?);
             changed.extend(self.check_window(reading.now.0)?);
+            changed.extend(self.close_door_if(|door| !door.open_at(reading.now.0)));
         }
         if let Some(lease) = &observation.lease {
             let now = hal.now().await?.now.0;
+            // The door may have run out before the HAL's reading of it reached the core.
+            changed.extend(self.close_door_if(|door| !door.open_at(now)));
             // A switch or an access point that asked for an address is no device: its lease is where it
             // is now, which its check reads. Either way clients hear what it changed, the wiring too: an
             // address heard on a port may be a device's now.
@@ -170,12 +176,10 @@ impl Engine {
             let recorded = self.store().record_lease(lease, now)?;
             // A model a driver knows by the hostname it asked for, which is asked nothing (#244): a new
             // one, or one read as never adopted (#314), whose firmware may be another now.
-            if (item_at.is_none() || self.adoptions().shut_out.contains_key(&address))
-                && let Some(hostname) = lease.hostname.as_deref()
-                && let Ok(ip_address) = lease.ip_address.parse()
-            {
-                self.recognise_hostname_soon(&address, ip_address, hostname, now);
-            }
+            let recognised = (item_at.is_none() || self.adoptions().shut_out.contains_key(&address))
+                && lease.hostname.as_deref().zip(lease.ip_address.parse().ok()).is_some_and(
+                    |(hostname, ip_address)| self.recognise_hostname_soon(&address, ip_address, hostname, now),
+                );
             if had.is_none() && !self.store().seen_infrastructure()?.iter().any(|i| i.hardware_address == address) {
                 tracing::info!("{address} got a lease of {}: it is new, device {}", lease.ip_address, recorded.id);
             }
@@ -205,6 +209,11 @@ impl Engine {
             let same = old == Some(lease.ip_address.as_str());
             if !same {
                 self.device_connected(&address, now)?;
+            }
+            // Before clients hear of it, so they hear it where the open door let it in. Only one that asked
+            // just now: a lease told again may be one of a forgotten device that left long ago.
+            if !recognised && granted.is_some() {
+                self.let_in(&mut conn, &recorded).await;
             }
             changed.extend(before.changes(self.shown()?));
             // It may have just been plugged into another port of a switch (#182): it then asks again,
