@@ -8,7 +8,7 @@ Research for [#381](https://github.com/aquamoth/wrenway/issues/381), 25 December
 - **How: tagged local zones in Unbound.** The list is in memory once, whatever the number of groups: 175 MiB for 316,000 names. Response policy zones take twice as much, and three times as long to load.
 - **What the router can close without breaking other things:** DNS servers typed in by hand, encrypted DNS in browsers and phones, iCloud Private Relay, and the built-in VPN of Firefox and Opera by name.
 - **What it can't:** mobile data, a VPN app that isn't on a list, and a site that is on no list yet.
-- **Not measured yet:** the Raspberry Pi 5 and a small x86 box. The numbers here are from one core of a fast desktop processor, in Debian 13 with its own Unbound (1.26.3).
+- **On a small x86 box** (Core i3-7100U, 4 GB) the list takes the same memory and is ready in 1.5 s. The Raspberry Pi 5 is not measured yet.
 
 ## The lists
 
@@ -71,23 +71,23 @@ All in the same format, so each is one more list for the same mechanism. HaGeZi 
 
 ## What it costs in Unbound
 
-Measured in Debian 13's Unbound, with the HAL's settings, one processor core and three group listeners:
+Measured in Debian 13's Unbound (1.26.3), with the HAL's settings and three group listeners. The memory is the same on both computers; the times are of one core of a fast desktop processor (Ryzen 9 7950X), and of a small x86 box running Wrenway (Core i3-7100U, 4 GB), beside its own resolver:
 
-| | Memory | Ready after |
-| --- | --- | --- |
-| No list | 17 MiB | 0.01 s |
-| **HaGeZi, tagged local zones, any number of groups** | **191 MiB** | **0.7 s** |
-| HaGeZi, response policy zone | 381 MiB | 2.0 to 2.7 s |
-| HaGeZi, in one group's view | 142 MiB | 0.4 to 0.6 s |
-| HaGeZi, in three groups' views | 345 MiB | 1.2 to 1.6 s |
-| OISD, tagged local zones | 299 MiB | 1.1 to 1.6 s |
-| OISD, response policy zone | 605 MiB | 3.6 to 4.7 s |
-| UT1, tagged local zones | 2,705 MiB | 13 to 17 s |
-| UT1, response policy zone | 5,521 MiB | 51 to 55 s |
+| | Memory | Ready after, desktop | Ready after, small x86 box |
+| --- | --- | --- | --- |
+| No list | 17 MiB | 0.01 s | 0.02 s |
+| **HaGeZi, tagged local zones, any number of groups** | **191 MiB** | **0.7 s** | **1.5 s** |
+| HaGeZi, response policy zone | 381 MiB | 2.0 to 2.7 s | 5.6 s |
+| HaGeZi, in one group's view | 142 MiB | 0.4 to 0.6 s | |
+| HaGeZi, in three groups' views | 345 MiB | 1.2 to 1.6 s | |
+| OISD, tagged local zones | 299 MiB | 1.1 to 1.6 s | 2.5 s |
+| OISD, response policy zone | 605 MiB | 3.6 to 4.7 s | |
+| UT1, tagged local zones | 2,705 MiB | 13 to 17 s | |
+| UT1, response policy zone | 5,521 MiB | 51 to 55 s | |
 
 - **Tagged local zones win.** `define-tag`, `local-zone-tag` on each name and `interface-tag` on a group's listener. They work with the view each group has already (`view-first: yes`): the appliance's own names still answer.
 - A listed name and everything under it is "no such name", for every kind of lookup. The other groups and the LAN's listener aren't touched.
-- **A new list into a running Unbound:** `unbound-control fast_reload` swaps the list, and which groups have it, with no pause: the slowest answer took 24 ms. But it holds both lists meanwhile and never gives the memory back: 518 MiB from then on, or 343 with `MALLOC_ARENA_MAX=1`. A restart takes as long as loading, loses the cache, and stays at 191.
+- **A new list into a running Unbound:** `unbound-control fast_reload` swaps the list, and which groups have it, with no pause: the slowest answer took 24 ms on the desktop. But it holds both lists meanwhile and never gives the memory back: 518 MiB from then on, or 343 with `MALLOC_ARENA_MAX=1`. A restart takes as long as loading, loses the cache, and stays at 191.
 - `reload_keep_cache` paused DNS for 0.95 s and, in the one test, left the group that had the list before still blocked. Not to be used.
 - **An allowed name:** a `transparent` zone with the same tag opens one name under a listed one. The same line in the group's view doesn't.
 - **`.test` can't be used to try it:** Unbound answers all of it "no such name" by itself. `example.com` and `example.net` work.
