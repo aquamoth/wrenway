@@ -27,7 +27,7 @@ async fn heard_these(core: &TestCore, addresses: Vec<HeardAddress>) {
     core.mock.set_since_boot(SignedDuration::from_secs(30));
     let reads = || core.mock.calls().iter().filter(|c| **c == Call::Now).count();
     let before = reads();
-    core.mock.report(Observation::heard(Heard { addresses }));
+    core.mock.report(Observation::heard(Heard { addresses, ..Heard::default() }));
     eventually("the core to read the HAL's clock for it", || reads() > before).await;
 }
 

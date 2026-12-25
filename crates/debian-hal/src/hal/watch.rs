@@ -213,6 +213,9 @@ impl DebianHal {
                 Ok(links) => {
                     look = Look::new(&self.ports(), &links, &listening).quiet(self.holding().quiet());
                     on_bridge = links.iter().find(|l| l.name == BRIDGE).map(|l| l.ipv4.clone()).unwrap_or_default();
+                    // The bridge may have come up since the HAL began to hear (#443).
+                    let box_address = self.hearing().box_address(&links);
+                    self.observations.box_address(box_address);
                 }
                 Err(e) => tracing::debug!("can't list the links: {e}"),
             }

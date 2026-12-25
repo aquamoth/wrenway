@@ -129,8 +129,8 @@ pub type PortLeases = BTreeMap<u32, UpstreamLease>;
 /// This is live state: the engine keeps it in memory for as long as one HAL is connected, never in
 /// the store, and the next HAL names and reports it afresh. So the WAN check runs again after every
 /// restart of the core or the HAL, and notices a cable that moved in the meantime.
-/// Only where each hardware address was last heard carries over to the next HAL
-/// ([`Ports::heard_before`]).
+/// Only where each hardware address was last heard, and the box's own, carry over to the next HAL
+/// ([`Ports::heard_before`], [`Ports::box_address`]).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Ports {
     /// Every port of the box, by the number printed on it, as the HAL named them at its handshake.
@@ -168,6 +168,10 @@ pub struct Ports {
     /// that starts again, having heard nobody yet, moves nobody: a port keeps the switch behind it,
     /// and so its trunk, across either's restart (#204).
     pub heard_before: Vec<HeardAddress>,
+    /// The box's own hardware address on the LAN, lowercase, as a HAL last told it: kept across a
+    /// HAL's restart, as [`Ports::heard_before`] is. A switch's uplink is the port that learned it
+    /// (#443).
+    pub box_address: Option<String>,
     /// The addresses the appliance holds on the LAN side in another DHCP server's range (#318), as
     /// the HAL last reported them: before Activate, while that server hands out addresses on a
     /// LAN port, and after it is silenced until the lease there ends.

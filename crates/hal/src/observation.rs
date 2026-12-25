@@ -322,7 +322,8 @@ pub struct DhcpClient {
 /// spanning tree). It listens on the box's own radio the same way, while that serves a Wi-Fi: a
 /// device on the box's own Wi-Fi is heard on no port (#275). It sends the first report, with nobody
 /// in it, as soon as it listens, and another each time it hears a new address, or one it heard
-/// already somewhere else (a device that moved to another port, or between a port and the Wi-Fi).
+/// already somewhere else (a device that moved to another port, or between a port and the Wi-Fi),
+/// or its own address on the LAN changes.
 /// A HAL that hasn't sent one isn't listening. Nothing is ever taken out: whoever left is still
 /// heard, on the port it was last heard on, until the HAL starts again.
 ///
@@ -333,6 +334,11 @@ pub struct DhcpClient {
 pub struct Heard {
     // Each hardware address heard, in the order the HAL first heard them.
     pub addresses: Vec<HeardAddress>,
+    // The box's own hardware address on the LAN, lowercase, by which the core tells a switch's
+    // uplink: the port that learned it (#443). Never among those heard. None while the HAL has no
+    // LAN yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_address: Option<String>,
 }
 
 /// One hardware address the HAL heard, and where.

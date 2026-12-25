@@ -378,6 +378,7 @@ pub fn wiring(
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),
         heard: &heard,
+        box_address: ports.box_address.as_deref(),
         speeds: &ports.speeds,
         online: &ports.answers_on.keys().cloned().collect(),
         devices,

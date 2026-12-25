@@ -386,6 +386,7 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
     let heard = |addresses: &[(&str, u32)]| {
         Observation::heard(Heard {
             addresses: addresses.iter().map(|(address, port)| HeardAddress::on_port(*address, *port)).collect(),
+            box_address: None,
         })
     };
     let mock = MockHal::new();
@@ -405,9 +406,10 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
 }
 
 #[tokio::test]
-async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port() {
+async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port_and_the_boxs_own_address_with_it() {
     let heard = Observation::heard(Heard {
         addresses: vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_wifi("02:00:00:00:00:05")],
+        box_address: Some("02:00:00:00:00:fe".into()),
     });
     let mock = MockHal::new();
     mock.report(heard.clone());
@@ -422,7 +424,7 @@ async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port() {
         serde_json::json!({ "heard": { "addresses": [
             { "hardware_address": "02:00:00:00:00:01", "port": 2 },
             { "hardware_address": "02:00:00:00:00:05" },
-        ] } }),
+        ], "box_address": "02:00:00:00:00:fe" } }),
         "on the wire"
     );
 }
@@ -447,10 +449,14 @@ async fn a_core_that_connects_asks_whom_the_hal_heard_so_far_across_the_socket_n
     assert_eq!(served.client().heard_now().await.unwrap(), Heard::default(), "nobody before it listens");
 
     let addresses = vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_port("02:00:00:00:00:15", 3)];
-    mock.report(Observation::heard(Heard { addresses: addresses[..1].to_vec() }));
-    mock.report(Observation::heard(Heard { addresses: addresses.clone() }));
+    mock.report(Observation::heard(Heard { addresses: addresses[..1].to_vec(), ..Heard::default() }));
+    mock.report(Observation::heard(Heard { addresses: addresses.clone(), ..Heard::default() }));
 
-    assert_eq!(served.client().heard_now().await.unwrap(), Heard { addresses }, "the latest report");
+    assert_eq!(
+        served.client().heard_now().await.unwrap(),
+        Heard { addresses, ..Heard::default() },
+        "the latest report"
+    );
 }
 
 #[tokio::test]
