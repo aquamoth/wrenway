@@ -16,7 +16,7 @@ const at = LESSONS.indexOf(lesson)
 const after = [LESSONS[(at + 1) % LESSONS.length], LESSONS[(at + 2) % LESSONS.length]].filter((l) => l !== undefined)
 const media = to(`/media/lessons/${lesson.id}`)
 ---
-<Page title={`${lesson.title} · Learn Wrenway`} description={lesson.summary} picture={`media/lessons/${lesson.id}/poster.webp`} light="day" shortFooter>
+<Page title={`${lesson.title} · Learn Wrenway`} description={lesson.summary} picture={facts ? `media/lessons/${lesson.id}/poster.webp` : 'brand/social.jpg'} light="day" shortFooter>
   <section class="bg-ink pt-28 pb-14 text-milk md:pt-36 md:pb-20">
     <div class="wrap max-w-[72rem]">
       <a href={to('/learn/')} class="inline-flex min-h-11 items-center gap-2 font-medium text-lilac hover:text-window">
@@ -25,7 +25,7 @@ const media = to(`/media/lessons/${lesson.id}`)
       </a>
       <h1 class="text-title mt-2 leading-[0.95] font-bold">{lesson.title}</h1>
       <p class="story text-lede mt-4 mb-9 max-w-2xl leading-snug text-milk/85">{lesson.summary}</p>
-      <Player id="film" title={lesson.title} src={`${media}/film.mp4`} poster={`${media}/poster.webp`} captions={`${media}/captions.vtt`} length={facts?.length ?? 45} chapters={facts?.steps ?? []} />
+      {facts && <Player id="film" title={lesson.title} src={`${media}/film.mp4`} poster={`${media}/poster.webp`} captions={`${media}/captions.vtt`} length={facts.length} chapters={facts.steps} />}
     </div>
   </section>
   <section class="py-16 md:py-24">

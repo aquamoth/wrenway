@@ -1,10 +1,10 @@
 ---
-// The mark and the word (public/brand has them as files). The mark's shapes are drawn once here.
+// The mark and the name (public/brand has them as files).
 import Mark from './Mark.astro'
-interface Props { class?: string; pale?: boolean }
-const { class: cls, pale = false } = Astro.props
+interface Props { class?: string }
+const { class: cls } = Astro.props
 ---
-<span class:list={['inline-flex items-end gap-[0.42rem]', cls]}>
-  <Mark pale={pale} class="h-[1.9rem] w-auto" />
-  <span class="text-[1.5rem] leading-[0.74] font-bold tracking-[-0.02em]">Wrenway</span>
+<span class:list={['inline-flex items-center gap-2', cls]}>
+  <Mark class="h-[2.35rem] w-auto" />
+  <span class="text-[1.5rem] leading-none font-bold tracking-[-0.02em]">Wrenway</span>
 </span>

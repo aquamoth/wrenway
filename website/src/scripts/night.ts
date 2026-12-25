@@ -18,7 +18,7 @@ if (section && canvas && context && !calm && !saving) begin(section, canvas, con
 
 function begin(section: HTMLElement, canvas: HTMLCanvasElement, context: CanvasRenderingContext2D) {
   const plan = JSON.parse(section.dataset.plan ?? '[]') as Hour[]
-  const last = Number(section.dataset.frames)
+  const last = Number(section.dataset.frames) - 1
   const items = [...section.querySelectorAll<HTMLElement>('[data-hour]')]
   const words = items.map((i) => i.querySelector<HTMLElement>('[data-words]'))
   const clock = section.querySelector<HTMLElement>('[data-clock]')
@@ -28,7 +28,7 @@ function begin(section: HTMLElement, canvas: HTMLCanvasElement, context: CanvasR
 
   // Every other frame is a picture of its own; the ones between are blends.
   const STEP = 2
-  const count = Math.floor(last / STEP)
+  const count = Math.ceil(last / STEP)
   const narrow = matchMedia('(max-width: 767px)')
   let pictures: (HTMLImageElement | undefined)[] = []
   let ready: boolean[] = []

@@ -5,7 +5,7 @@
 import { FRAMES, NIGHT } from '../data/night'
 import { to } from '../lib/site'
 
-const still = (at: number, shape: 'wide' | 'tall') => to(`/media/night/${shape}/${String(Math.round(at / 2) * 2).padStart(4, '0')}.webp`)
+const still = (at: number, shape: 'wide' | 'tall') => to(`/media/night/${shape}/${String(Math.min(Math.round(at / 2) * 2, FRAMES - 1)).padStart(4, '0')}.webp`)
 ---
 <section id="night" data-night data-frames={FRAMES} data-src={to('/media/night')} data-plan={JSON.stringify(NIGHT.map(({ at, run, time }) => ({ at, run, time })))} class="relative bg-ink">
   <h2 class="sr-only">One night at home, hour by hour</h2>
@@ -35,7 +35,7 @@ const still = (at: number, shape: 'wide' | 'tall') => to(`/media/night/${shape}/
             <h3 class="text-[clamp(2.1rem,4.3vw,3.9rem)] leading-[0.96] font-bold">{h.title}</h3>
             <p class="story mt-4 text-[clamp(1.1rem,1.45vw,1.35rem)] leading-snug text-milk/90 md:mt-5">{h.text}</p>
             {h.clip && (
-              <figure class="mt-5 w-[min(100%,23rem)] md:mt-7">
+              <figure class="mt-5 w-[min(100%,24rem)] md:mt-7">
                 <video data-loop muted loop playsinline preload="none" poster={to(`/media/clips/${h.clip.name}.webp`)} aria-label={h.clip.label} class="w-full rounded-2xl bg-slate-100 shadow-[0_24px_60px_-18px_rgb(0_0_0/0.8)] ring-1 ring-milk/15">
                   <source src={to(`/media/clips/${h.clip.name}.mp4`)} type="video/mp4" />
                 </video>

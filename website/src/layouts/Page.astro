@@ -14,7 +14,7 @@ interface Props {
   /** Without the big picture of the wren at dawn at the end. */
   shortFooter?: boolean
 }
-const { title, description, picture = 'brand/social.png', light = 'night', shortFooter = false } = Astro.props
+const { title, description, picture = 'brand/social.jpg', light = 'night', shortFooter = false } = Astro.props
 const canonical = new URL(Astro.url.pathname, Astro.site)
 const image = new URL(to(picture), Astro.site)
 ---

@@ -1,8 +1,8 @@
 ---
 import { Image } from 'astro:assets'
-import look from '../assets/wren-wide.png'
-import flight from '../assets/wren-flight.png'
-import dawn from '../assets/wren-dawn.png'
+import look from '../assets/wren-wide.jpg'
+import flight from '../assets/wren-flight.jpg'
+import dawn from '../assets/wren-dawn.jpg'
 import Button from '../components/Button.astro'
 import Mark from '../components/Mark.astro'
 import Page from '../layouts/Page.astro'
@@ -11,8 +11,8 @@ import { to } from '../lib/site'
 const FILES = [
   { href: '/brand/wrenway-lockup-on-dark.svg', text: 'Mark and name, for dark ground', kind: 'SVG' },
   { href: '/brand/wrenway-lockup-on-light.svg', text: 'Mark and name, for light ground', kind: 'SVG' },
-  { href: '/brand/wrenway-mark.svg', text: 'The mark alone', kind: 'SVG' },
-  { href: '/brand/wrenway-mono.svg', text: 'The mark in one color', kind: 'SVG' },
+  { href: '/brand/wrenway-mark-on-dark.svg', text: 'The mark alone, for dark ground', kind: 'SVG' },
+  { href: '/brand/wrenway-mark.svg', text: 'The mark alone, for light ground', kind: 'SVG' },
   { href: '/brand/wrenway-icon.svg', text: 'The icon', kind: 'SVG' },
 ]
 const COLORS = [
@@ -47,12 +47,11 @@ const COLORS = [
 
   <section class="py-20 md:py-28">
     <div class="wrap grid items-center gap-12 lg:grid-cols-2 lg:gap-20">
-      <div class="grid aspect-[4/3] place-items-center rounded-[2rem] bg-ink"><Mark class="w-3/5" /></div>
+      <div class="grid aspect-[4/3] place-items-center rounded-[2rem] bg-ink"><Mark class="w-2/5 text-milk" /></div>
       <div>
         <h2 class="text-title leading-[0.95] font-bold">The mark</h2>
         <div class="story text-lede mt-6 space-y-4 leading-snug text-bark-2">
-          <p>A wren from behind, its tail cocked, looking back over its shoulder at you. The head, the folded wings and the tail are also the four strokes of a W.</p>
-          <p>The three bars across the tail are a wren’s own. If they also remind you of a signal, that is no accident.</p>
+          <p>Our wren on its post, seen from behind, its tail cocked, looking back over its shoulder at you. One color, whatever the ground.</p>
         </div>
         <p class="mt-6 text-lg leading-snug text-bark-2">Leave room around it, at least the width of its tail. Don’t redraw it, tilt it or give it other colors. You may use it to write about Wrenway, but not to suggest that something is ours or approved by us.</p>
       </div>

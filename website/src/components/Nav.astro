@@ -14,7 +14,7 @@ const here = Astro.url.pathname
 <header data-nav class="group fixed inset-x-0 top-0 z-50 text-milk transition duration-500 ease-wing data-[away]:-translate-y-full">
   <div class="absolute inset-0 -z-10 bg-ink/80 opacity-0 backdrop-blur-xl transition-opacity duration-500 group-data-[scrolled]:opacity-100"></div>
   <div class="wrap flex h-18 items-center justify-between gap-6">
-    <a href={to('/')} aria-label="Wrenway, to the start page" class="-m-2 rounded-xl p-2"><Logo pale /></a>
+    <a href={to('/')} aria-label="Wrenway, to the start page" class="-m-2 rounded-xl p-2"><Logo /></a>
     <nav aria-label="Main" class="hidden items-center gap-1 lg:flex">
       {links.map((l) => (
         <a href={l.href} aria-current={here === l.href ? 'page' : undefined} class="rounded-full px-4 py-2.5 text-[0.97rem] font-medium text-milk/85 transition hover:bg-milk/10 hover:text-milk aria-[current]:text-window">

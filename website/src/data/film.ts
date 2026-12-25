@@ -5,29 +5,31 @@ export interface Chapter {
   title: string
 }
 
-export const FILM_LENGTH = 122
+export const FILM_LENGTH = 136
 
 export const CHAPTERS: Chapter[] = [
-  { at: 0, title: 'This is a wren' },
-  { at: 22, title: 'A box nobody dares to touch' },
-  { at: 42, title: 'See it' },
-  { at: 56, title: 'Everyone gets a place' },
-  { at: 78, title: 'One more episode' },
-  { at: 92, title: 'If you slip' },
-  { at: 106, title: 'Yours' },
+  { at: 0, title: 'The job' },
+  { at: 21, title: 'What you’ve taken on' },
+  { at: 37, title: 'Your router' },
+  { at: 45, title: 'The map' },
+  { at: 56, title: 'Rules for each group' },
+  { at: 76, title: 'Bedtime' },
+  { at: 92, title: 'When a change goes wrong' },
+  { at: 107, title: 'Morning' },
 ]
 
 export const WORDS: string[] = [
-  'This is a wren.',
-  'It weighs about as much as a coin. It builds more than one nest. And it notices… everything.',
-  'We think a router should be like that.',
-  'Because your home is full of things that talk to the internet. Phones. A television. A doorbell. The tablet that should have been asleep an hour ago.',
-  'And in the middle of it all: a box, that nobody dares to touch.',
-  'Wrenway turns that box into something you can see. What is in your home, and what it hangs off, drawn by itself, as it is right now.',
-  'Everyone gets a place. The family in one group. Guests in another. And the things that only beep and vacuum, in a third.',
-  'Something it has never met before waits at the door, on a slow line, until you say where it belongs.',
-  'Bedtime is no longer an argument. It’s a schedule. And when there is just one more episode: thirty more minutes. Then it ends by itself.',
-  'And if you change something late at night, and lock yourself out? Wait ninety seconds. If nobody can reach the router any more, it puts the old settings back.',
-  'It runs on a small computer of your own. No account with us. No subscription. No cloud in between. And anyone can read how it works.',
-  'Wrenway. Small bird. Whole house.',
+  'When the Wi-Fi stops working, does everyone in the house look at you?',
+  'Funny. I don’t remember you ever applying for that job.',
+  'Well, let’s have a look at what you’ve taken on.',
+  'There are the phones, of course. The television. Even the doorbell’s online. And upstairs, tucked up in bed, a tablet that’s still wide awake.',
+  'Wrenway is software for your home router. You manage it from a web page.',
+  'It draws a map of your network. Add your own floor plan and drag each device into place.',
+  'One Wi-Fi password. Different rules for Home, for Visitors, and for a group you make yourself. Things.',
+  'A phone the router hasn’t seen before gets slow internet. Know whose it is? Move it to Visitors.',
+  'At eight thirty, the kids’ schedule turns their internet off.',
+  'One more episode? One tap gives them half an hour. Then it goes off again.',
+  'Suppose a risky change cuts off every signed-in device. If none can reach the router for ninety seconds, it puts the old settings back.',
+  'Wrenway runs on a computer of your own. Your traffic history stays on the router. No account with us.',
+  'As for the job of waking everyone up, I think we have a volunteer.',
 ]
