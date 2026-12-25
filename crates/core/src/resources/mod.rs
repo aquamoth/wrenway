@@ -37,7 +37,7 @@ pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{
     Adoption, AdoptionState, Check, CheckFailure, CheckReason, DeviceUpgrade, HandSetup, Infrastructure,
     InfrastructureStatus, MacAuthentication, NewerFirmware, Port, PortRole, PortsStatus, RadioStatus, Spec as ItemSpec,
-    UntestedAdoption, UntestedKind, WifiCapabilities, WifiFeatureSupport,
+    WifiCapabilities, WifiFeatureSupport,
 };
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};

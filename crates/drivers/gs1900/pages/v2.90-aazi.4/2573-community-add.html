@@ -1,0 +1,85 @@
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Frameset//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-frameset.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" class="no-js">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<link rel="stylesheet" type="text/css" href="/css/zyxel.css">
+<script type="text/javascript" src="/js/baseJS.js"></script>
+<script type="text/javascript" src="/js/util.js"></script>
+<script type="text/javascript" src="/js/jquery.min.js"></script>
+<script type="text/javascript" src="/js/jquery.tablesorter.min.js"></script>
+<script type="text/javascript">
+</script>
+</head>
+
+<body >
+<script language="JavaScript">
+function submitValidate() {
+    if(!validString('comm_name',1, 20, 0, 1)) {
+        alert('Invalid Community Name');
+        return false;
+    }
+    return true;
+}
+</script>
+
+<form method="post" action="/cgi-bin/dispatcher.cgi" onsubmit="return submitValidate();">
+<input type="hidden" name="XSSID" value="0123456789ABCDEF0123456789ABCDEF">
+<table width="560" border="0" cellspacing="0" cellpadding="0">
+<tr><td>
+<table border="0" cellspacing="0" cellpadding="0">
+<tr>
+  <td width="35"><img src="/image/tb_home.gif"></td>
+  <td width="120" class="FontTitle" background="/image/tb_home_02.gif" align="center">Community</td>
+  <td width="35"><img src="/image/tb_home_01.gif"></td>
+  <td width="360" class="font-5"><div align=right>
+<a href="/cgi-bin/dispatcher.cgi?cmd=2560">Global</a>
+&nbsp;&nbsp;
+<a href="/cgi-bin/dispatcher.cgi?cmd=2572">Community</a>
+&nbsp;&nbsp;
+<a href="/cgi-bin/dispatcher.cgi?cmd=2567">Group</a>
+&nbsp;&nbsp;
+<a href="/cgi-bin/dispatcher.cgi?cmd=2589">User</a>
+&nbsp;&nbsp;
+<a href="/cgi-bin/dispatcher.cgi?cmd=2577">Trap</a>
+&nbsp;&nbsp;
+<a href="/cgi-bin/dispatcher.cgi?cmd=2579">Trap Destination</a>
+  </div></td>
+</tr>
+</table>
+</td></tr>
+<tr><td>
+<table width="560" border="0" cellspacing="0" cellpadding="0">
+<tr><td height="12" colspan="4" width="560"><img src="/image/title_bg6.gif" width="560" height="12"></td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Community Name</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="comm_name" id="comm_name" value="" maxlength="20" >
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Access Right</td>
+<td class=font-4_pdding width="354">
+<input type="radio" name="comm_access" id="comm_access_0" value="0" checked><label for="comm_access_0">Read-Only</label>
+<input type="radio" name="comm_access" id="comm_access_1" value="1" ><label for="comm_access_1">Read-Write</label>
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr><td height="12" colspan="4" width="560"><img src="/image/title_bg7.gif" width="560" height="12"></td></tr>
+</table>
+</td></tr>
+<tr><td><hr noshade size="1" ></td></tr>
+<tr><td><div align=center>
+<input type="hidden" name="cmd" value="2575">
+<input name="sysSubmit" value="Apply" class="font-btn" type="submit"> 
+<input name="Cancel" value="Cancel" class="font-btn" type="reset" onclick="window.location.reload();">
+</div></td></tr>
+<tr><td><hr noshade size="1" style="visibility: hidden"></td></tr>
+</table>
+</form>
+</body></html>

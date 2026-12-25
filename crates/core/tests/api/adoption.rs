@@ -77,27 +77,21 @@ async fn a_factory_gs1900_is_offered_adopted_by_a_job_and_then_passes_its_check(
 }
 
 #[tokio::test]
-async fn an_untested_gs1900_firmware_is_offered_with_a_warning_and_needs_confirm_untested() {
+async fn a_gs1900_on_firmware_its_driver_doesnt_list_is_offered_and_adopted_as_any_other() {
     let (core, switch, id) = a_gs1900(false).await;
+    let firmware = "V2.90(AAZI.99) | 01/02/2030";
     switch.agent().set_value(
         wrenway_snmp::Oid::new(wrenway_snmp::mib::ZYXEL_SYS_SW_VERSION_STRING),
-        wrenway_snmp::Value::text("V2.80(AAZI.1) | 01/02/2024"),
+        wrenway_snmp::Value::text(firmware),
     );
     let path = format!("/api/v1/infrastructure/{id}");
     // Trigger a fresh read by checking (or waiting for read_soon from check).
     let _ = core.post(&format!("{path}/check"), json!({})).await;
-    let item = until(&core, &path, |i| {
-        i["status"]["adoption"]["state"] == "offered"
-            && i["status"]["adoption"]["untested"]["kind"] == "untested_firmware"
-    })
-    .await;
+    let item = until(&core, &path, |i| i["status"]["adoption"]["firmware"] == firmware).await;
+    assert_eq!(item["status"]["adoption"]["state"], "offered");
     assert_eq!(item["status"]["adoptable"], true);
-    assert!(item["status"]["adoption"]["untested"]["warning"].as_str().unwrap().contains("V2.80(AAZI.1)"));
 
-    let (status, refused) = core.post(&format!("{path}/adopt"), json!({})).await;
-    assert_eq!((status, refused["code"].as_str()), (422, Some("confirm_untested")), "{refused}");
-
-    let (status, job) = core.post(&format!("{path}/adopt"), json!({ "confirm_untested": true })).await;
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
     assert_eq!(status, 202, "{job}");
     let job =
         until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")

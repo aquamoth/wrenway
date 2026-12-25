@@ -20,9 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ManagedOn,
-    ModelPattern, ModelSpec, ModelSupport, MovedStation, PlacedStation, PortsApplied, PortsPlan, PortsSupport,
-    RadiusServer, Reach, ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey,
-    Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, form, http,
+    ModelPattern, ModelSpec, MovedStation, PlacedStation, PortsApplied, PortsPlan, PortsSupport, RadiusServer, Reach,
+    ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch,
+    WebPorts, WifiApplied, WifiCapabilities, form, http,
 };
 
 use crate::{
@@ -30,7 +30,7 @@ use crate::{
     plan::Plan,
     resources::{
         Adoption, AdoptionState, Infrastructure, JobId, MacAuthentication, PortRole, PortsStatus, RadioStatus,
-        UntestedAdoption, UntestedKind, WifiCapabilities as ResourceWifiCapabilities, WifiFeatureSupport,
+        WifiCapabilities as ResourceWifiCapabilities, WifiFeatureSupport,
     },
     state::{AdoptedSwitch, AdoptionRetry, InfrastructureId, InfrastructureKind, State, WifiSpec},
     wiring::Wiring,
@@ -643,7 +643,7 @@ fn adoption_of(
     };
     let retry = kept_retry.filter(|_| failed.is_some());
     // Only beside the failure it picks up from: failed, or offered again with it (#258).
-    let shown = |state: AdoptionState, why: Option<String>, untested: Option<UntestedAdoption>| {
+    let shown = |state: AdoptionState, why: Option<String>| {
         let beside = state == AdoptionState::Failed || (state == AdoptionState::Offered && why.is_some());
         let retry = retry.filter(|_| beside);
         Adoption {
@@ -655,7 +655,6 @@ fn adoption_of(
             retry: retry.is_some_and(|r| r.offered),
             last_seen: retry.and_then(|r| r.last_seen.clone()),
             state,
-            untested,
             why,
             waits: None,
             recovery_password_available: kept_retry.is_some_and(|r| r.may_have_password) && running.is_none(),
@@ -667,12 +666,12 @@ fn adoption_of(
         }
     };
     if running.is_some() {
-        return Some(shown(AdoptionState::Adopting, None, None));
+        return Some(shown(AdoptionState::Adopting, None));
     }
     // Adopted, and it still signs in at its address with what the router kept: whatever answers at a
     // factory address with its hardware address isn't offered in its place (#213).
     if adopted.is_some() && adoptions.own.contains(&item.id) && failed.is_none() {
-        return Some(shown(AdoptionState::Adopted, None, None));
+        return Some(shown(AdoptionState::Adopted, None));
     }
     // Un-adopted (#364), and still as the router left it, as far as it knows: not at its factory
     // settings again, nor refusing the password kept for it, nor failing to be adopted anew.
@@ -681,17 +680,17 @@ fn adoption_of(
         && !adoptions.shut_out.contains_key(&hardware_address);
     let reset = survey.is_some_and(|survey| survey.fresh.is_ok()) && !adoptions.own.contains(&item.id);
     if let_go && failed.is_none() && !reset {
-        return Some(shown(AdoptionState::Unadopted, None, None));
+        return Some(shown(AdoptionState::Unadopted, None));
     }
     let Some(survey) = survey else {
         return match (failed, adopted) {
-            (Some(why), _) => Some(shown(AdoptionState::Failed, Some(why), None)),
-            (None, Some(_)) => Some(shown(AdoptionState::Adopted, None, None)),
+            (Some(why), _) => Some(shown(AdoptionState::Failed, Some(why))),
+            (None, Some(_)) => Some(shown(AdoptionState::Adopted, None)),
             (None, None) if adoptions.own.contains(&item.id) => {
-                Some(shown(AdoptionState::NeedsFactoryReset, Some("It is set up already.".into()), None))
+                Some(shown(AdoptionState::NeedsFactoryReset, Some("It is set up already.".into())))
             }
             (None, None) if let Some(why) = adoptions.refused.get(&item.id) => {
-                Some(shown(AdoptionState::NeedsFactoryReset, Some(why.clone()), None))
+                Some(shown(AdoptionState::NeedsFactoryReset, Some(why.clone())))
             }
             // At no address, only once it sends tagged on a VLAN its port doesn't carry, which a
             // device at its factory settings never does: one heard by its LLDP alone may be one at
@@ -700,50 +699,26 @@ fn adoption_of(
                 shown(
                     AdoptionState::NeedsFactoryReset,
                     Some("It has no address on the LAN, and sends on a VLAN its port doesn't carry.".into()),
-                    None,
                 )
             }),
             (None, None)
                 if adoptions.silent.contains(&item.id) && item.status.online && item.status.ip_address.is_some() =>
             {
-                Some(shown(
-                    AdoptionState::NeedsFactoryReset,
-                    Some("It doesn't answer at its factory settings.".into()),
-                    None,
-                ))
+                Some(shown(AdoptionState::NeedsFactoryReset, Some("It doesn't answer at its factory settings.".into())))
             }
             (None, None) => None,
         };
     };
-    let untested = match matched.map(|(_, spec)| spec.support(survey.firmware.as_deref(), survey.deferred)) {
-        Some(ModelSupport::Confirmed) => None,
-        Some(ModelSupport::UntestedModel) => Some(UntestedAdoption {
-            kind: UntestedKind::UntestedModel,
-            warning: "Untested model: adopt anyway, or set it up by hand.".into(),
-        }),
-        Some(ModelSupport::UntestedFirmware) | None => {
-            let warning = match survey.firmware.as_deref() {
-                Some(firmware) => {
-                    let version = firmware.split('|').next().unwrap_or(firmware).trim();
-                    format!("Untested firmware ({version}): adopt anyway, or set it up by hand.")
-                }
-                None => "Untested firmware: adopt anyway, or set it up by hand.".into(),
-            };
-            Some(UntestedAdoption { kind: UntestedKind::UntestedFirmware, warning })
-        }
-    };
     let reachable = item.status.ip_address.is_some() || adoptions.at_factory.contains_key(&hardware_address);
     match (&survey.fresh, failed, adopted) {
-        (Ok(()), failed, _) if reachable && survey.deferred => {
-            Some(shown(AdoptionState::Offered, failed.or(again), untested))
-        }
-        (Ok(()), ..) if reachable => Some(shown(AdoptionState::Offered, again, untested)),
-        (Ok(()), Some(why), _) => Some(shown(AdoptionState::Failed, Some(why), None)),
-        (Ok(()), None, Some(_)) => Some(shown(AdoptionState::Adopted, None, None)),
+        (Ok(()), failed, _) if reachable && survey.deferred => Some(shown(AdoptionState::Offered, failed.or(again))),
+        (Ok(()), ..) if reachable => Some(shown(AdoptionState::Offered, again)),
+        (Ok(()), Some(why), _) => Some(shown(AdoptionState::Failed, Some(why))),
+        (Ok(()), None, Some(_)) => Some(shown(AdoptionState::Adopted, None)),
         (Ok(()), None, None) => None,
-        (Err(_), Some(why), _) => Some(shown(AdoptionState::Failed, Some(why), None)),
-        (Err(_), None, Some(_)) => Some(shown(AdoptionState::Adopted, None, None)),
-        (Err(why), None, None) => Some(shown(AdoptionState::NeedsFactoryReset, Some(why.clone()), None)),
+        (Err(_), Some(why), _) => Some(shown(AdoptionState::Failed, Some(why))),
+        (Err(_), None, Some(_)) => Some(shown(AdoptionState::Adopted, None)),
+        (Err(why), None, None) => Some(shown(AdoptionState::NeedsFactoryReset, Some(why.clone()))),
     }
 }
 

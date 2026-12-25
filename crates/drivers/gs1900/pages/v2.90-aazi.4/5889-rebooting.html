@@ -1,0 +1,62 @@
+
+<html>
+<head>
+<style type="text/css">
+body#status {
+background-color: #ffffff;
+color: #0079ff;}
+p#reason {
+font-family: "Century Gothic","Arial", "Helvetica", "sans-serif";
+font-weight: bold;
+font-size: 22pt;}
+</style>
+<link rel="stylesheet" type="text/css" href="/webStyle.css">
+<script type="text/javascript" language="javascript">
+function initPage(){
+    window.setTimeout("pageRefresh();", 6000);
+}
+function pageRefresh(){
+    window.setTimeout("makeRequest('/cgi-bin/dispatcher.cgi?cmd=0&dummy='+new Date().getTime());", 500);
+}
+function makeRequest(url) {
+    var http_request = false;
+    if (window.XMLHttpRequest) { // Mozilla, Safari, ...
+        http_request = new XMLHttpRequest();
+        if (http_request.overrideMimeType) {
+            http_request.overrideMimeType('text/xml');
+            // See note below about this line
+        }
+    } else if (window.ActiveXObject) { // IE
+        try {
+            http_request = new ActiveXObject("Msxml2.XMLHTTP");
+        } catch (e) {
+            try {
+                http_request = new ActiveXObject("Microsoft.XMLHTTP");
+            } catch (e) {}
+        }
+    }
+    if (!http_request) {
+        alert('Giving up :( Cannot create an XMLHTTP instance');
+        return false;
+    }
+    http_request.onreadystatechange = function() { alertContents(http_request, url); };
+    http_request.open('GET', url, true);
+    http_request.send(null);
+}
+function alertContents(http_request, url) {
+    if (http_request.readyState == 4) {
+        if (http_request.status == 200) {
+            top.location.replace('../cgi-bin/dispatcher.cgi?cmd=0.html');
+        } else {
+            pageRefresh();
+        }
+    }
+}
+</script>
+</head>
+<body id="status" onload="initPage();">
+<table width="100%" height="100%"><tr><td align="center" valign="center">
+<p id="reason">Rebooting now...</p>
+</td></tr></table>
+</body>
+</html>
