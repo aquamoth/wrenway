@@ -188,7 +188,7 @@ impl Driver for OpenWrt {
         ap.mac_authentication = MacAuthSupport::Unknown;
         ap.steps = steps();
         ap.wifi = Some(WifiCapabilities {
-            group_vlans: FeatureSupport::DependsOnDevice,
+            group_vlans: FeatureSupport::Supported,
             fast_handover: FeatureSupport::DependsOnDevice,
             restores_hand_edits: true,
             reads_clients: true,

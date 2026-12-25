@@ -1,6 +1,8 @@
 #!/bin/bash
 # Called from the host with the assets as the working directory: `up` boots the station and both
 # access points, `box` the station alone, for the box's own radio, and `down` stops them.
+# `up --basic` boots access points with the wpad of OpenWrt's own images (`wpad-basic-mbedtls`), on
+# disks of their own, instead of the full one.
 set -euo pipefail
 if [[ $1 != internal ]]; then
     # Into the lab's namespaces (pasta's child holds them), in a systemd user scope of its own, so
@@ -45,10 +47,12 @@ boot() {
 boot station 1024 -kernel station.kernel -initrd station.img -append 'console=ttyS0 quiet rdinit=/init' \
     -netdev tap,id=air,ifname=airstation,script=no,downscript=no -device virtio-net-pci,netdev=air,mac=02:00:00:00:10:00
 if [[ $1 == box ]]; then exit; fi
+build=
+if [[ ${2:-} == --basic ]]; then build=-basic; fi
 for n in 1 2; do
-    guest=ap$n
-    if [[ ! -s $guest.img ]]; then gzip -dc out/*-ext4-rootfs.img.gz >"$guest.img"; fi
-    boot "$guest" 768 -kernel out/*kernel.bin -drive "file=$guest.img,format=raw,if=virtio" -append 'root=/dev/vda rw rootwait console=ttyS0' \
+    guest=ap$n disk=ap$n$build.img
+    if [[ ! -s $disk ]]; then gzip -dc out$build/*-ext4-rootfs.img.gz >"$disk"; fi
+    boot "$guest" 768 -kernel out$build/*kernel.bin -drive "file=$disk,format=raw,if=virtio" -append 'root=/dev/vda rw rootwait console=ttyS0' \
       -netdev tap,id=lan,ifname="$guest",script=no,downscript=no -device virtio-net-pci,netdev=lan,mac="02:00:00:00:11:0$n" \
       -device virtio-net-pci,mac="02:00:00:00:12:0$n" \
       -netdev tap,id=air,ifname="air$guest",script=no,downscript=no -device virtio-net-pci,netdev=air,mac="02:00:00:00:10:0$n"

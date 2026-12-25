@@ -20,9 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ManagedOn,
-    ModelPattern, ModelSpec, ModelSupport, MovedStation, PortsApplied, PortsPlan, PortsSupport, RadiusServer, Reach,
-    ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch,
-    WebPorts, WifiApplied, WifiCapabilities, form, http,
+    ModelPattern, ModelSpec, ModelSupport, MovedStation, PlacedStation, PortsApplied, PortsPlan, PortsSupport,
+    RadiusServer, Reach, ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey,
+    Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, form, http,
 };
 
 use crate::{
@@ -94,8 +94,9 @@ pub fn from_wifi_capabilities(caps: &WifiCapabilities) -> ResourceWifiCapabiliti
     }
 }
 
-/// Builds the generic household Wi-Fi specification from `state` for access point reconciliation.
-pub fn household_wifi(state: &State, moved_stations: Vec<MovedStation>) -> Option<HouseholdWifi> {
+/// Builds the generic household Wi-Fi specification from `state` for access point reconciliation, each
+/// device placed as the appliance's own RADIUS server answers (`placed`, [`derive::radius`]).
+pub fn household_wifi(state: &State, placed: &wrenway_hal::Radius) -> Option<HouseholdWifi> {
     let wifi = state.wifi.as_ref()?;
     let infra_vlan = state.infrastructure_network.map(|n| n.vlan);
     let group_vlans = derive::groups(state, None)
@@ -103,6 +104,9 @@ pub fn household_wifi(state: &State, moved_stations: Vec<MovedStation>) -> Optio
         .filter_map(|group| group.spec.vlan)
         .filter(|&v| v != LAN && Some(v) != infra_vlan)
         .collect();
+    let stations = placed.devices.iter().filter_map(|device| {
+        Some(PlacedStation { hardware_address: device.hardware_address.to_ascii_lowercase(), vlan: device.vlan? })
+    });
     let radius = state
         .infrastructure_network
         .zip(state.radius_secret.as_ref())
@@ -113,7 +117,9 @@ pub fn household_wifi(state: &State, moved_stations: Vec<MovedStation>) -> Optio
         active: state.activated,
         group_vlans,
         radius,
-        moved_stations,
+        stations: stations.collect(),
+        default_vlan: placed.default_vlan,
+        moved_stations: Vec::new(),
     })
 }
 
@@ -144,6 +150,9 @@ pub struct Adoptions {
     /// The salt of those digests, drawn once per run of the core.
     pub label_salt: Option<[u8; 16]>,
     pub radios: BTreeMap<InfrastructureId, (WifiSpec, RadioStatus)>,
+    /// What the router last set each access point's Wi-Fi to, and it took: one that differs from the
+    /// same again was changed by hand.
+    pub wifi_set: BTreeMap<InfrastructureId, HouseholdWifi>,
     /// What the router last set each adopted switch whose ports it sets itself to (#259), and how
     /// that went: `Err` with why, when it answered and failed.
     pub switches: BTreeMap<InfrastructureId, (PortsPlan, Result<(), String>)>,

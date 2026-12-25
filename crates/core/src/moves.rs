@@ -255,6 +255,7 @@ mod tests {
                     .collect(),
                 forwarding_table: true,
                 stations: vec![],
+                wifi_by_group: false,
                 vlans: None,
                 uplink: None,
                 guard: Default::default(),

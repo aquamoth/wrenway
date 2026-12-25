@@ -57,6 +57,8 @@
 //! untagged behind a switch, but alone on a port of a switch, or on the Wi-Fi of an access point, that
 //! has asked the appliance's RADIUS server (`asked_radius`, only ever a reported one): the plan has
 //! MAB there, or a VLAN per Wi-Fi client, so it is on its group's VLAN, strongly separated.
+//! So is a Wi-Fi client of an adopted access point that tells its Wi-Fi puts each on its group's VLAN
+//! without RADIUS ([`ItemReading::wifi_by_group`], #434).
 //! On a model without MAB, a RADIUS request for Wi-Fi says nothing about wired clients.
 //!
 //! **A Wi-Fi client an access point lists** with its signal ([`ItemReading::stations`], #155) is on
@@ -1301,9 +1303,11 @@ fn cut_off(facts: &Facts, wiring: &Wiring) -> CutOff {
     cut
 }
 
-/// A Wi-Fi client is on its group's VLAN once its access point has asked RADIUS.
+/// A Wi-Fi client is on its group's VLAN once its access point has asked RADIUS, or tells that its Wi-Fi
+/// is set so (#434).
 fn wifi_separation(facts: &Facts, id: &InfrastructureId) -> Separation {
-    if facts.asked_radius.contains_key(id) { Separation::Strong } else { Separation::Weak }
+    let by_group = facts.asked_radius.contains_key(id) || reading_of(facts, id).is_some_and(|r| r.wifi_by_group);
+    if by_group { Separation::Strong } else { Separation::Weak }
 }
 
 fn reading_of<'a>(facts: &Facts<'a>, id: &InfrastructureId) -> Option<&'a ItemReading> {
@@ -1655,6 +1659,7 @@ mod tests {
                 .collect(),
             forwarding_table: true,
             stations: vec![],
+            wifi_by_group: false,
             vlans: None,
             uplink: None,
             guard: Default::default(),
@@ -2428,6 +2433,33 @@ mod tests {
         assert_eq!(phone_on(false), (at(&cellar, None), Separation::Weak), "on the LAN untagged, as behind a hub");
         assert_eq!(phone_on(true), (at(&attic(), None), Separation::Strong), "and back");
     }
+
+    #[test]
+    fn a_phone_on_an_access_point_that_tells_its_wifi_is_by_group_is_strongly_separated_without_radius() {
+        use crate::readings::{ReadPort, Station};
+        let separation = |wifi_by_group: bool| {
+            let mut attic_reading = reading(1, &[(THE_APPLIANCE, 1)], &[]);
+            attic_reading.ports.push(ReadPort { port: 2, speed_mbps: Some(1000), both_can_mbps: None, wifi: false });
+            attic_reading.learned.push(crate::readings::Learned { hardware_address: LAPTOP.into(), port: 2 });
+            attic_reading.stations.push(Station { hardware_address: PHONE.into(), signal_dbm: -60 });
+            attic_reading.wifi_by_group = wifi_by_group;
+            let wiring = behind_port_3(
+                &[ATTIC_AP, PHONE, LAPTOP],
+                &[device("5", &[PHONE]), device("2", &[LAPTOP])],
+                &[(attic(), ATTIC_AP)],
+                &[(attic(), attic_reading)],
+            );
+            ["5", "2"].map(|id| wiring.attachments[&DeviceId(id.into())].separation)
+        };
+
+        assert_eq!(
+            separation(true),
+            [Separation::Strong, Separation::Weak],
+            "its cabled laptop is on the LAN untagged"
+        );
+        assert_eq!(separation(false), [Separation::Weak, Separation::Weak]);
+    }
+
     #[test]
     fn a_device_no_reported_switch_learned_is_on_the_switch_nearest_the_box() {
         // Its entry aged out of the hall switch's forwarding table.

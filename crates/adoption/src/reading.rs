@@ -24,6 +24,10 @@ pub struct ItemReading {
     pub forwarding_table: bool,
     /// An access point's Wi-Fi clients with their signal, where it lists them.
     pub stations: Vec<Station>,
+    /// Whether an access point's Wi-Fi puts each client on its group's VLAN, where it tells (#434):
+    /// one that asks the appliance's RADIUS server shows it that way too.
+    #[serde(default)]
+    pub wifi_by_group: bool,
     /// Each port's VLAN settings, by its number, where it tells them; `None` when it doesn't, so
     /// they can't be checked.
     pub vlans: Option<BTreeMap<u32, PortVlans>>,
