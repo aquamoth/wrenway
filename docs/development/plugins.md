@@ -15,9 +15,10 @@ It needs Linux, rootless podman, as building the image does, and `curl` and `tar
 Copy `plugins/example` to `plugins/<id>`, and add it to `members` and `default-members` in the repository's `Cargo.toml`. In the folder:
 
 - **`Cargo.toml`**: a package of any name, with one program of the same name. Its version is the plugin's: raise it for every version published.
-- **`plugin.json`**: the plugin's id, which is the folder's name, its name and one-line summary as the owner reads them, the version of the plugin interface it speaks (`wrenway_plugin::INTERFACE`), what it needs of the router ([below](#what-it-needs)), and its settings. The core draws and checks them; the plugin only gets their values.
+- **`plugin.json`**: the plugin's id, which is the folder's name, its name and one-line summary as the owner reads them, the version of the plugin interface it speaks, the lowest that has what it uses (`wrenway_plugin::INTERFACES`), what it needs of the router ([below](#what-it-needs)), and its settings. The core draws and checks them; the plugin only gets their values.
 - **The program** implements the `Plugin` trait (`crates/plugin`) and calls `run`. It keeps what it must remember in the folder `STATE_DIRECTORY` names, the only one it may write. A version leaves that data readable to the versions before it: test the new version, then the old, on the same folder.
 - **A plugin that needs something done elsewhere,** such as a sign-in, tells its steps with its status (`Step`; [`design/plugins.md`](../design/plugins.md#steps)). The example has some while **Ask me to sign in** is on.
+- **A plugin that has names refused** says so with its status (`Filter`; [`design/plugins.md`](../design/plugins.md#filters)), and speaks interface 3. `plugins/family-filter-hagezi` is one. Its `needs` count the router's resolver, which holds the lists.
 - **Rust alone.** The program is built static for musl, and there is no C compiler for arm64 in the container, so a crate that builds C code (`ring`) doesn't build.
 - **`downloads.json`**, only when it brings third-party programs (below).
 

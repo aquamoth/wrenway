@@ -8,7 +8,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wrenway_fakes::{makers::Makers, releases::Published as Releases};
+use wrenway_fakes::{makers::Makers, name_lists::NameLists, releases::Published as Releases};
 
 use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
@@ -203,6 +203,8 @@ pub struct World {
     releases: std::sync::OnceLock<Releases>,
     /// What the makers of switches and access points publish (`run --device-firmware`).
     makers: std::sync::OnceLock<Makers>,
+    /// The lists of names a plugin has refused, as their makers publish them (`run --name-lists`).
+    name_lists: std::sync::OnceLock<NameLists>,
 }
 
 #[derive(Debug)]
@@ -485,6 +487,7 @@ impl World {
             plugins: std::sync::OnceLock::new(),
             releases: std::sync::OnceLock::new(),
             makers: std::sync::OnceLock::new(),
+            name_lists: std::sync::OnceLock::new(),
         }
     }
 
@@ -1826,6 +1829,19 @@ impl World {
     pub fn publishes_device_firmware(&self, folder: &std::path::Path) -> std::io::Result<()> {
         let _ = self.makers.set(Makers::in_folder(folder)?);
         Ok(())
+    }
+
+    /// The lists of names are in `folder` from now on, each of a few made-up ones at first.
+    pub fn publishes_name_lists(&self, folder: &std::path::Path) -> std::io::Result<()> {
+        let lists = NameLists::in_folder(folder)?;
+        lists.family_filter(0)?;
+        let _ = self.name_lists.set(lists);
+        Ok(())
+    }
+
+    /// The lists of names; `None` before it has a folder for them.
+    pub fn name_lists(&self) -> Option<&NameLists> {
+        self.name_lists.get()
     }
 
     /// What the makers publish; `None` before it has a folder for it.

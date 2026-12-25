@@ -270,6 +270,10 @@ _Avoid_: store (taken by the core's database), registry, catalog, repository
 The calls by which the core asks a plugin which it is, configures it and asks how it is, `org.wrenway.Plugin1`. It has a version of its own, which decides whether a plugin fits an appliance.
 _Avoid_: API, SDK, plugin protocol
 
+**Filter**:
+What a plugin has the appliance refuse the devices of the access groups an owner chose, such as adult sites: names, most of them from **lists of names** the core fetches, and addresses. The appliance's own resolver goes by it; the plugin only says what to refuse. It holds whether the plugin runs or not.
+_Avoid_: block list (a list of names is one part of it), content filter, parental controls
+
 **Adoption driver**:
 The code that adopts one family of switch or access point models, through their own channels (SNMP, their web UI, their CLI), kept apart from the core, which knows no model and holds only what every adoption shares. Every adoption driver is meant to be an adoption plugin; until plugins can adopt, each is built into the appliance.
 _Avoid_: recipe, infrastructure adapter

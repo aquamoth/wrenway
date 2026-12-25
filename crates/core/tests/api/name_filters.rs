@@ -6,7 +6,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 use wrenway_fakes::{
-    name_lists::NameLists,
+    name_lists::{ADULT, NameLists, UNSAFE_SEARCH, VPN},
     plugins::{Listing, Program},
 };
 use wrenway_hal::{NameAnswer, mock::Call};
@@ -17,7 +17,6 @@ use crate::support::{PASSWORD, PluginBox, TestCore, eventually, lists_beside};
 
 const FILTER: &str = "/api/v1/plugins/family-filter-hagezi";
 const INSTALL: &str = "/api/v1/plugins/family-filter-hagezi/install";
-const ADULT: &str = "adult.example.com";
 
 /// A box with the family filter on offer, and its lists on the web: what outlives a core.
 struct Home {
@@ -32,16 +31,8 @@ impl Home {
         let web = lists_beside(&folder.path().join("name-lists"));
         let home = Home { plugins: PluginBox::new(), lists: NameLists::in_folder(&web).unwrap(), folder };
         home.plugins.published.lists(&Listing::FamilyFilter).unwrap();
-        home.fills_lists();
+        home.lists.family_filter(1).unwrap();
         home
-    }
-
-    /// Every list can be fetched: the one of adult sites has two names.
-    fn fills_lists(&self) {
-        let [adult, around, unsafe_search] = lists();
-        self.lists.has(&adult.urls[0], &[ADULT, "www.example.net"], 0).unwrap();
-        self.lists.has(&around.urls[0], &["vpn.example.com"], 0).unwrap();
-        self.lists.has(&unsafe_search.urls[0], &["search.example.com"], 0).unwrap();
     }
 
     fn db(&self) -> std::path::PathBuf {
@@ -97,8 +88,8 @@ async fn a_group_is_refused_what_the_lists_and_the_owner_say_and_no_other_group_
     let search = NameAnswer::Instead("forcesafesearch.google.com".into());
     for (name, answer) in [
         ("www.adult.example.com", NameAnswer::Refused),
-        ("vpn.example.com", NameAnswer::Refused),
-        ("search.example.com", NameAnswer::Refused),
+        (VPN, NameAnswer::Refused),
+        (UNSAFE_SEARCH, NameAnswer::Refused),
         ("example.com", NameAnswer::AsEver),
         ("www.google.com", search),
     ] {
@@ -107,10 +98,10 @@ async fn a_group_is_refused_what_the_lists_and_the_owner_say_and_no_other_group_
     }
 
     // The owner's own sites, and safe search off.
-    let own = json!({ "allowed": "example.net", "blocked": "games.example.org", "safe_search": false });
+    let own = json!({ "allowed": "adult.example", "blocked": "games.example.org", "safe_search": false });
     set(&core, own).await;
     refused(&core, "visitors", "games.example.org").await;
-    for name in ["www.example.net", "www.google.com", "search.example.com"] {
+    for name in ["site-1.adult.example", "www.google.com", UNSAFE_SEARCH] {
         assert_eq!(answered(&core, "visitors", name), NameAnswer::AsEver, "{name}");
     }
 
@@ -170,7 +161,7 @@ async fn a_start_without_the_internet_refuses_the_same_before_any_device_gets_th
     );
     assert!(filters < reachability, "{filters} {reachability}");
     let Call::ApplyNameFilters(first) = &calls[filters] else { unreachable!() };
-    for name in [ADULT, "games.example.org", "vpn.example.com"] {
+    for name in [ADULT, "games.example.org", VPN] {
         assert_eq!(first.answer("visitors", name), NameAnswer::Refused, "{name}");
     }
     assert_eq!(first.answer("home", ADULT), NameAnswer::AsEver);
@@ -189,11 +180,10 @@ async fn a_list_that_hasnt_come_is_told_and_fetched_until_it_has() {
     assert_eq!(answered(&core, "visitors", ADULT), NameAnswer::AsEver);
 
     // Its first address answers with a page, so the next is asked.
-    let [adult, around, unsafe_search] = lists();
-    home.lists.says(&adult.urls[0], "<html>\n<p>Moved</p>\n</html>").unwrap();
+    let [adult, ..] = lists();
+    home.lists.family_filter(0).unwrap();
     home.lists.has(&adult.urls[1], &[ADULT], 0).unwrap();
-    home.lists.has(&around.urls[0], &["vpn.example.com"], 0).unwrap();
-    home.lists.has(&unsafe_search.urls[0], &["search.example.com"], 0).unwrap();
+    home.lists.says(&adult.urls[0], "<html>\n<p>Moved</p>\n</html>").unwrap();
     refused(&core, "visitors", ADULT).await;
     at(&core, "on").await;
 }

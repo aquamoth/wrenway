@@ -21,7 +21,7 @@ import { ProgressRing } from '../ui/ProgressRing'
 import { useOpenSheet, type SheetProps } from '../ui/sheets'
 import { PluginSettings } from './PluginSettings'
 import { PluginSteps } from './PluginSteps'
-import { mainAction, PLUGIN_ICON, ruledOutLine, stateLine, UNDERWAY, versionLine } from './stage'
+import { listLine, mainAction, PLUGIN_ICON, ruledOutLine, stateLine, UNDERWAY, versionLine } from './stage'
 import { StatusText } from './StatusText'
 
 export function PluginSheet({ id, open, onClose }: SheetProps & { id: string }) {
@@ -89,14 +89,16 @@ function foot(plugin: Plugin, remove: () => void): Action[] {
   return actions
 }
 
-/** How it is, its version, and the plugin that took its place, if one did, which opens over this one. */
+/** How it is, its version, the list it has the router refuse, and the plugin that took its place, if one did, which opens over this one. */
 function PluginDetails({ plugin }: { plugin: Plugin }) {
   const openSheet = useOpenSheet()
   const { successor } = plugin.status
+  const list = listLine(plugin)
   const rows: [string, ReactNode][] = [
     ['State', <Value><StatusText line={stateLine(plugin)} /></Value>],
     ['Version', <Value><StatusText line={versionLine(plugin)} /></Value>],
   ]
+  if (list) rows.push(['List', <Value>{list}</Value>])
   if (successor) {
     rows.push([
       'Replaced by',

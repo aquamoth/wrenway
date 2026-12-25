@@ -8,7 +8,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use wrenway_plugin_family_filter_hagezi as family_filter;
+
 use crate::makers::file_of;
+
+/// A name on the list of adult sites, one on that of ways around a filter, and a search engine without safe
+/// search, as [`NameLists::family_filter`] has them.
+pub const ADULT: &str = "adult.example.com";
+pub const VPN: &str = "vpn.example.com";
+pub const UNSAFE_SEARCH: &str = "search.example.com";
 
 /// The folder.
 #[derive(Debug, Clone)]
@@ -26,6 +34,14 @@ impl NameLists {
 
     pub fn folder(&self) -> &Path {
         &self.0
+    }
+
+    /// Every list of the family filter's, with a name each, and `made_up` more adult sites.
+    pub fn family_filter(&self, made_up: usize) -> io::Result<()> {
+        let [adult, around, unsafe_search] = family_filter::lists();
+        self.has(&adult.urls[0], &[ADULT], made_up)?;
+        self.has(&around.urls[0], &[VPN], 0)?;
+        self.has(&unsafe_search.urls[0], &[UNSAFE_SEARCH], 0)
     }
 
     /// The list at `address` has `names` from now on, and as many made-up ones more as `made_up` says.

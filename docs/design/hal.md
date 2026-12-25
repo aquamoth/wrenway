@@ -289,7 +289,6 @@ None of this is needed in the first version, but the hooks must leave room for i
 - sets the HAL owns and fills at runtime, such as addresses learnt from DNS answers;
 - ways in from the internet (port forwards, exposed services) with a registry of who uses which port;
 - an inspect hook for intrusion prevention, which lets traffic through when the inspector fails;
-- block lists handed over as DNS data;
 - discovery (mDNS and the like) between access groups in the reachability matrix;
 - plugins that truly need privileges, with extra warnings for the owner at install time;
 - a hardware watchdog.

@@ -141,9 +141,43 @@ A plugin that is set up in several places, as a VPN is, tells its **steps** with
 - **They are the plugin's word,** worked out from what it sees each time it is asked: nobody ticks a step off, and the core keeps none.
 - **A router from before them** shows the status alone, so its text and link must do without the steps.
 
+## Filters
+
+A plugin may have the router refuse names to some access groups ([#383](https://github.com/aquamoth/wrenway/issues/383), [ADR 0024](../adr/0024-a-plugin-names-what-to-filter-and-the-router-filters.md)). It says so with its status, in `filter`:
+
+| Part | What it says |
+| --- | --- |
+| `groups` | which of its settings has the access groups it is for |
+| `lists` | the lists of names to refuse, at most 10, each with the `https` addresses it is at, tried in order |
+| `refused`, `allowed` | names of its own, such as those an owner wrote: refused, or answered whatever a list says |
+| `instead` | names answered as another, such as a search engine's as its safe one |
+| `unreachable` | addresses those groups can't reach, such as those of public resolvers |
+
+A name stands for all under it, and the nearest one decides. **The plugin filters nothing itself**, and hears of no lookup. Nobody does: the router keeps no attempt.
+
+**The core fetches the lists** once a group is chosen, each night after that, and by day when one is three days old. A list has a name on each line; what comes instead of one, such as a web page, isn't used, and the next address is tried. All of a filter's lists together have at most a million names. They are files beside the core's store, erased by a factory reset, and gone from the disk when the plugin is erased.
+
+**What holds when:**
+
+| When | What is refused |
+| --- | --- |
+| The plugin stops, hangs or is updated | the same as before |
+| A group is chosen or taken away while it doesn't run | goes by the setting, at once: the core knows which setting it is |
+| A list can't be fetched again, or what came isn't one | the last good one |
+| The first list hasn't come | the plugin's own names alone, and the pages say so |
+| The router starts, with or without the internet | the same as before, from before any device gets through |
+| The resolver can't take it | what it took last; it is tried again, and the pages say so |
+| The plugin is removed, or no group is chosen | nothing |
+
+**What the owner sees** is the router's word, since the plugin can't know: its State is "Fetching the list…", "The list couldn't be fetched" or "The list couldn't be used" until all of it holds, and then what the plugin says, such as "On for Kids". Under it is the list, with how many sites it has and from which day. A filtered group's sheet has a row with the plugin's name, and what is wrong while something is; a tap opens the plugin.
+
+**A plugin that filters counts the resolver's memory as its own** in what it says it needs: about 0.55 MiB for each thousand names.
+
+**Family filter (HaGeZi)** is the first (`plugins/family-filter-hagezi`). It refuses adult sites and the ways around it, which are resolvers over HTTPS, VPNs, proxies and Tor, by [HaGeZi's lists](https://github.com/hagezi/dns-blocklists). Safe search is a switch: Google, Bing and DuckDuckGo answer with theirs, and search engines without one are refused. An owner writes sites that are always allowed, a VPN too, or also blocked.
+
 ## Versions
 
-- **The plugin interface** is at version 2: version 1, and a manifest that says what the plugin needs, which a router of version 1 would pass over. Within a version there are only additions that an older router or plugin passes over: new optional fields and new calls. A new kind of setting or of need, or a new way for a plugin to be (`Health`), raises the version, for an older router couldn't read either. A router offers the versions it knows; the index tells which a plugin needs, and one that doesn't fit isn't offered.
+- **The plugin interface** is at version 3. Version 2 is version 1 and a manifest that says what the plugin needs, and version 3 is that and a status that says what to filter: a router of the version before would pass either over. Within a version there are only additions that an older router or plugin passes over: new optional fields and new calls. A new kind of setting or of need, or a new way for a plugin to be (`Health`), raises the version, for an older router couldn't read either. A router offers the versions it knows; the index tells which a plugin needs, and one that doesn't fit isn't offered.
 - **After an upgrade of Wrenway** a plugin whose interface version is gone is fetched again in one that fits, by itself. A plugin needs nothing else of the image, so nothing else ties the two. The first Wrenway that drops an interface version must, before it is installed, fetch the versions that fit and name the plugins that have none: not built, since every version there was is still taken ([#409](https://github.com/aquamoth/wrenway/issues/409)).
 
 ## Left for later
@@ -154,7 +188,7 @@ A plugin that is set up in several places, as a VPN is, tells its **steps** with
 - **A quota on each plugin's data,** in bytes and inodes. systemd sets one from version 258 (`StateDirectoryQuota=`); Debian 13 has 257.
 - **A word to a plugin before Remove,** so that it can sign the router out where the owner signed it in. Tailscale's leaves a machine in the owner's list, which the owner deletes there.
 - **The devices outside in the web UI.** What comes in through Tailscale is the router's own traffic, in no access group.
-- **What later plugins need from the firewall:** ways in from the internet with a port registry ([#377](https://github.com/aquamoth/wrenway/issues/377)), runtime sets, an inspect hook, block lists as DNS data, a certificate store.
+- **What later plugins need from the firewall:** ways in from the internet with a port registry ([#377](https://github.com/aquamoth/wrenway/issues/377)), runtime sets, an inspect hook, a certificate store.
 - **Third-party plugins**, and the owner approving their keys. Whether what guards against mistakes is enough for them is decided then.
 - **Installing from a file.**
 - **A plugin's data in a backup** of everything ([#400](https://github.com/aquamoth/wrenway/issues/400)).

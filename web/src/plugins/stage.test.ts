@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Plugin } from '../api/client'
-import { isWithoutList, mainAction, noOffers, rowLine, ruledOutLine, sections, stateLine, versionLine } from './stage'
+import { filtersOf, isWithoutList, listLine, mainAction, noOffers, rowLine, ruledOutLine, sections, stateLine, versionLine } from './stage'
 
 type Status = Plugin['status']
 
@@ -31,6 +31,9 @@ const plugin = (status: Partial<Status> = {}, installed = true): Plugin => ({
 })
 const says = (health: 'well' | 'attention' | 'problem', text: string | null) => plugin({ says: { health, text, link: null, steps: [] } })
 const onOffer = (status: Partial<Status> = {}) => plugin({ stage: 'on_offer', version: null, ...status }, false)
+type Filter = NonNullable<Status['filter']>
+const filters = (stage: Filter['stage'], status: Partial<Status> = {}): Plugin =>
+  plugin({ ...says('well', 'On for Kids').status, filter: { stage, groups: stage === 'off' ? [] : ['kids'], names: 1234, fetched: '2030-01-07T03:00:00Z' }, ...status })
 
 describe('stateLine', () => {
   it('has a line for each stage', () => {
@@ -61,6 +64,32 @@ describe('stateLine', () => {
     expect(waits('room', 'updating')).toEqual({ tone: 'bad', text: 'The disk is full' })
     expect(waits('wrenway_trial').text).toBe("Waiting for Wrenway's trial to end")
     expect(waits('hardware', 'starting').text, 'the box itself is only starting').toBe('Starting…')
+  })
+})
+
+describe('a filter', () => {
+  it('has the router’s word on what doesn’t hold yet win over the plugin’s', () => {
+    expect(stateLine(filters('on'))).toEqual({ tone: 'good', text: 'On for Kids' })
+    expect(stateLine(filters('fetching'))).toEqual({ tone: 'busy', text: 'Fetching the list…' })
+    expect(stateLine(filters('not_fetched'))).toEqual({ tone: 'attention', text: "The list couldn't be fetched" })
+    expect(stateLine(filters('not_taken'))).toEqual({ tone: 'bad', text: "The list couldn't be used" })
+    expect(stateLine(filters('fetching', { stage: 'not_working' })).text).toBe('Not working')
+    expect(stateLine(filters('off', { says: { health: 'attention', text: 'Choose the access groups', link: null, steps: [] } })).text).toBe('Choose the access groups')
+  })
+
+  it('tells its list while it holds, whether the plugin runs or not', () => {
+    expect(listLine(filters('on'))).toMatch(/^1.234 sites, .*2030/)
+    expect(listLine(filters('on', { stage: 'not_working' }))).not.toBeNull()
+    expect(listLine(filters('fetching'))).toBeNull()
+    expect(listLine(filters('off'))).toBeNull()
+    expect(listLine(plugin())).toBeNull()
+  })
+
+  it('is on the page of each group it is for', () => {
+    const all = [plugin(), filters('not_fetched')]
+    expect(filtersOf(all, 'kids').map(({ trouble }) => trouble?.text)).toEqual(["The list couldn't be fetched"])
+    expect(filtersOf([filters('on')], 'kids')[0]?.trouble).toBeNull()
+    expect(filtersOf(all, 'home')).toEqual([])
   })
 })
 
