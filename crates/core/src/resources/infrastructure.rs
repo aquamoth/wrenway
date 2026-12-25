@@ -384,16 +384,14 @@ pub enum CheckReason {
 pub enum UntestedKind {
     /// Its model matches a driver family, but wasn't tested itself.
     UntestedModel,
-    /// Its firmware version isn't among those tested for this model.
-    UntestedFirmware,
 }
 
-/// Warning for an untested model or firmware offered with an explicit go-ahead.
+/// Warning for an untested model offered with an explicit go-ahead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct UntestedAdoption {
     pub kind: UntestedKind,
     /// Plain one-line warning for the owner.
-    #[schema(example = "Untested firmware (V2.80): adopt anyway, or set it up by hand.")]
+    #[schema(example = "Untested model: adopt anyway, or set it up by hand.")]
     pub warning: String,
 }
 
@@ -420,8 +418,8 @@ pub struct Adoption {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ports: Option<PortsStatus>,
     pub state: AdoptionState,
-    /// Present when the model or firmware wasn't tested for adoption: the owner must confirm
-    /// explicitly (`confirm_untested: true`) to proceed.
+    /// Present when the model wasn't tested for adoption: the owner must confirm explicitly
+    /// (`confirm_untested: true`) to proceed. Its firmware never asks for it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub untested: Option<UntestedAdoption>,
     /// An adoption that changed it didn't finish: it has the password the router set, or still its

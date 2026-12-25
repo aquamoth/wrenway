@@ -2001,7 +2001,7 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by\nhand. Offered for a trusted device reached by cable whose model has a registered driver and is\nat its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).\nModels or firmware not yet tested carry `status.adoption.untested` and require\n`{ \"confirm_untested\": true }`.",
+        "summary": "Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by\nhand. Offered for a trusted device reached by cable whose model has a registered driver and is\nat its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).\nModels not yet tested carry `status.adoption.untested` and require\n`{ \"confirm_untested\": true }`.",
         "description": "It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step\n(`status.steps`, `status.step`, `status.step_label`), committing only once the device answers\non the management network. A step that fails stops it with why (`status.error`) and recovers\nwhere the driver can. Once adopted, the router keeps the admin password it gave it\n(`GET /infrastructure/{id}/admin-password`), and checks it.\n\n**Try again** (#258): where the last adoption failed after it changed the device\n(`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label\npassword needed: a step `resume` (\"Sign in again\") signs in with the admin password that\nadoption set, wherever the router knew the device, and the steps it finds done on the device are\nskipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't\nrecognise, or a step that may have run be neither readable nor safe to repeat, it stops there and\nisn't offered again: a factory reset is the way out.",
         "operationId": "adopt",
         "parameters": [
@@ -2016,7 +2016,7 @@
           }
         ],
         "requestBody": {
-          "description": "Optional confirmation for an untested model or firmware, and the password on its label where it asks for one",
+          "description": "Optional confirmation for an untested model, and the password on its label where it asks for one",
           "content": {
             "application/json": {
               "schema": {
@@ -2063,7 +2063,7 @@
             }
           },
           "422": {
-            "description": "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)",
+            "description": "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4631,7 +4631,7 @@
         "properties": {
           "confirm_untested": {
             "type": "boolean",
-            "description": "Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set)."
+            "description": "Explicit go-ahead for an untested model (`status.adoption.untested` is set)."
           },
           "label_password": {
             "type": [
@@ -4731,7 +4731,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/UntestedAdoption",
-                "description": "Present when the model or firmware wasn't tested for adoption: the owner must confirm\nexplicitly (`confirm_untested: true`) to proceed."
+                "description": "Present when the model wasn't tested for adoption: the owner must confirm explicitly\n(`confirm_untested: true`) to proceed. Its firmware never asks for it."
               },
               {
                 "type": "null"
@@ -12216,7 +12216,7 @@
       },
       "UntestedAdoption": {
         "type": "object",
-        "description": "Warning for an untested model or firmware offered with an explicit go-ahead.",
+        "description": "Warning for an untested model offered with an explicit go-ahead.",
         "required": [
           "kind",
           "warning"
@@ -12228,7 +12228,7 @@
           "warning": {
             "type": "string",
             "description": "Plain one-line warning for the owner.",
-            "example": "Untested firmware (V2.80): adopt anyway, or set it up by hand."
+            "example": "Untested model: adopt anyway, or set it up by hand."
           }
         }
       },
@@ -12236,8 +12236,7 @@
         "type": "string",
         "description": "Why an offered adoption is untested and needs an explicit go-ahead.",
         "enum": [
-          "untested_model",
-          "untested_firmware"
+          "untested_model"
         ]
       },
       "Upgrade": {

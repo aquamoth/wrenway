@@ -247,24 +247,16 @@ impl ModelSpec {
         self.pattern.matches(model)
     }
 
-    /// Whether this entry and `firmware` (if read) represent a confirmed model at a confirmed
-    /// firmware version, a confirmed model at an untested firmware version, or an untested sibling
-    /// model. When `deferred` is true and no firmware could be read before sign-in, a confirmed
-    /// model is offered without a firmware warning (its pages/commands are still checked before
-    /// the first write); an untested sibling model still reports [`ModelSupport::UntestedModel`].
-    pub fn support(&self, firmware: Option<&str>, deferred: bool) -> ModelSupport {
-        if self.confirmed_firmware.is_empty() {
-            return ModelSupport::UntestedModel;
-        }
-        let Some(firmware) = firmware else {
-            return if deferred { ModelSupport::Confirmed } else { ModelSupport::UntestedFirmware };
-        };
+    /// Whether its driver was tested on a real unit of it, at any firmware version: it is adopted
+    /// then on every other one too (#449). Its driver stops at whatever it doesn't recognise there.
+    pub fn is_confirmed(&self) -> bool {
+        !self.confirmed_firmware.is_empty()
+    }
+
+    /// Whether `firmware` is a version its driver was tested with on a real unit of it.
+    pub fn tested_with(&self, firmware: &str) -> bool {
         let version = firmware_token(firmware);
-        if self.confirmed_firmware.iter().any(|tested| tested == version) {
-            ModelSupport::Confirmed
-        } else {
-            ModelSupport::UntestedFirmware
-        }
+        self.confirmed_firmware.iter().any(|tested| tested == version)
     }
 }
 
@@ -302,18 +294,6 @@ impl ModelPattern {
             }
         }
     }
-}
-
-/// Whether a matched model and its firmware were tested on a real unit (see `CONTEXT.md`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelSupport {
-    /// Confirmed model at a confirmed firmware version: offered without a warning.
-    Confirmed,
-    /// Confirmed model running a firmware version not yet tested on a real unit.
-    UntestedFirmware,
-    /// Untested sibling model (not yet tested on a real unit at any firmware version).
-    UntestedModel,
 }
 
 /// Whether a model is known to support wired MAC authentication (MAB).
@@ -369,19 +349,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn model_support_distinguishes_confirmed_untested_firmware_and_untested_siblings() {
+    fn a_model_is_confirmed_whatever_its_firmware_and_tested_with_the_versions_it_lists() {
         let confirmed = ModelSpec::confirmed(ModelPattern::exact("Example-10"), DeviceKind::Switch, &["V2.90(AAZI.3)"]);
-        assert_eq!(confirmed.support(Some("V2.90(AAZI.3) | 10/05/2026"), false), ModelSupport::Confirmed);
-        assert_eq!(confirmed.support(Some("V2.90(AAZI.3)"), false), ModelSupport::Confirmed);
-        assert_eq!(confirmed.support(Some("V2.80(AAZI.0) | 01/02/2024"), false), ModelSupport::UntestedFirmware);
-        assert_eq!(confirmed.support(None, false), ModelSupport::UntestedFirmware);
-        assert_eq!(confirmed.support(None, true), ModelSupport::Confirmed);
+        assert!(confirmed.is_confirmed());
+        assert!(confirmed.tested_with("V2.90(AAZI.3) | 10/05/2026"));
+        assert!(confirmed.tested_with("V2.90(AAZI.3)"));
+        assert!(!confirmed.tested_with("V2.80(AAZI.0) | 01/02/2024"));
 
         let sibling = ModelSpec::untested_sibling(ModelPattern::prefix("Example-"), DeviceKind::Switch);
         assert!(sibling.matches("example-24"));
-        assert_eq!(sibling.support(Some("V2.90(AAZI.3)"), false), ModelSupport::UntestedModel);
-        assert_eq!(sibling.support(None, false), ModelSupport::UntestedModel);
-        assert_eq!(sibling.support(None, true), ModelSupport::UntestedModel);
+        assert!(!sibling.is_confirmed() && !sibling.tested_with("V2.90(AAZI.3)"));
     }
 
     #[test]

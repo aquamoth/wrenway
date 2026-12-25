@@ -5,8 +5,7 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use tokio::net::{TcpListener, UdpSocket};
 use wrenway_adoption::{
-    AdoptionPlan, Catalog, Credentials, Driver, MacAuthSupport, ModelSupport, Reach, ReadAuth, Resumed, Timing,
-    WebPorts,
+    AdoptionPlan, Catalog, Credentials, Driver, MacAuthSupport, Reach, ReadAuth, Resumed, Timing, WebPorts,
 };
 use wrenway_fakes::gs1900::{FACTORY_PASSWORD, Fault, Gs1900 as Fake, TESTED_FIRMWARE};
 use wrenway_snmp::{Access, in_list};
@@ -82,14 +81,13 @@ fn manifest_declares_confirmed_model_and_untested_siblings() {
         assert_eq!(catalog.mac_authentication(Some(model)), MacAuthSupport::Unsupported, "{model}");
     }
     let (_, spec) = catalog.lookup(Some("GS1900-10HP")).unwrap();
-    assert_eq!(spec.support(Some("V2.90(AAZI.3) | 10/05/2026"), false), ModelSupport::Confirmed);
-    assert_eq!(spec.support(Some("V2.80(AAZI.0) | 01/02/2024"), false), ModelSupport::UntestedFirmware);
-    assert_eq!(spec.support(Some("V2.90(AAHH.3) | 10/05/2026"), false), ModelSupport::UntestedFirmware);
+    assert!(spec.is_confirmed() && spec.tested_with("V2.90(AAZI.3) | 10/05/2026"));
+    assert!(!spec.tested_with("V2.90(AAHH.3) | 10/05/2026"), "another model's");
     assert_eq!(catalog.lldp_numeric_ports(Some("GS1900-10HP")), Some(10));
     assert_eq!(spec.steps.len(), 7);
 
     let (_, sibling) = catalog.lookup(Some("GS1900-24E")).unwrap();
-    assert_eq!(sibling.support(Some("V2.90(AAZI.3)"), false), ModelSupport::UntestedModel);
+    assert!(!sibling.is_confirmed());
     assert_eq!(catalog.lldp_numeric_ports(Some("GS1900-24E")), None);
 }
 

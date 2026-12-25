@@ -170,7 +170,7 @@ async fn watch(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Res
 #[derive(Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdoptRequest {
-    /// Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set).
+    /// Explicit go-ahead for an untested model (`status.adoption.untested` is set).
     #[serde(default)]
     pub confirm_untested: bool,
     /// The password on the device's label, for a model whose adoption asks for it
@@ -191,7 +191,7 @@ impl std::fmt::Debug for AdoptRequest {
 /// Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
 /// hand. Offered for a trusted device reached by cable whose model has a registered driver and is
 /// at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
-/// Models or firmware not yet tested carry `status.adoption.untested` and require
+/// Models not yet tested carry `status.adoption.untested` and require
 /// `{ "confirm_untested": true }`.
 ///
 /// It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
@@ -212,12 +212,12 @@ impl std::fmt::Debug for AdoptRequest {
     path = "/infrastructure/{id}/adopt",
     tag = "infrastructure",
     params(("id" = String, Path, description = "The switch's or access point's id")),
-    request_body(content = Option<AdoptRequest>, description = "Optional confirmation for an untested model or firmware, and the password on its label where it asks for one"),
+    request_body(content = Option<AdoptRequest>, description = "Optional confirmation for an untested model, and the password on its label where it asks for one"),
     responses(
         (status = 202, description = "The adoption, running", body = Job),
         (status = 404, body = ApiError),
         (status = 409, description = "An adoption runs already (`adopting`)", body = ApiError),
-        (status = 422, description = "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)", body = ApiError)
+        (status = 422, description = "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)", body = ApiError)
     )
 )]
 async fn adopt(

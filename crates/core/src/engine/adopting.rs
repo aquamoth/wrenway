@@ -161,7 +161,7 @@ impl Engine {
     /// using the steps declared by its driver. Refused for one that doesn't exist (404), one that
     /// waits while the router finds where it, or another on its box port, is cabled (422 `placing`),
     /// one farther from the router than a device not adopted or set up yet, naming that one (422
-    /// `out_of_order`, #221), an untested model or firmware without `confirm_untested: true` (422
+    /// `out_of_order`, #221), an untested model without `confirm_untested: true` (422
     /// `confirm_untested`), one not offered for adoption, with why (422 `not_adoptable`), while no
     /// HAL is connected (422 `no_hal`), and while another adoption runs (409 `adopting`).
     pub async fn adopt(

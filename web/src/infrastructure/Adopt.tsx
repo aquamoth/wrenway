@@ -2,9 +2,8 @@
 // factory-fresh device up itself, rather than the owner by hand. The core supplies the state, the
 // steps and any warning. What the owner needs to know before the tap stands right above the button.
 //
-// - **Adopt**, or Adopt anyway after a warning for an untested model or firmware, under a field for
-//   the password on its label when the model asks for it (`adoption.asks_label_password`): used once,
-//   to sign in.
+// - **Adopt**, or Adopt anyway after a warning for an untested model, under a field for the password on
+//   its label when the model asks for it (`adoption.asks_label_password`): used once, to sign in.
 // - **Try again** (#258), in place of Adopt after a failure the router can pick up from
 //   (`adoption.retry`): it signs in with the password it set and goes on from where it failed. The
 //   label field stays, sent only when filled in. The sheet says what failed.

@@ -678,7 +678,7 @@ export interface paths {
          * Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
          *     hand. Offered for a trusted device reached by cable whose model has a registered driver and is
          *     at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
-         *     Models or firmware not yet tested carry `status.adoption.untested` and require
+         *     Models not yet tested carry `status.adoption.untested` and require
          *     `{ "confirm_untested": true }`.
          * @description It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
          *     (`status.steps`, `status.step`, `status.step_label`), committing only once the device answers
@@ -1831,7 +1831,7 @@ export interface components {
         };
         /** @description Optional body for `POST /infrastructure/{id}/adopt`. */
         AdoptRequest: {
-            /** @description Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set). */
+            /** @description Explicit go-ahead for an untested model (`status.adoption.untested` is set). */
             confirm_untested?: boolean;
             /**
              * @description The password on the device's label, for a model whose adoption asks for it
@@ -5064,12 +5064,12 @@ export interface components {
             /** @description Bytes sent to the internet; on a port, bytes the port sent. */
             sent_bytes: number[];
         };
-        /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
+        /** @description Warning for an untested model offered with an explicit go-ahead. */
         UntestedAdoption: {
             kind: components["schemas"]["UntestedKind"];
             /**
              * @description Plain one-line warning for the owner.
-             * @example Untested firmware (V2.80): adopt anyway, or set it up by hand.
+             * @example Untested model: adopt anyway, or set it up by hand.
              */
             warning: string;
         };
@@ -5077,7 +5077,7 @@ export interface components {
          * @description Why an offered adoption is untested and needs an explicit go-ahead.
          * @enum {string}
          */
-        UntestedKind: "untested_model" | "untested_firmware";
+        UntestedKind: "untested_model";
         /** @description Which upgrade file to upgrade from. */
         Upgrade: {
             /**
@@ -7060,7 +7060,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Optional confirmation for an untested model or firmware, and the password on its label where it asks for one */
+        /** @description Optional confirmation for an untested model, and the password on its label where it asks for one */
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["AdoptRequest"] | null;
@@ -7093,7 +7093,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
+            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

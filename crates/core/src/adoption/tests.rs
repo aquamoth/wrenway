@@ -190,7 +190,7 @@ fn nothing_else_is_offered() {
 }
 
 #[test]
-fn one_not_fresh_needs_a_factory_reset_and_untested_firmware_or_sibling_is_offered_with_a_warning() {
+fn one_not_fresh_needs_a_factory_reset_and_an_untested_sibling_alone_is_offered_with_a_warning() {
     let state = State::default();
     let not_fresh =
         shown(switch(MODEL), &state, &surveyed(Err("It isn't at its factory settings.".into()), Some(FIRMWARE)));
@@ -201,13 +201,13 @@ fn one_not_fresh_needs_a_factory_reset_and_untested_firmware_or_sibling_is_offer
     );
     assert!(!not_fresh.status.adoptable);
 
-    let untested = shown(switch(MODEL), &state, &surveyed(Ok(()), Some("V2.80(TEST.1) | 01/02/2024")));
-    let adoption = untested.status.adoption.unwrap();
-    assert_eq!(adoption.state, AdoptionState::Offered);
-    let warning = adoption.untested.expect("untested firmware warning");
-    assert_eq!(warning.kind, UntestedKind::UntestedFirmware);
-    assert_eq!(warning.warning, "Untested firmware (V2.80(TEST.1)): adopt anyway, or set it up by hand.");
-    assert!(untested.status.adoptable);
+    // On any firmware, read or not (#449).
+    for firmware in [Some(FIRMWARE), Some("V2.80(TEST.1) | 01/02/2024"), Some("V9.10(TEST.1)"), None] {
+        let offered = shown(switch(MODEL), &state, &surveyed(Ok(()), firmware));
+        let adoption = offered.status.adoption.unwrap();
+        assert_eq!((adoption.state, adoption.untested), (AdoptionState::Offered, None), "{firmware:?}");
+        assert!(offered.status.adoptable);
+    }
 
     let sibling = shown(switch(SIBLING), &state, &surveyed(Ok(()), Some(FIRMWARE)));
     let sibling_adoption = sibling.status.adoption.as_ref().unwrap();

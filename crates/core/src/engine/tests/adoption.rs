@@ -1,5 +1,5 @@
 //! The engine's tests: adoption (#205). A device is offered only when it may be; untested models
-//! and firmware are offered with a warning and need an explicit go-ahead; an adoption runs its
+//! are offered with a warning and need an explicit go-ahead; an adoption runs its
 //! driver's declared steps in order and commits only at its end; one that fails at any step stops
 //! there, saves nothing and recovers; a non-SNMP access point driver fits with no SNMP reader and
 //! no switch steps; and the admin password it picks is kept but never logged.
@@ -247,10 +247,10 @@ impl Session for FakeSession {
 /// An engine that found a factory GS1900 on the box's port 3, with a desktop behind it on its port
 /// 1 and the tablet alone on the box's port 2 (which it learned on its uplink, port 8), and read it:
 /// trusted, reached by cable. Gives the switch's id.
-async fn a_factory_switch(fresh: bool, model: &str, firmware: &str) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
+async fn a_factory_switch(fresh: bool, model: &str) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
     let bench = Arc::new(Bench {
         fresh: Mutex::new(fresh),
-        firmware: Mutex::new(firmware.into()),
+        firmware: Mutex::new(FIRMWARE.into()),
         model: Mutex::new(model.into()),
         ..Bench::default()
     });
@@ -267,7 +267,7 @@ async fn a_factory_switch(fresh: bool, model: &str, firmware: &str) -> (Arc<Engi
 }
 
 async fn a_factory_gs1900(fresh: bool) -> (Arc<Engine>, Arc<Bench>, InfrastructureId) {
-    a_factory_switch(fresh, "GS1900-10HP", FIRMWARE).await
+    a_factory_switch(fresh, "GS1900-10HP").await
 }
 
 fn adoption_of(engine: &Engine, id: &InfrastructureId) -> Option<Box<crate::resources::Adoption>> {
@@ -304,24 +304,19 @@ pub(super) async fn a_trusted_cabled_gs1900_at_its_factory_settings_is_offered_a
 }
 
 #[tokio::test]
-pub(super) async fn untested_model_and_firmware_require_explicit_go_ahead_then_adopt() {
-    for (model, firmware, kind) in [
-        ("GS1900-10HP", "V2.80(AAZI.1) | 01/02/2024", UntestedKind::UntestedFirmware),
-        ("GS1900-24", FIRMWARE, UntestedKind::UntestedModel),
-    ] {
-        let (engine, _, id) = a_factory_switch(true, model, firmware).await;
-        let adoption = adoption_of(&engine, &id).expect("offered with warning");
-        assert_eq!(adoption.state, AdoptionState::Offered);
-        assert_eq!(adoption.untested.as_ref().map(|u| u.kind), Some(kind));
+pub(super) async fn an_untested_model_requires_an_explicit_go_ahead_then_adopts() {
+    let (engine, _, id) = a_factory_switch(true, "GS1900-24").await;
+    let adoption = adoption_of(&engine, &id).expect("offered with warning");
+    assert_eq!(adoption.state, AdoptionState::Offered);
+    assert_eq!(adoption.untested.as_ref().map(|u| u.kind), Some(UntestedKind::UntestedModel));
 
-        let refused = engine.adopt(&id, None, false).await.unwrap_err();
-        assert!(matches!(refused, Error::Refused(ref r) if r.code() == "confirm_untested"), "{refused:?}");
+    let refused = engine.adopt(&id, None, false).await.unwrap_err();
+    assert!(matches!(refused, Error::Refused(ref r) if r.code() == "confirm_untested"), "{refused:?}");
 
-        let job = engine.adopt(&id, None, true).await.unwrap();
-        let job = ended(&engine, &job.id).await;
-        assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
-        assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopted);
-    }
+    let job = engine.adopt(&id, None, true).await.unwrap();
+    let job = ended(&engine, &job.id).await;
+    assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
+    assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopted);
 }
 
 #[tokio::test]

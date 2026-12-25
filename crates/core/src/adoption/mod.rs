@@ -20,9 +20,9 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
     DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ManagedOn,
-    ModelPattern, ModelSpec, ModelSupport, MovedStation, PlacedStation, PortsApplied, PortsPlan, PortsSupport,
-    RadiusServer, Reach, ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey,
-    Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, form, http,
+    ModelPattern, ModelSpec, MovedStation, PlacedStation, PortsApplied, PortsPlan, PortsSupport, RadiusServer, Reach,
+    ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch,
+    WebPorts, WifiApplied, WifiCapabilities, form, http,
 };
 
 use crate::{
@@ -715,23 +715,12 @@ fn adoption_of(
             (None, None) => None,
         };
     };
-    let untested = match matched.map(|(_, spec)| spec.support(survey.firmware.as_deref(), survey.deferred)) {
-        Some(ModelSupport::Confirmed) => None,
-        Some(ModelSupport::UntestedModel) => Some(UntestedAdoption {
-            kind: UntestedKind::UntestedModel,
-            warning: "Untested model: adopt anyway, or set it up by hand.".into(),
-        }),
-        Some(ModelSupport::UntestedFirmware) | None => {
-            let warning = match survey.firmware.as_deref() {
-                Some(firmware) => {
-                    let version = firmware.split('|').next().unwrap_or(firmware).trim();
-                    format!("Untested firmware ({version}): adopt anyway, or set it up by hand.")
-                }
-                None => "Untested firmware: adopt anyway, or set it up by hand.".into(),
-            };
-            Some(UntestedAdoption { kind: UntestedKind::UntestedFirmware, warning })
-        }
-    };
+    // Its model alone: whatever its firmware, its driver stops by itself at what it doesn't
+    // recognise (#449).
+    let untested = matched.filter(|(_, spec)| !spec.is_confirmed()).map(|_| UntestedAdoption {
+        kind: UntestedKind::UntestedModel,
+        warning: "Untested model: adopt anyway, or set it up by hand.".into(),
+    });
     let reachable = item.status.ip_address.is_some() || adoptions.at_factory.contains_key(&hardware_address);
     match (&survey.fresh, failed, adopted) {
         (Ok(()), failed, _) if reachable && survey.deferred => {
