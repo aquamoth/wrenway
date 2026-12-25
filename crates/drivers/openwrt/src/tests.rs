@@ -861,16 +861,19 @@ async fn set(bench: &Bench, reach: &Reach, house: &HouseholdWifi) -> WifiApplied
 }
 
 #[tokio::test]
-async fn with_the_factory_wpad_each_station_is_put_on_its_groups_vlan_by_a_list_and_any_other_on_untrusteds() {
+async fn with_the_factory_wpad_each_station_is_put_on_its_groups_vlan_by_wifi_station_and_any_other_on_untrusteds() {
     let (bench, reach) = an_access_point().await;
     let network = |option: &str| bench.device.running("wireless", "default_radio0", option);
 
     let applied = set(&bench, &reach, &house(&[(TABLET, 20), (PHONE, 10)])).await;
 
     assert_eq!(applied, WifiApplied { changed: true, group_vlans: true, fast_handover: true });
-    assert_eq!(network("maclist"), Some(json!([format!("{PHONE} 10"), format!("{TABLET} 20")])));
-    assert_eq!(network("macfilter"), Some(json!("allow")));
-    assert_eq!(network("hostapd_bss_options"), Some(json!(["macaddr_acl=0"])), "the others are let in too");
+    assert_eq!(bench.device.names("wireless", "wifi-station"), ["ww_s10", "ww_s20"]);
+    assert_eq!(bench.device.running("wireless", "ww_s10", "mac"), Some(json!([PHONE])));
+    assert_eq!(bench.device.running("wireless", "ww_s10", "vid"), Some(json!("10")));
+    assert_eq!(bench.device.running("wireless", "ww_s10", "key"), Some(json!("an-example-password")));
+    assert_eq!(bench.device.running("wireless", "ww_s20", "mac"), Some(json!([TABLET])));
+    assert_eq!([network("macfilter"), network("maclist"), network("hostapd_bss_options")], [None, None, None]);
     assert_eq!((network("network"), network("dynamic_vlan")), (Some(json!("ww30")), Some(json!("1"))));
     assert_eq!(network("auth_server"), None, "it has no RADIUS client");
     assert_eq!(bench.device.names("wireless", "wifi-vlan"), ["ww0_10", "ww0_20"]);
@@ -880,23 +883,40 @@ async fn with_the_factory_wpad_each_station_is_put_on_its_groups_vlan_by_a_list_
 }
 
 #[tokio::test]
-async fn the_list_changes_only_as_a_device_moves_and_goes_with_its_last_one() {
+async fn the_station_sections_change_only_as_a_device_moves_and_take_off_only_the_moved_station_without_a_ban() {
     let (bench, reach) = an_access_point().await;
-    let listed = || bench.device.running("wireless", "default_radio0", "maclist");
     set(&bench, &reach, &house(&[(PHONE, 10), (TABLET, 20)])).await;
 
     assert!(!set(&bench, &reach, &house(&[(TABLET, 20), (PHONE, 10)])).await.changed, "the same devices");
     let untrusted_too = house(&[(PHONE, 10), (TABLET, 20), ("02:00:00:00:00:53", 30), ("02:00:00:00:00:54", 99)]);
-    assert!(!set(&bench, &reach, &untrusted_too).await.changed, "a new one in Untrusted drops nobody");
+    assert!(!set(&bench, &reach, &untrusted_too).await.changed, "a new one in Untrusted changes nothing");
 
     let mut moved = house(&[(PHONE, 20), (TABLET, 20)]);
     moved.moved_stations = vec![MovedStation { hardware_address: PHONE.into(), ban_ms: 30_000 }];
     assert!(set(&bench, &reach, &moved).await.changed);
-    assert_eq!(listed(), Some(json!([format!("{PHONE} 20"), format!("{TABLET} 20")])));
-    assert!(!bench.device.log().iter().any(|l| l.contains("del_client")), "joining again needs no ban");
+    assert_eq!(bench.device.names("wireless", "wifi-station"), ["ww_s20"], "empty group section removed");
+    assert_eq!(bench.device.running("wireless", "ww_s20", "mac"), Some(json!([PHONE, TABLET])));
+    assert!(
+        bench.device.log().contains(&format!("hostapd.radio0-ap0 del_client {PHONE} ban 0")),
+        "only the moved station is deauthenticated, with no ban: {:?}",
+        bench.device.log()
+    );
 
     set(&bench, &reach, &house(&[])).await;
-    assert_eq!(listed(), None, "UCI takes no empty list");
+    assert!(bench.device.names("wireless", "wifi-station").is_empty(), "UCI takes no empty list");
+}
+
+#[tokio::test]
+async fn an_access_point_migrating_from_maclist_cleans_up_the_old_options() {
+    let (bench, reach) = an_access_point().await;
+    let network = |option: &str| bench.device.running("wireless", "default_radio0", option);
+    bench.device.set_running("wireless", "default_radio0", "macfilter", json!("allow"));
+    bench.device.set_running("wireless", "default_radio0", "maclist", json!([format!("{PHONE} 10")]));
+    bench.device.set_running("wireless", "default_radio0", "hostapd_bss_options", json!(["macaddr_acl=0"]));
+
+    assert!(set(&bench, &reach, &house(&[(PHONE, 10)])).await.changed);
+    assert_eq!([network("macfilter"), network("maclist"), network("hostapd_bss_options")], [None, None, None]);
+    assert_eq!(bench.device.names("wireless", "wifi-station"), ["ww_s10"]);
 }
 
 #[tokio::test]
@@ -935,6 +955,7 @@ async fn the_full_wpad_asks_radius_instead_and_takes_a_moved_station_off() {
     let (bench, reach) = an_access_point().await;
     let network = |option: &str| bench.device.running("wireless", "default_radio0", option);
     set(&bench, &reach, &house(&[(PHONE, 10)])).await;
+    assert_eq!(bench.device.names("wireless", "wifi-station"), ["ww_s10"]);
 
     // Installed by hand meanwhile.
     bench.device.install(&["wpad-openssl"]);
@@ -944,9 +965,10 @@ async fn the_full_wpad_asks_radius_instead_and_takes_a_moved_station_off() {
 
     assert_eq!((network("auth_server"), network("dynamic_vlan")), (Some(json!("192.0.2.1")), Some(json!("2"))));
     assert_eq!([network("macfilter"), network("maclist"), network("hostapd_bss_options")], [None, None, None]);
+    assert!(bench.device.names("wireless", "wifi-station").is_empty(), "wifi-station sections removed");
     assert_eq!(network("network"), Some(json!("ww_discard")));
     assert_eq!(bench.device.names("wireless", "wifi-vlan"), ["ww0_10", "ww0_20", "ww0_30"]);
-    assert!(bench.device.log().contains(&format!("hostapd.radio0-ap0 del_client {PHONE}")));
+    assert!(bench.device.log().contains(&format!("hostapd.radio0-ap0 del_client {PHONE} ban 30000")));
     assert!(!set(&bench, &reach, &house(&[(PHONE, 20)])).await.changed, "RADIUS knows where it is");
 }
 

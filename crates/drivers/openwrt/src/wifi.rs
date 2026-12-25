@@ -1,12 +1,12 @@
 //! The only L3 interface on an adopted OpenWrt AP is management. Each wireless network
 //! is a separate, unnumbered bridge. Never attach a station to management.
 
-use std::{net::Ipv4Addr, time::Duration};
+use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 
 use serde_json::{Value, json};
 use wrenway_adoption::{Failure, HouseholdWifi, WifiApplied};
 
-use crate::{OpenWrtSession, section, sections, text, ubus::Ubus};
+use crate::{OpenWrtSession, list, section, sections, text, ubus::Ubus};
 
 /// Whether every network its radios serve puts each station on a VLAN of its own group, as
 /// [`reconcile`] sets it.
@@ -16,9 +16,53 @@ pub(super) async fn by_group(ubus: &mut Ubus, at: Ipv4Addr) -> Result<bool, Fail
     Ok(served.peek().is_some() && served.all(|network| matches!(text(network, "dynamic_vlan"), Some("1" | "2"))))
 }
 
-/// Lets a station that is not on the address list in, onto the network's own VLAN. OpenWrt's
-/// `macfilter` writes the list hostapd reads each station's VLAN from, but turns away the rest.
+/// Legacy option from #434's `maclist` setup, removed when migrating to `wifi-station` or full `wpad`.
 const LET_IN: &str = "macaddr_acl=0";
+
+/// Prefix for the `wifi-station` sections that place each non-Untrusted group's stations on its
+/// VLAN via `wpa_psk_file` (#445): one section per group VLAN (`ww_s<vid>`).
+const STATION_PREFIX: &str = "ww_s";
+
+/// Groups every known station whose VLAN is in `station_vlans` by VLAN, lowercased, sorted and
+/// deduplicated, omitting VLANs with no stations (UCI rejects empty lists).
+fn station_groups(house: &HouseholdWifi, station_vlans: &[u16]) -> BTreeMap<u16, Vec<String>> {
+    let mut groups: BTreeMap<u16, Vec<String>> = BTreeMap::new();
+    for station in &house.stations {
+        if station_vlans.contains(&station.vlan) {
+            groups.entry(station.vlan).or_default().push(station.hardware_address.to_ascii_lowercase());
+        }
+    }
+    for macs in groups.values_mut() {
+        macs.sort();
+        macs.dedup();
+    }
+    groups
+}
+
+/// Whether `netifd`'s live status for `iface` reflects `expected` `wifi-station` sections with
+/// `password`, proving `hostapd` has finished its live `RELOAD_WPA_PSK` before `del_client` runs.
+fn stations_applied(iface: &Value, expected: &BTreeMap<u16, Vec<String>>, password: &str) -> bool {
+    let Some(items) = iface.get("stations").and_then(Value::as_array) else {
+        return true;
+    };
+    let mut loaded: BTreeMap<u16, Vec<String>> = BTreeMap::new();
+    for item in items {
+        let Some(vid) =
+            text(item, "section").and_then(|s| s.strip_prefix(STATION_PREFIX)).and_then(|v| v.parse::<u16>().ok())
+        else {
+            continue;
+        };
+        let cfg = &item["config"];
+        if text(cfg, "key") != Some(password) || text(cfg, "vid") != Some(&vid.to_string()) {
+            return false;
+        }
+        let mut macs: Vec<String> = list(cfg, "mac").into_iter().map(|m| m.to_ascii_lowercase()).collect();
+        macs.sort();
+        macs.dedup();
+        loaded.insert(vid, macs);
+    }
+    loaded == *expected
+}
 
 impl OpenWrtSession {
     /// Retire the factory server roles in the same rollback transaction as
@@ -125,9 +169,10 @@ impl Config<'_> {
 
 /// Sets the shared Wi-Fi, each station on its group's VLAN. The full `wpad` asks the router's RADIUS
 /// server for the VLAN as a station joins. The basic one of OpenWrt's own images has no RADIUS client
-/// (#434), but reads each station's VLAN from a list of hardware addresses: the router keeps that list,
-/// and a station not on it lands on Untrusted's VLAN. A changed list restarts the network, so every
-/// station on the access point drops for a moment and joins again.
+/// (#434), so the router keeps `wifi-station` sections (`wpa_psk_file`) with each known device's
+/// group VLAN while unlisted stations fall through to Untrusted's bridge. OpenWrt reloads
+/// `wpa_psk_file` in place (`RELOAD_WPA_PSK`) without restarting the BSS (#445), so unmoved devices
+/// never drop and only moved stations are deauthenticated via `del_client`.
 pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWifi) -> Result<WifiApplied, Failure> {
     let features =
         ubus.call(at, "luci", "getFeatures", json!({})).await.map_err(|e| e.failure("couldn't check Wi-Fi support"))?;
@@ -136,7 +181,7 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
     let asks_radius = host["eap"].as_bool().ok_or_else(|| Failure::new("couldn't verify RADIUS support"))?;
     let fast_handover = host["11r"] == true;
     let radius = house.radius.as_ref();
-    // A station the list doesn't place is on this one; RADIUS places every station.
+    // A station the key file doesn't place is on this one; RADIUS places every station.
     let untrusted = house.default_vlan.filter(|vlan| !asks_radius && house.group_vlans.contains(vlan));
     let ready = match asks_radius {
         true => radius.is_some_and(|r| !r.secret.is_empty()) && !house.group_vlans.is_empty(),
@@ -169,14 +214,7 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
     }
     // The VLANs stations are moved onto: every group's, but the one the network itself is on.
     let station_vlans: Vec<u16> = house.group_vlans.iter().copied().filter(|vlan| Some(*vlan) != untrusted).collect();
-    let mut listed: Vec<String> = house
-        .stations
-        .iter()
-        .filter(|station| station_vlans.contains(&station.vlan))
-        .map(|station| format!("{} {}", station.hardware_address.to_ascii_lowercase(), station.vlan))
-        .collect();
-    listed.sort();
-    listed.dedup();
+    let station_groups = if untrusted.is_some() { station_groups(house, &station_vlans) } else { BTreeMap::new() };
     // One adopted before it was left its own DNS (#417) resolved no name.
     for name in sections(c.ubus, at, "dhcp", "dnsmasq").await?.keys() {
         c.ensure("dhcp", "dnsmasq", name, own_dns()).await?;
@@ -194,9 +232,22 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
             .map_err(|e| e.failure("couldn't retire a group VLAN"))?;
         c.changed = true;
     }
+    // Remove `wifi-station` sections for groups that now have no devices (or when full wpad asks RADIUS).
+    for (name, _) in sections(c.ubus, at, "wireless", "wifi-station").await? {
+        let Some(vid) = name.strip_prefix(STATION_PREFIX).and_then(|v| v.parse::<u16>().ok()) else { continue };
+        if station_groups.contains_key(&vid) {
+            continue;
+        }
+        c.ubus
+            .call(at, "uci", "delete", json!({"config":"wireless","section":name}))
+            .await
+            .map_err(|e| e.failure("couldn't retire a group station list"))?;
+        c.changed = true;
+    }
     for &vlan in &house.group_vlans {
         c.bridge(vlan).await?;
     }
+    let ifaces: Vec<String> = radios.keys().map(|radio| format!("default_{radio}")).collect();
     for (n, (radio, device)) in radios.iter().enumerate() {
         let id = format!("default_{radio}");
         let mut options = json!({"disabled":"0"});
@@ -212,24 +263,17 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
             ap["ft_psk_generate_local"] = json!("1");
             ap["nasid"] = json!(format!("ww{:08x}{n}", u32::from(at)));
         }
+        // Clean up #434's `maclist` setup when migrating to `wifi-station` (#445) or full `wpad`.
+        let old = section(c.ubus, at, "wireless", &id).await?.unwrap_or_default();
+        if old["hostapd_bss_options"] == json!([LET_IN]) {
+            c.without(&id, &["macfilter", "maclist", "hostapd_bss_options"]).await?;
+        }
         if let Some(untrusted) = untrusted {
             c.without(&id, &["auth_server", "auth_secret"]).await?;
             ap["network"] = json!(format!("ww{untrusted}"));
             ap["dynamic_vlan"] = json!("1");
-            ap["macfilter"] = json!("allow");
-            ap["hostapd_bss_options"] = json!([LET_IN]);
-            // UCI takes no empty list.
-            match listed.is_empty() {
-                true => c.without(&id, &["maclist"]).await?,
-                false => ap["maclist"] = json!(listed),
-            }
         } else {
             let radius = radius.ok_or_else(|| Failure::new("waiting for group VLANs"))?;
-            // The list of the basic wpad, before the full one was installed.
-            let old = section(c.ubus, at, "wireless", &id).await?.unwrap_or_default();
-            if old["hostapd_bss_options"] == json!([LET_IN]) {
-                c.without(&id, &["macfilter", "maclist", "hostapd_bss_options"]).await?;
-            }
             // No default network. RADIUS must return a configured access-group VLAN.
             ap["network"] = json!("ww_discard");
             ap["auth_server"] = json!(radius.address.to_string());
@@ -248,16 +292,26 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
         }
         c.ensure("wireless", "wifi-iface", &id, ap).await?;
     }
+    for (&vlan, macs) in &station_groups {
+        let name = format!("{STATION_PREFIX}{vlan}");
+        c.ensure(
+            "wireless",
+            "wifi-station",
+            &name,
+            json!({"iface":ifaces,"vid":vlan.to_string(),"key":house.password,"mac":macs}),
+        )
+        .await?;
+    }
     if c.changed {
         c.ubus
             .call(at, "uci", "apply", json!({"rollback":false}))
             .await
             .map_err(|e| e.failure("couldn't apply the Wi-Fi settings"))?;
     }
-    // A successful UCI write alone does not establish that the radio came up.
-    for _ in 0..12 {
+    // A successful UCI write alone does not establish that the radio came up or reloaded `wpa_psk_file`.
+    for _ in 0..48 {
         if c.changed {
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
         let status = c
             .ubus
@@ -266,17 +320,18 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
             .map_err(|e| e.failure("couldn't read radio state"))?;
         if radios.keys().all(|radio| {
             status[radio]["up"] == true
+                && status[radio]["pending"] != true
                 && status[radio]["interfaces"].as_array().is_some_and(|items| {
                     items.iter().any(|i| {
                         i["config"]["key"] == house.password
                             && i["iwinfo"]["ssid"] == house.name
                             && i["iwinfo"]["channel"].as_u64().is_some_and(|c| c > 0)
                             && i["ifname"].is_string()
+                            && (asks_radius || stations_applied(i, &station_groups, &house.password))
                     })
                 })
         }) {
-            // A changed list made every station join again already.
-            if asks_radius && !house.moved_stations.is_empty() {
+            if !house.moved_stations.is_empty() {
                 let names: Vec<_> = radios
                     .keys()
                     .filter_map(|radio| status[radio]["interfaces"].as_array())
@@ -285,14 +340,16 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
                     .collect();
                 for name in names {
                     for moved in &house.moved_stations {
-                        // hostapd caches a successful ACL response for 30 seconds.
-                        // Prevent an immediate rejoin using the old group on any BSS.
+                        // Full wpad caches RADIUS ACL responses for 30 s (`moved.ban_ms`). Basic
+                        // wpad already reloaded `wpa_psk_file`, so the moved station can rejoin on
+                        // its new VLAN immediately without a ban.
+                        let ban_time = if asks_radius { moved.ban_ms } else { 0 };
                         c.ubus
                             .call(
                                 at,
                                 &format!("hostapd.{name}"),
                                 "del_client",
-                                json!({"addr":moved.hardware_address,"reason":3,"deauth":true,"ban_time":moved.ban_ms}),
+                                json!({"addr":moved.hardware_address,"reason":3,"deauth":true,"ban_time":ban_time}),
                             )
                             .await
                             .map_err(|e| e.failure("couldn't refresh a station's group"))?;
