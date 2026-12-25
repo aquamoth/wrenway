@@ -51,6 +51,7 @@ pub fn everyone_at_home() -> wrenway_hal::Reachability {
             internet: true,
             management: true,
             captive: false,
+            sites: false,
         }],
         default_group: "home".into(),
         black_hole: vec![],

@@ -126,6 +126,7 @@ pub(super) async fn a_new_group_gets_the_next_id_a_subnet_and_a_vlan_of_its_own_
         internet: true,
         management: false,
         captive: false,
+        sites: false,
     };
     assert_eq!(routed_group(&mock, "1"), Some(routed));
     let networks = mock.networks().unwrap();

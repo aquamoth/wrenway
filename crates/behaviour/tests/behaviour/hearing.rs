@@ -141,6 +141,7 @@ async fn a_black_holed_client_is_heard_though_the_box_answers_it_nothing() {
         internet: false,
         management: false,
         captive: false,
+        sites: false,
     };
     let reachability = Reachability {
         groups: vec![untrusted],

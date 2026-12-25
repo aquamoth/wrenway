@@ -890,6 +890,7 @@ pub(crate) mod tests {
             internet,
             management,
             captive: false,
+            sites: false,
         }
     }
 

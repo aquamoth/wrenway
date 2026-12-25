@@ -52,6 +52,7 @@ pub(crate) fn before_activate() -> Reachability {
         internet: false,
         management: true,
         captive: true,
+        sites: false,
     };
     Reachability {
         groups: vec![setup],

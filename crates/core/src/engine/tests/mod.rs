@@ -100,6 +100,7 @@ pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Ve
         internet: true,
         management,
         captive: false,
+        sites: false,
     };
     vec![
         group("home", home, &["home", "infrastructure"], true),
@@ -121,6 +122,7 @@ pub(super) fn in_setup(setup: &[&str]) -> Reachability {
         internet: false,
         management: true,
         captive: true,
+        sites: false,
     });
     Reachability { groups, default_group: "setup".into(), black_hole: vec![], black_hole_ports: vec![], paused: vec![] }
 }

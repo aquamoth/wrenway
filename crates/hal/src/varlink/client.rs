@@ -16,7 +16,7 @@ use super::{Connection, Endpoint, names};
 use crate::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
     InstallPhase, InstallProgress, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, SpeedProgress, Time, UpgradeProgress,
+    Reachability, Relay, ServerCounters, SpeedProgress, Time, UpgradeProgress,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -229,6 +229,15 @@ impl Hal for VarlinkHal {
         }
         let reply: Reply = self.call(&format!("{}.Devices", names::COUNTERS), json!({})).await?;
         Ok(reply.devices)
+    }
+
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        #[derive(Deserialize)]
+        struct Reply {
+            servers: Vec<ServerCounters>,
+        }
+        let reply: Reply = self.call(&format!("{}.Servers", names::COUNTERS), json!({})).await?;
+        Ok(reply.servers)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

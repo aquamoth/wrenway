@@ -72,6 +72,7 @@ fn reachability(home: &[&str], visitors: &[&str], paused: &[&str]) -> Reachabili
         internet: true,
         management: true,
         captive: false,
+        sites: false,
     };
     Reachability {
         groups: vec![group("home", home, &["home", "visitors"]), group("visitors", visitors, &[])],

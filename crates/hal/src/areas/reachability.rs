@@ -66,4 +66,9 @@ pub struct AccessGroup {
     // appliance itself, at a TTL of 0, and their plain HTTP to any address lands on the doorway.
     // Only the setup group is.
     pub captive: bool,
+    // Whether the sites its devices use are counted: the HAL reads the name in the opening of each
+    // connection they open to the internet, and their DNS answers, and tells what each device carried
+    // to and from each server ([`crate::Hal::server_counters`]). Off, it reads nothing of them.
+    #[serde(default)]
+    pub sites: bool,
 }

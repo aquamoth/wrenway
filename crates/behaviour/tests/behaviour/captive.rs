@@ -37,6 +37,7 @@ fn group(id: &str, devices: &[&str], reaches: &[&str], internet: bool, managemen
         internet,
         management,
         captive: false,
+        sites: false,
     }
 }
 
@@ -53,7 +54,7 @@ fn built_in(home: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
 /// management, no internet, reaching no group), which is the default group.
 fn before_activate(driving: &[&str], setup: &[&str]) -> Reachability {
     let mut groups = built_in(driving, &[]);
-    groups.push(AccessGroup { captive: true, ..group("setup", setup, &[], false, true) });
+    groups.push(AccessGroup { captive: true, sites: false, ..group("setup", setup, &[], false, true) });
     Reachability { groups, default_group: "setup".into(), black_hole: vec![], black_hole_ports: vec![], paused: vec![] }
 }
 

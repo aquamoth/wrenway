@@ -33,6 +33,7 @@ async fn the_box() -> (Testbed, Core) {
         internet: false,
         management: false,
         captive: false,
+        sites: false,
     };
     let rules = Reachability {
         groups: vec![untrusted],

@@ -72,6 +72,7 @@ pub(crate) async fn a_box(home: &[&str], visitors: &[&str], infrastructure: &[&s
         internet: true,
         management: false,
         captive: false,
+        sites: false,
     });
     core.apply_reachability(rules).await.unwrap();
     let mut served = dhcp(home, visitors);
