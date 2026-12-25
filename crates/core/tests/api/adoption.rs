@@ -90,7 +90,6 @@ async fn a_gs1900_on_firmware_its_driver_doesnt_list_is_offered_and_adopted_as_a
     let item = until(&core, &path, |i| i["status"]["adoption"]["firmware"] == firmware).await;
     assert_eq!(item["status"]["adoption"]["state"], "offered");
     assert_eq!(item["status"]["adoptable"], true);
-    assert_eq!(item["status"]["adoption"]["untested"], Value::Null, "{item}");
 
     let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
     assert_eq!(status, 202, "{job}");

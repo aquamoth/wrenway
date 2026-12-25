@@ -1,5 +1,5 @@
-//! The engine's tests: adoption (#205). A device is offered only when it may be; untested models
-//! are offered with a warning and need an explicit go-ahead; an adoption runs its
+//! The engine's tests: adoption (#205). A device is offered only when it may be, one of a
+//! model nobody tried as any other; an adoption runs its
 //! driver's declared steps in order and commits only at its end; one that fails at any step stops
 //! there, saves nothing and recovers; a non-SNMP access point driver fits with no SNMP reader and
 //! no switch steps; and the admin password it picks is kept but never logged.
@@ -16,7 +16,7 @@ use crate::{
         StepOutcome, StepSpec, Survey, WifiCapabilities,
     },
     readings::{ItemReading, Learned, ReadPort},
-    resources::{AdoptionState, Check, CheckReason, JobState, UntestedKind, WifiFeatureSupport},
+    resources::{AdoptionState, Check, CheckReason, JobState, WifiFeatureSupport},
     state::{State, WifiSpec},
 };
 
@@ -292,28 +292,21 @@ pub(super) async fn a_trusted_cabled_gs1900_at_its_factory_settings_is_offered_a
     assert!(bench.calls().contains(&format!("survey {AT}")), "read with public for adoption");
     let adoption = adoption_of(&engine, &id).expect("offered");
     assert_eq!((adoption.state, adoption.firmware.as_deref()), (AdoptionState::Offered, Some(FIRMWARE)));
-    assert_eq!(adoption.untested, None);
     assert!(engine.infrastructure_item(&id).unwrap().status.adoptable);
 
     let (engine, _, id) = a_factory_gs1900(false).await;
     let adoption = adoption_of(&engine, &id).expect("said why not");
     assert_eq!(adoption.state, AdoptionState::NeedsFactoryReset);
     assert!(!engine.infrastructure_item(&id).unwrap().status.adoptable);
-    let refused = engine.adopt(&id, None, false).await.unwrap_err();
+    let refused = engine.adopt(&id, None).await.unwrap_err();
     assert!(matches!(refused, Error::Refused(r) if r.code() == "not_adoptable"));
 }
 
 #[tokio::test]
-pub(super) async fn an_untested_model_requires_an_explicit_go_ahead_then_adopts() {
+pub(super) async fn a_model_nobody_tried_is_offered_and_adopted_as_any_other() {
     let (engine, _, id) = a_factory_switch(true, "GS1900-24").await;
-    let adoption = adoption_of(&engine, &id).expect("offered with warning");
-    assert_eq!(adoption.state, AdoptionState::Offered);
-    assert_eq!(adoption.untested.as_ref().map(|u| u.kind), Some(UntestedKind::UntestedModel));
-
-    let refused = engine.adopt(&id, None, false).await.unwrap_err();
-    assert!(matches!(refused, Error::Refused(ref r) if r.code() == "confirm_untested"), "{refused:?}");
-
-    let job = engine.adopt(&id, None, true).await.unwrap();
+    assert_eq!(adoption_of(&engine, &id).expect("offered").state, AdoptionState::Offered);
+    let job = engine.adopt(&id, None).await.unwrap();
     let job = ended(&engine, &job.id).await;
     assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
     assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopted);
@@ -339,14 +332,14 @@ pub(super) async fn an_adoption_runs_every_step_in_order_saves_last_and_keeps_th
     let vlan = engine.store().state().unwrap().infrastructure_network.unwrap().vlan;
 
     let (job, log) = logged(async {
-        let job = engine.adopt(&id, super::heard::root(), false).await.unwrap();
+        let job = engine.adopt(&id, super::heard::root()).await.unwrap();
         assert_eq!((job.status.kind, job.status.item.as_ref()), (JobKind::Adopt, Some(&id)));
         assert_eq!(job.status.steps.len(), 9);
         assert_eq!(job.status.steps[0].id, "way_up");
         assert_eq!(job.status.steps[7].id, "reached");
         assert_eq!(job.status.steps[8].id, "save");
         assert_eq!(adoption_of(&engine, &id).unwrap().state, AdoptionState::Adopting);
-        assert!(matches!(engine.adopt(&id, None, false).await, Err(Error::Refused(r)) if r.code() == "adopting"));
+        assert!(matches!(engine.adopt(&id, None).await, Err(Error::Refused(r)) if r.code() == "adopting"));
         ended(&engine, &job.id).await
     })
     .await;
@@ -400,7 +393,7 @@ pub(super) async fn an_adoption_that_fails_at_any_step_stops_there_saves_nothing
         *bench.fails_at.lock().unwrap() = Some(step.into());
         bench.calls.lock().unwrap().clear();
 
-        let job = engine.adopt(&id, None, false).await.unwrap();
+        let job = engine.adopt(&id, None).await.unwrap();
         let job = ended(&engine, &job.id).await;
 
         assert_eq!(job.status.state, JobState::Failed, "{step}");
@@ -424,7 +417,7 @@ pub(super) async fn a_switch_that_isnt_as_its_driver_knows_it_is_left_as_it_was(
     *bench.fails_at.lock().unwrap() = Some("inspect".into());
     bench.calls.lock().unwrap().clear();
 
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     let job = ended(&engine, &job.id).await;
 
     assert_eq!(job.status.state, JobState::Failed);
@@ -440,7 +433,7 @@ pub(super) async fn a_switch_that_isnt_as_its_driver_knows_it_is_left_as_it_was(
 #[tokio::test]
 pub(super) async fn the_admin_password_outlives_a_rollback_to_before_the_adoption() {
     let (engine, _bench, id) = a_factory_gs1900(true).await;
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
     let kept = engine.store().state().unwrap().adopted.clone();
     let state = adoption::kept_from(State::default(), &engine.store().state().unwrap());
@@ -617,7 +610,7 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
     let adoption = adoption_of(&engine, &id).expect("offered");
     assert_eq!(adoption.state, AdoptionState::Offered);
 
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(
         job.status.steps.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
         ["way_up", "inspect", "password", "management", "reached", "save"],
@@ -742,7 +735,7 @@ pub(super) async fn an_adopted_ap_is_handed_each_devices_vlan_again_when_one_mov
     engine.observed(super::wiring::heard(&[(SSH_AP_MAC, 2)])).await.unwrap();
     engine.read_infrastructure().await.unwrap();
     let id = found_items(&engine)[0].id.clone();
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
     engine.activate(root()).await.unwrap();
     engine.observed(lease(TABLET, "tablet")).await.unwrap();
@@ -806,7 +799,7 @@ pub(super) async fn an_adopted_ap_that_shows_another_host_key_is_offered_again_a
     engine.observed(super::wiring::heard(&[(SSH_AP_MAC, 2)])).await.unwrap();
     engine.read_infrastructure().await.unwrap();
     let id = found_items(&engine)[0].id.clone();
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
     let kept = engine.store().state().unwrap().adopted[SSH_AP_MAC].clone();
     assert_eq!(kept.pin.as_deref(), Some("ssh-ed25519-sha256:aaa"));
@@ -823,7 +816,7 @@ pub(super) async fn an_adopted_ap_that_shows_another_host_key_is_offered_again_a
     assert_eq!((adoption.state, adoption.why.as_deref()), (AdoptionState::Offered, Some("Adopt it again.")));
     assert_eq!(engine.store().state().unwrap().adopted[SSH_AP_MAC], kept, "kept until it is adopted again");
 
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     let job = ended(&engine, &job.id).await;
     assert_eq!(job.status.state, JobState::Done, "{:?}", job.status.error);
     let adopted = engine.store().state().unwrap().adopted[SSH_AP_MAC].clone();
@@ -871,7 +864,7 @@ pub(super) async fn an_access_point_handing_out_addresses_before_activate_is_fou
     let refused = activate::refusal(engine.activate(activate::root_on_the_web()).await);
     assert_eq!(refused.code(), "dhcp_server_on_the_lan");
     assert!(refused.message().starts_with(&format!("{} hands out addresses", item.spec.name)), "{}", refused.message());
-    let job = engine.adopt(&id, None, false).await.unwrap();
+    let job = engine.adopt(&id, None).await.unwrap();
     assert_eq!(ended(&engine, &job.id).await.status.state, JobState::Done);
 
     // Adopted, its DHCP is off: no offer from it for a while.

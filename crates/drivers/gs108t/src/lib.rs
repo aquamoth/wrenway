@@ -626,7 +626,7 @@ mod tests {
         let spec = &manifest.models[0];
         assert!(spec.matches("GS108T v1"));
         assert!(!spec.matches("GS108T v2"));
-        assert!(spec.is_confirmed() && spec.tested_with("3.0.4.7"));
+        assert!(spec.tested_with("3.0.4.7"));
         assert_eq!(spec.mac_authentication, MacAuthSupport::Unsupported);
         assert_eq!(manifest.password_max_length, Some(15));
         assert!(manifest.probes_lan);

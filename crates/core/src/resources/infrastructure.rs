@@ -378,23 +378,6 @@ pub enum CheckReason {
     Password,
 }
 
-/// Why an offered adoption is untested and needs an explicit go-ahead.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum UntestedKind {
-    /// Its model matches a driver family, but wasn't tested itself.
-    UntestedModel,
-}
-
-/// Warning for an untested model offered with an explicit go-ahead.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
-pub struct UntestedAdoption {
-    pub kind: UntestedKind,
-    /// Plain one-line warning for the owner.
-    #[schema(example = "Untested model: adopt anyway, or set it up by hand.")]
-    pub warning: String,
-}
-
 /// Adoption of a switch or access point the appliance can adopt (#205): it sets the device up
 /// itself, rather than the owner by hand, step by step through its driver, and commits only once
 /// the router reaches it on the Infrastructure network.
@@ -418,10 +401,6 @@ pub struct Adoption {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ports: Option<PortsStatus>,
     pub state: AdoptionState,
-    /// Present when the model wasn't tested for adoption: the owner must confirm explicitly
-    /// (`confirm_untested: true`) to proceed. Its firmware never asks for it.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub untested: Option<UntestedAdoption>,
     /// An adoption that changed it didn't finish: it has the password the router set, or still its
     /// factory one. The owner gets it from the admin-password endpoint, across restarts, until it is
     /// adopted or found back at its factory settings (#309).
@@ -558,8 +537,7 @@ pub struct PortsStatus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AdoptionState {
-    /// It is at its factory settings: the owner may adopt it (`untested` is set when an explicit
-    /// go-ahead is required).
+    /// It is at its factory settings: the owner may adopt it.
     Offered,
     /// An adoption runs (`job`).
     Adopting,

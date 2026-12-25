@@ -247,13 +247,8 @@ impl ModelSpec {
         self.pattern.matches(model)
     }
 
-    /// Whether its driver was tested on a real unit of it, at any firmware version: it is adopted
-    /// then on every other one too (#449). Its driver stops at whatever it doesn't recognise there.
-    pub fn is_confirmed(&self) -> bool {
-        !self.confirmed_firmware.is_empty()
-    }
-
-    /// Whether `firmware` is a version its driver was tested with on a real unit of it.
+    /// Whether `firmware` is a version its driver was tested with on a real unit of it: which new
+    /// release line a router on Nightly installs by itself, and nothing about its adoption (#449).
     pub fn tested_with(&self, firmware: &str) -> bool {
         let version = firmware_token(firmware);
         self.confirmed_firmware.iter().any(|tested| tested == version)
@@ -349,16 +344,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_model_is_confirmed_whatever_its_firmware_and_tested_with_the_versions_it_lists() {
+    fn a_model_is_tested_with_the_versions_it_lists_alone() {
         let confirmed = ModelSpec::confirmed(ModelPattern::exact("Example-10"), DeviceKind::Switch, &["V2.90(AAZI.3)"]);
-        assert!(confirmed.is_confirmed());
         assert!(confirmed.tested_with("V2.90(AAZI.3) | 10/05/2026"));
         assert!(confirmed.tested_with("V2.90(AAZI.3)"));
         assert!(!confirmed.tested_with("V2.80(AAZI.0) | 01/02/2024"));
 
         let sibling = ModelSpec::untested_sibling(ModelPattern::prefix("Example-"), DeviceKind::Switch);
         assert!(sibling.matches("example-24"));
-        assert!(!sibling.is_confirmed() && !sibling.tested_with("V2.90(AAZI.3)"));
+        assert!(!sibling.tested_with("V2.90(AAZI.3)"));
     }
 
     #[test]

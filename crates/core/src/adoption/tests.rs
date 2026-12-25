@@ -190,7 +190,7 @@ fn nothing_else_is_offered() {
 }
 
 #[test]
-fn one_not_fresh_needs_a_factory_reset_and_an_untested_sibling_alone_is_offered_with_a_warning() {
+fn one_not_fresh_needs_a_factory_reset_and_a_fresh_one_is_offered_whatever_its_model_and_firmware() {
     let state = State::default();
     let not_fresh =
         shown(switch(MODEL), &state, &surveyed(Err("It isn't at its factory settings.".into()), Some(FIRMWARE)));
@@ -201,22 +201,14 @@ fn one_not_fresh_needs_a_factory_reset_and_an_untested_sibling_alone_is_offered_
     );
     assert!(!not_fresh.status.adoptable);
 
-    // On any firmware, read or not (#449).
-    for firmware in [Some(FIRMWARE), Some("V2.80(TEST.1) | 01/02/2024"), Some("V9.10(TEST.1)"), None] {
-        let offered = shown(switch(MODEL), &state, &surveyed(Ok(()), firmware));
+    // A model nobody tried too, and on any firmware, read or not (#449).
+    let newer = Some("V9.10(TEST.1)");
+    for (model, firmware) in [(MODEL, Some(FIRMWARE)), (MODEL, newer), (MODEL, None), (SIBLING, Some(FIRMWARE))] {
+        let offered = shown(switch(model), &state, &surveyed(Ok(()), firmware));
         let adoption = offered.status.adoption.unwrap();
-        assert_eq!((adoption.state, adoption.untested), (AdoptionState::Offered, None), "{firmware:?}");
+        assert_eq!((adoption.state, adoption.why), (AdoptionState::Offered, None), "{model} {firmware:?}");
         assert!(offered.status.adoptable);
     }
-
-    let sibling = shown(switch(SIBLING), &state, &surveyed(Ok(()), Some(FIRMWARE)));
-    let sibling_adoption = sibling.status.adoption.as_ref().unwrap();
-    assert_eq!(sibling_adoption.state, AdoptionState::Offered);
-    assert_eq!(
-        sibling_adoption.untested.as_ref().map(|u| (u.kind, u.warning.as_str())),
-        Some((UntestedKind::UntestedModel, "Untested model: adopt anyway, or set it up by hand."))
-    );
-    assert!(sibling.status.adoptable);
 
     let own = Adoptions { own: [InfrastructureId("2".into())].into(), ..Adoptions::default() };
     let set_up = shown(switch(MODEL), &state, &own).status.adoption.unwrap();

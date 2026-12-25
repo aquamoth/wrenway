@@ -81,13 +81,13 @@ fn manifest_declares_confirmed_model_and_untested_siblings() {
         assert_eq!(catalog.mac_authentication(Some(model)), MacAuthSupport::Unsupported, "{model}");
     }
     let (_, spec) = catalog.lookup(Some("GS1900-10HP")).unwrap();
-    assert!(spec.is_confirmed() && spec.tested_with("V2.90(AAZI.3) | 10/05/2026"));
+    assert!(spec.tested_with("V2.90(AAZI.3) | 10/05/2026"));
     assert!(!spec.tested_with("V2.90(AAHH.3) | 10/05/2026"), "another model's");
     assert_eq!(catalog.lldp_numeric_ports(Some("GS1900-10HP")), Some(10));
     assert_eq!(spec.steps.len(), 7);
 
     let (_, sibling) = catalog.lookup(Some("GS1900-24E")).unwrap();
-    assert!(!sibling.is_confirmed());
+    assert!(!sibling.tested_with("V2.90(AAZI.3)"));
     assert_eq!(catalog.lldp_numeric_ports(Some("GS1900-24E")), None);
 }
 

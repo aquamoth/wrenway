@@ -170,9 +170,6 @@ async fn watch(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> Res
 #[derive(Default, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AdoptRequest {
-    /// Explicit go-ahead for an untested model (`status.adoption.untested` is set).
-    #[serde(default)]
-    pub confirm_untested: bool,
     /// The password on the device's label, for a model whose adoption asks for it
     /// (`status.adoption.asks_label_password`). Used once, to sign in; never kept.
     #[serde(default)]
@@ -182,7 +179,6 @@ pub struct AdoptRequest {
 impl std::fmt::Debug for AdoptRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("AdoptRequest")
-            .field("confirm_untested", &self.confirm_untested)
             .field("label_password", &self.label_password.as_ref().map(|_| "[redacted]"))
             .finish()
     }
@@ -191,8 +187,6 @@ impl std::fmt::Debug for AdoptRequest {
 /// Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
 /// hand. Offered for a trusted device reached by cable whose model has a registered driver and is
 /// at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
-/// Models not yet tested carry `status.adoption.untested` and require
-/// `{ "confirm_untested": true }`.
 ///
 /// It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
 /// (`status.steps`, `status.step`, `status.step_label`), committing only once the device answers
@@ -201,8 +195,8 @@ impl std::fmt::Debug for AdoptRequest {
 /// (`GET /infrastructure/{id}/admin-password`), and checks it.
 ///
 /// **Try again** (#258): where the last adoption failed after it changed the device
-/// (`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label
-/// password needed: a step `resume` ("Sign in again") signs in with the admin password that
+/// (`status.adoption.retry`), the same request picks it up where it failed, no label password
+/// needed: a step `resume` ("Sign in again") signs in with the admin password that
 /// adoption set, wherever the router knew the device, and the steps it finds done on the device are
 /// skipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't
 /// recognise, or a step that may have run be neither readable nor safe to repeat, it stops there and
@@ -212,12 +206,12 @@ impl std::fmt::Debug for AdoptRequest {
     path = "/infrastructure/{id}/adopt",
     tag = "infrastructure",
     params(("id" = String, Path, description = "The switch's or access point's id")),
-    request_body(content = Option<AdoptRequest>, description = "Optional confirmation for an untested model, and the password on its label where it asks for one"),
+    request_body(content = Option<AdoptRequest>, description = "The password on its label, where it asks for one"),
     responses(
         (status = 202, description = "The adoption, running", body = Job),
         (status = 404, body = ApiError),
         (status = 409, description = "An adoption runs already (`adopting`)", body = ApiError),
-        (status = 422, description = "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)", body = ApiError)
+        (status = 422, description = "It isn't offered for adoption (`not_adoptable`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)", body = ApiError)
     )
 )]
 async fn adopt(
@@ -233,8 +227,7 @@ async fn adopt(
             .map_err(|e| Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", e.to_string()))?
     };
     let author = by.map(|Extension(author)| author);
-    let job =
-        engine.adopt_with(&InfrastructureId(id), author, request.confirm_untested, request.label_password).await?;
+    let job = engine.adopt_with(&InfrastructureId(id), author, request.label_password).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 

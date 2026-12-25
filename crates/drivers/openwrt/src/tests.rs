@@ -113,7 +113,7 @@ fn manifest_declares_switch_and_ap_profiles_with_wifi_capabilities() {
     let catalog = Catalog::from_manifests(vec![driver.manifest()]);
     let (manifest, switch) = catalog.lookup_for_kind(DeviceKind::Switch, Some(MODEL_SWITCH)).unwrap();
     assert_eq!(manifest.admin_user.as_deref(), Some("root"));
-    assert!(switch.is_confirmed() && switch.tested_with("25.12.6 (r33311-981c978eff)"));
+    assert!(switch.tested_with("25.12.6 (r33311-981c978eff)"));
     assert!(!switch.tested_with("24.10.4 (r28959-29397011cc)"));
     assert_eq!(switch.steps.len(), 6);
     assert!(!switch.steps.iter().any(|s| s.id == "snmp"), "OpenWrt declares no SNMP step");

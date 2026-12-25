@@ -86,7 +86,7 @@ fn show_version_names_the_confirmed_model_and_firmware() {
     let driver = ZyxelNwa::new(22, Timing::REAL);
     let manifest = driver.manifest();
     let spec = manifest.models.iter().find(|m| m.matches(&version.model)).unwrap();
-    assert!(spec.is_confirmed() && spec.tested_with(&version.firmware));
+    assert!(spec.tested_with(&version.firmware));
     assert_eq!(spec.kind, DeviceKind::AccessPoint);
     let wifi = spec.wifi.as_ref().unwrap();
     assert_eq!(wifi.group_vlans, wrenway_adoption::FeatureSupport::Unsupported);
@@ -94,7 +94,7 @@ fn show_version_names_the_confirmed_model_and_firmware() {
     assert!(manifest.asks_label_password && manifest.requires_pin && !manifest.probes_lan);
     assert!(manifest.factory_probes.is_empty(), "nothing is probed before Adopt");
     let sibling = manifest.models.iter().find(|m| m.matches("NWA90AX PRO")).unwrap();
-    assert!(!sibling.is_confirmed());
+    assert!(!sibling.tested_with("V7.10(ACGE.4)"));
     let ids: Vec<&str> = spec.steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["sign_in", "password", "inspect", "cloud", "radios", "login", "save"]);
     assert_eq!(spec.managed_on, wrenway_adoption::ManagedOn::Lan, "a single management VLAN (#291)");
@@ -872,7 +872,7 @@ fn on_v7_12_its_factory_settings_and_an_adopted_unit_read_as_on_v7_10() {
     assert_eq!((version.model.as_str(), version.firmware.as_str()), (MODEL, "V7.12(ACGE.1)"));
     let manifest = ZyxelNwa::new(22, Timing::REAL).manifest();
     let spec = manifest.models.iter().find(|m| m.matches(&version.model)).unwrap();
-    assert!(spec.is_confirmed() && spec.tested_with(&version.firmware));
+    assert!(spec.tested_with(&version.firmware));
 
     // Its factory configuration is V7.10's, line for line.
     let factory = answer(transcript_v712!("factory-running.txt"), "show running-config");

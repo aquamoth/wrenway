@@ -91,7 +91,6 @@ async fn one_on_a_release_its_driver_doesnt_list_is_offered_and_adopted_as_any_o
     .await;
     let item = list["items"].as_array().unwrap().iter().find(|i| i["status"]["hardware_address"] == OPENWRT).unwrap();
     assert_eq!(item["status"]["adoption"]["firmware"], "99.12.7 (r1-abc)");
-    assert_eq!(item["status"]["adoption"]["untested"], Value::Null, "{item}");
     let job = adopt(&core, item["id"].as_str().unwrap()).await;
     assert_eq!(job["status"]["state"], "done", "{job}");
 }
