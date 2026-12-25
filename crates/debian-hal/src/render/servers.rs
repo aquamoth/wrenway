@@ -27,6 +27,10 @@ const OPENING: u32 = 10;
 /// How much of each packet is copied. The NIC's driver may have merged several into one.
 const COPIED: u32 = 4096;
 
+/// How many packets a second each rule copies at most, after a burst of as many: more than a home's devices
+/// open at once, and little enough for the HAL to read, whatever a device sends.
+const MOST_PER_SECOND: u32 = 5000;
+
 /// Each packet is sent on at once: the kernel would else wait up to a second for more to send with it.
 const AT_ONCE: u32 = 1;
 
@@ -43,6 +47,7 @@ pub(super) fn openings(mut to_the_internet: Vec<Value>) -> Vec<Value> {
         is(json!({"meta": {"key": "l4proto"}}), json!({"set": ["tcp", "udp"]})),
         // A connection the kernel hasn't counted from its start has none.
         is(json!({"ct": {"key": "packets", "dir": "original"}}), json!({"range": [1, OPENING]})),
+        at_most(),
         json!({"log": {"group": COPIED_TO, "snaplen": COPIED, "queue-threshold": AT_ONCE}}),
     ]);
     to_the_internet
@@ -54,7 +59,12 @@ pub(super) fn lookups(mut to_a_device: Vec<Value>) -> Vec<Value> {
     to_a_device.extend([
         is(json!({"meta": {"key": "l4proto"}}), json!("udp")),
         is(json!({"ct": {"key": "proto-dst", "dir": "original"}}), json!(DNS)),
+        at_most(),
         json!({"log": {"prefix": LOOKUP, "group": COPIED_TO, "snaplen": COPIED, "queue-threshold": AT_ONCE}}),
     ]);
     to_a_device
+}
+
+fn at_most() -> Value {
+    json!({"limit": {"rate": MOST_PER_SECOND, "burst": MOST_PER_SECOND, "per": "second"}})
 }

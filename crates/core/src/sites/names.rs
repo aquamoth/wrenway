@@ -70,8 +70,11 @@ pub(super) fn site_of(server: &str) -> Option<Site> {
         let starts_so = || format!("{}-*.{parent}", label.split('-').next().unwrap_or_default());
         SERVICES.domains.get(name).or_else(|| SERVICES.domains.get(starts_so().as_str()))
     });
-    let under_any_suffix = || format!("{}.*", domain.split('.').next().unwrap_or_default());
-    let known = known.or_else(|| SERVICES.domains.get(under_any_suffix().as_str()));
+    let known = known.or_else(|| {
+        // Only one there is: a device can make up any number.
+        let (label, _) = domain.split_once('.').filter(|(_, suffix)| SUFFIXES.contains(suffix))?;
+        SERVICES.domains.get(format!("{label}.*").as_str())
+    });
     match known {
         Some(&OTHER) => None,
         Some(id) => Some(Site { id: id.to_string(), domain: Some(domain.to_string()) }),
@@ -153,6 +156,7 @@ mod tests {
         assert_eq!(site_of("www.google.co.nz"), service("google", "google.co.nz"));
         assert_eq!(site_of("svt-vod-1a.akamaized.net"), service("svt", "akamaized.net"));
         assert_eq!(site_of("other-vod-1a.akamaized.net"), site("akamaized.net"));
+        assert_eq!(site_of("www.google.anything"), site("google.anything"));
         assert_eq!(site_of("notyoutube.com"), site("notyoutube.com"));
         assert_eq!(name_of("youtube"), "YouTube");
         assert_eq!(name_of("example.com"), "example.com");

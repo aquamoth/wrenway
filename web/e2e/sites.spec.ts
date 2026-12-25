@@ -48,11 +48,15 @@ test('the owner turns it on for a group, sees how long each site was used, and e
   await expect(its.getByRole('button', { name: /^YouTube/ })).toBeVisible()
   await expect(its.getByRole('switch')).toHaveCount(0)
 
+  // Turned off, what is kept can still be seen and erased.
+  await testbed.request('PATCH', '/api/v1/groups/1', { spec: { count_sites: false } })
   await its.getByRole('button', { name: 'Erase' }).click()
   const ask = page.getByRole('alertdialog', { name: 'Erase tablet’s sites?' })
   await ask.getByRole('button', { name: 'Erase' }).click()
   await expect(its.getByText('Nothing used.')).toBeVisible()
   await expect(its.getByRole('button', { name: 'Erase' })).toBeHidden()
+  await page.keyboard.press('Escape')
+  await expect(row(page, 'tablet')).toBeHidden()
 })
 
 test('the sites go by the day, week and month, back to the first day kept, the ten used the longest first (#390)', async ({ testbed }) => {
@@ -91,4 +95,9 @@ test('the sites go by the day, week and month, back to the first day kept, the t
   await sites.getByRole('button', { name: 'Day' }).click()
   await expect(heading).toHaveText('Thu 13 Jun 2030')
   expect(asked.slice(0, 5)).toEqual(['week null', 'week 2030-06-03', 'week 2030-06-10', 'month null', 'day null'])
+
+  await earlier.click()
+  await sites.getByRole('button', { name: 'Erase' }).click()
+  await page.getByRole('alertdialog').getByRole('button', { name: 'Erase' }).click()
+  await expect.poll(() => asked.at(-1), 'back at today').toBe('day null')
 })

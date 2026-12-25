@@ -1091,11 +1091,13 @@ pub(crate) mod tests {
             chain(table(&ruleset, Family::Inet), name).rules.clone()
         };
         let of_home = is(ct("mark"), json!(mark("home")));
+        let at_most = json!({"limit": {"rate": 5000, "burst": 5000, "per": "second"}});
         let copy = json!({"log": {"group": 390, "snaplen": 4096, "queue-threshold": 1}});
         let answer = [
             of_home,
             is(meta("l4proto"), json!("udp")),
             is(json!({"ct": {"key": "proto-dst", "dir": "original"}}), json!(53)),
+            at_most.clone(),
             json!({"log": {"prefix": "lookup", "group": 390, "snaplen": 4096, "queue-threshold": 1}}),
         ];
 
@@ -1103,8 +1105,12 @@ pub(crate) mod tests {
         assert_eq!(forward[1], [&[is(meta("iifname"), json!("wp1"))], answer.as_slice()].concat());
         assert_eq!(forward[2], replies(), "only then, for they end there");
         let first_packets = json!({"ct": {"key": "packets", "dir": "original"}});
-        let opening =
-            [is(meta("l4proto"), json!({"set": ["tcp", "udp"]})), is(first_packets, json!({"range": [1, 10]})), copy];
+        let opening = [
+            is(meta("l4proto"), json!({"set": ["tcp", "udp"]})),
+            is(first_packets, json!({"range": [1, 10]})),
+            at_most,
+            copy,
+        ];
         assert_eq!(forward[4], [&forward[5][..3], opening.as_slice()].concat(), "what goes out, right before it does");
         let output = rules(&counting, Some("wp1"), "output");
         assert_eq!(output[2], [&[vlans().matches("oifname")], answer.as_slice()].concat());

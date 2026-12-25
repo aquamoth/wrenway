@@ -18,6 +18,7 @@ mod tests;
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    time::{Duration, Instant},
 };
 
 use jiff::{ToSpan, Zoned, civil::Date};
@@ -37,6 +38,10 @@ const LEAST: u64 = 100_000;
 const PART: u64 = 10;
 /// The longest pause within a visit, in minutes.
 const PAUSE: i64 = 5;
+
+/// How long the clock must have told a day before anything is let go by it: a box may start with a clock
+/// that is years ahead, until it is set.
+const SURE_AFTER: Duration = Duration::from_secs(60 * 60);
 
 /// A row of the file: whose, and of what.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -121,6 +126,10 @@ pub struct Kept {
     today: Option<(Date, BTreeSet<Its>)>,
     /// The latest minute each hardware address used a site in, in minutes since 1970.
     lately: BTreeMap<(String, String), i64>,
+    /// The hardware addresses of forgotten devices whose rows couldn't be erased yet.
+    forgotten: BTreeSet<String>,
+    /// The day the clock tells, since when, and whether what is too old by it is let go.
+    clock: Option<(Date, Instant, bool)>,
 }
 
 impl Kept {
@@ -217,9 +226,9 @@ impl Kept {
         *self.pending.entry(Row { day, group, address, site, domain: domain.to_string() }).or_default() += used;
     }
 
-    /// Writes what was counted since the last write, and drops what is older than a year. What can't be
-    /// written now waits for the next time.
+    /// Writes what was counted since the last write. What can't be written now waits for the next time.
     pub fn write(&mut self) -> Result<(), StoreError> {
+        self.erase_forgotten()?;
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -239,15 +248,29 @@ impl Kept {
                 each.execute(params![day.to_string(), group, address, site, domain, minutes, received, sent])?;
             }
             drop(each);
-            if let Some(latest) = pending.keys().map(|row| row.day).max() {
-                tx.execute("DELETE FROM used WHERE day < ?1", [latest.saturating_sub(1.year()).to_string()])?;
-            }
             tx.commit()
         });
         if written.is_err() {
             self.pending = pending;
         }
         written
+    }
+
+    /// Lets go of what is older than a year, `today` by the clock, `now` by one that never jumps; and of what
+    /// was counted on a day to come, while the clock was ahead. It does so once a day, when it is sure of it.
+    pub fn let_go(&mut self, today: Date, now: Instant) -> Result<(), StoreError> {
+        match self.clock {
+            Some((day, since, done)) if day == today => {
+                if done || now.duration_since(since) < SURE_AFTER {
+                    return Ok(());
+                }
+                let kept = [today.saturating_sub(1.year()), today.saturating_add(1.day())].map(|day| day.to_string());
+                self.reading(|db| db.execute("DELETE FROM used WHERE day < ?1 OR day > ?2", kept.each_ref()))?;
+                self.clock = Some((day, since, true));
+            }
+            _ => self.clock = Some((today, now, false)),
+        }
+        Ok(())
     }
 
     /// What `whose` devices used from the day `from` until the day `until`.
@@ -317,6 +340,21 @@ impl Kept {
         })
     }
 
+    /// Erases everything kept of the forgotten devices of `addresses`. What can't be erased now is with the
+    /// next write.
+    pub fn forget(&mut self, addresses: Vec<String>) -> Result<(), StoreError> {
+        self.forgotten.extend(addresses);
+        self.erase_forgotten()
+    }
+
+    fn erase_forgotten(&mut self) -> Result<(), StoreError> {
+        if !self.forgotten.is_empty() {
+            self.erase(&Whose::Addresses(self.forgotten.iter().cloned().collect()))?;
+            self.forgotten.clear();
+        }
+        Ok(())
+    }
+
     /// What `read` finds in the file; `None` while there is none.
     fn reading<T>(&mut self, read: impl Fn(&Connection) -> rusqlite::Result<T>) -> Result<Option<T>, StoreError> {
         if self.db.is_none() && self.path.as_ref().is_none_or(|path| !path.exists()) {
@@ -326,7 +364,7 @@ impl Kept {
     }
 
     /// `work` done on the file, which is made when missing. One that is damaged, or that a newer core
-    /// wrote, is set aside, and the work done on a new one.
+    /// wrote, is deleted, since nobody could erase what it holds, and the work done on a new one.
     fn on_the_file<T>(&mut self, work: impl Fn(&mut Connection) -> rusqlite::Result<T>) -> Result<T, StoreError> {
         let path = self.path.clone();
         let once = |kept: &mut Kept| {
@@ -337,10 +375,9 @@ impl Kept {
         };
         match once(self) {
             Err(e) if own_file::damaged(&e) || own_file::newer(&e) => {
-                // Closed first, so its files can be renamed.
                 self.db = None;
                 if let Some(path) = &path {
-                    own_file::set_aside(path, "the sites", &e).map_err(StoreError::new)?;
+                    own_file::discard(path, "the sites", &e).map_err(StoreError::new)?;
                 }
                 Ok(once(self)?)
             }

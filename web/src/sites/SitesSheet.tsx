@@ -19,7 +19,7 @@ import { useSend } from '../ui/send'
 import type { SheetProps } from '../ui/sheets'
 import { Switch } from '../ui/Switch'
 import { AT_FIRST, bytesOf, eraseSites, PERIODS, timeText, type PeriodName, type SitesOf, type SiteUsed, type SitesUsed } from './sites'
-import { useSites, type Asked } from './useSites'
+import { readAgain, useSites, type Asked } from './useSites'
 
 const NAMES = Object.keys(PERIODS) as PeriodName[]
 
@@ -28,7 +28,7 @@ export function SitesSheet({ of, open, onClose }: SheetProps & { of: SitesOf }) 
   const groups = useGroups()
   const [asked, setAsked] = useState<Asked>({ period: 'week' })
   const [erasing, setErasing] = useState(false)
-  const { used, failed, again } = useSites(of, asked)
+  const { used, failed } = useSites(of, asked)
   const group = of.kind === 'group' ? groups?.find((g) => g.id === of.id) : undefined
   const name = (group ?? devices?.find((d) => of.kind === 'device' && d.id === of.id))?.spec.name
   // Gone meanwhile, as a device forgotten elsewhere.
@@ -39,7 +39,9 @@ export function SitesSheet({ of, open, onClose }: SheetProps & { of: SitesOf }) 
   const erase = async () => {
     setErasing(false)
     await write(eraseSites(of))
-    again()
+    // Back to today: there is nothing earlier to step through now.
+    setAsked({ period: asked.period })
+    readAgain()
   }
   return (
     <BottomSheet open={open} onClose={onClose} label={`${name}’s sites`} actions={kept ? [{ label: 'Erase', local: true, onClick: () => setErasing(true) }] : undefined}>

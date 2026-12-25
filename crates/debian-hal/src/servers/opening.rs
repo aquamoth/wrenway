@@ -14,6 +14,11 @@ use ring::{
 /// The most of an opening the HAL puts together: a ClientHello with a post-quantum key is some 1,800 bytes.
 const MOST: usize = 16 * 1024;
 
+/// In how many pieces at most it lies about while one before them is missing, and how many packets are read
+/// of a datagram: a browser's has one or two, and each costs two keys.
+const MOST_PIECES: usize = 64;
+const MOST_PACKETS: usize = 4;
+
 /// The TLS record type and the handshake type of a ClientHello, and the extension that names the server.
 const HANDSHAKE: u8 = 22;
 const CLIENT_HELLO: u8 = 1;
@@ -72,7 +77,8 @@ impl Opening {
         let mut said = Said::Nothing;
         let mut rest = payload;
         // One datagram may hold several packets, each with its length but the last.
-        while let Some((packet, after)) = LongPacket::read(rest) {
+        for _ in 0..MOST_PACKETS {
+            let Some((packet, after)) = LongPacket::read(rest) else { break };
             rest = after;
             if !packet.initial {
                 continue;
@@ -107,7 +113,8 @@ struct Pieces {
 impl Pieces {
     fn put(&mut self, offset: usize, piece: &[u8]) {
         let held: usize = self.waiting.iter().map(|(_, piece)| piece.len()).sum();
-        if offset + piece.len() > MOST || held + piece.len() > MOST {
+        let waits = offset > self.whole.len();
+        if offset + piece.len() > MOST || held + piece.len() > MOST || (waits && self.waiting.len() >= MOST_PIECES) {
             return;
         }
         self.waiting.push((offset, piece.to_vec()));
@@ -455,5 +462,21 @@ pub(crate) mod tests {
 
         assert!(pieces.waiting.iter().map(|(_, piece)| piece.len()).sum::<usize>() <= MOST);
         assert_eq!(pieces.whole(), b"");
+
+        let mut pieces = Pieces::default();
+        (0..1000).for_each(|n| pieces.put(2 + 2 * n, b"x"));
+        assert_eq!(pieces.waiting.len(), MOST_PIECES);
+        pieces.put(0, b"abcd");
+        assert_eq!(pieces.whole(), b"abcdx", "the one that was missing is taken all the same");
+    }
+
+    #[test]
+    fn a_datagram_full_of_packets_is_read_no_further_than_a_browsers_goes() {
+        // The shortest there is, with a length that covers what its key is tried on; and the real one last.
+        let junk = [&[0xc0, 0, 0, 0, 1, 1, 7, 0, 0, 24][..], &[0; 24]].concat();
+        let after = |count: usize| [junk.repeat(count), bytes(QUIC_V1)].concat();
+
+        assert_eq!(Opening::default().datagram(&after(MOST_PACKETS - 1)), named("example.com"));
+        assert_eq!(Opening::default().datagram(&after(MOST_PACKETS)), Said::Nothing);
     }
 }

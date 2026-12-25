@@ -4,7 +4,10 @@
 //! minute what its devices carried to and from each server ([`COUNT_SITES_EVERY`]), which goes in the
 //! sites' own file ([`crate::sites`]). The root account alone reads and erases it.
 
-use std::{path::Path, time::Duration};
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 use jiff::{ToSpan, civil::Date};
 
@@ -55,9 +58,13 @@ impl Engine {
         Ok(())
     }
 
-    /// Writes the sites counted since the last write. What can't be written waits for the next time.
+    /// Writes the sites counted since the last write, and lets go of what is too old. What can't be done
+    /// now waits for the next time.
     pub(super) fn write_sites(&self) {
-        if let Err(e) = lock(&self.sites).write() {
+        let today = self.time_now().ok().map(|now| now.date());
+        let mut sites = lock(&self.sites);
+        let let_go = |sites: &mut Kept| today.map_or(Ok(()), |today| sites.let_go(today, Instant::now()));
+        if let Err(e) = sites.write().and_then(|()| let_go(&mut sites)) {
             tracing::warn!("the sites can't be kept now: {e}");
         }
     }
@@ -107,7 +114,7 @@ impl Engine {
 
     /// Erases what is kept of the sites the devices of `addresses` used, which were forgotten.
     pub(super) fn forget_sites(&self, addresses: Vec<String>) {
-        if let Err(e) = lock(&self.sites).erase(&Whose::Addresses(addresses)) {
+        if let Err(e) = lock(&self.sites).forget(addresses) {
             tracing::warn!("the sites a forgotten device used can't be erased now: {e}");
         }
     }

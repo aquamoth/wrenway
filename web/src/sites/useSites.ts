@@ -8,10 +8,21 @@ const [READ_AGAIN, SOONER] = [30_000, 5_000]
 /** What is asked for: which period, and a day in it; today's without one. */
 export type Asked = { period: SitesPeriod; date?: string }
 
-/** The last answer there is until the new one is here; and why the new one can't be read. Nothing is read unless it is `on`. `again` reads it at once. */
-export function useSites({ kind, id }: SitesOf, { period, date }: Asked, on = true): { used?: SitesUsed; failed?: string; again: () => void } {
+/** Every one shown now, by what reads it at once. */
+const shown = new Set<() => void>()
+
+/** Reads all that is shown at once, as after some of it was erased. */
+export const readAgain = () => shown.forEach((read) => read())
+
+/** The last answer there is until the new one is here; and why the new one can't be read. Nothing is read unless it is `on`. */
+export function useSites({ kind, id }: SitesOf, { period, date }: Asked, on = true): { used?: SitesUsed; failed?: string } {
   const [state, setState] = useState<{ used?: SitesUsed; failed?: string }>({})
   const [asks, setAsks] = useState(0)
+  useEffect(() => {
+    const again = () => setAsks((n) => n + 1)
+    shown.add(again)
+    return () => void shown.delete(again)
+  }, [])
   useEffect(() => {
     if (!on) return
     let still = true
@@ -28,5 +39,5 @@ export function useSites({ kind, id }: SitesOf, { period, date }: Asked, on = tr
       clearTimeout(next)
     }
   }, [kind, id, period, date, on, asks])
-  return { ...state, again: () => setAsks((n) => n + 1) }
+  return state
 }

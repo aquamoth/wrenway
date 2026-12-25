@@ -139,19 +139,47 @@ fn a_core_that_starts_goes_on_with_the_day() {
     assert_eq!(told(&mut kept, &group("1")), (vec![site("example.com", 1, 205_000)], 0));
 }
 
+/// Every day kept of group 1, whatever the year.
+fn days(kept: &mut Kept) -> Vec<String> {
+    kept.write().unwrap();
+    let read = |db: &Connection| {
+        let mut days = db.prepare("SELECT DISTINCT day FROM used ORDER BY day")?;
+        days.query_map([], |r| r.get(0))?.collect()
+    };
+    kept.reading(read).unwrap().unwrap()
+}
+
 #[test]
-fn a_day_is_kept_for_a_year() {
+fn a_day_is_kept_for_a_year_whether_anything_is_counted_or_not() {
     let mut kept = Kept::default();
-    let all = |kept: &mut Kept| kept.told(&group("1"), on("2029-01-01"), on("2032-01-01")).unwrap();
+    let start = Instant::now();
     kept.count(&noon(0), &tablet(&[("www.example.com", 200_000)]));
+    kept.count(&noon(24 * 60), &tablet(&[("www.example.com", 200_000)]));
 
-    kept.count(&(noon(0) + 1.year()), &tablet(&[("www.example.org", 200_000)]));
-    let after_a_year = all(&mut kept);
-    kept.count(&(noon(0) + 1.year() + 1.day()), &tablet(&[("www.example.org", 200_000)]));
+    kept.let_go(on("2031-06-12"), start).unwrap();
+    kept.let_go(on("2031-06-12"), start + SURE_AFTER).unwrap();
+    assert_eq!(days(&mut kept), ["2030-06-12", "2030-06-13"]);
 
-    assert_eq!((after_a_year.sites.len(), after_a_year.kept_since), (2, Some(on("2030-06-12"))));
-    let after_a_day_more = all(&mut kept);
-    assert_eq!((after_a_day_more.sites.len(), after_a_day_more.kept_since), (1, Some(on("2031-06-12"))));
+    kept.let_go(on("2031-06-13"), start + SURE_AFTER).unwrap();
+    kept.let_go(on("2031-06-13"), start + 2 * SURE_AFTER).unwrap();
+    assert_eq!(days(&mut kept), ["2030-06-13"]);
+}
+
+#[test]
+fn a_clock_that_is_years_ahead_for_a_while_takes_nothing_and_what_it_counted_goes() {
+    let mut kept = Kept::default();
+    let start = Instant::now();
+    let site = tablet(&[("www.example.com", 200_000)]);
+    kept.count(&noon(0), &site);
+
+    kept.count(&(noon(0) + 50.years()), &site);
+    kept.let_go(on("2080-06-12"), start).unwrap();
+    kept.let_go(on("2080-06-12"), start + SURE_AFTER / 2).unwrap();
+    kept.let_go(on("2030-06-12"), start + SURE_AFTER).unwrap();
+    assert_eq!(days(&mut kept), ["2030-06-12", "2080-06-12"]);
+
+    kept.let_go(on("2030-06-12"), start + 2 * SURE_AFTER).unwrap();
+    assert_eq!(days(&mut kept), ["2030-06-12"]);
 }
 
 #[test]
@@ -176,7 +204,7 @@ fn what_is_erased_is_nowhere_in_the_files_and_the_rest_stays() {
 }
 
 #[test]
-fn a_damaged_file_is_set_aside_and_a_new_one_goes_on_with_what_waited() {
+fn a_damaged_file_is_deleted_and_a_new_one_goes_on_with_what_waited() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join(FILE);
     std::fs::write(&file, "this is no database, but it is long enough to look like one".repeat(20)).unwrap();
@@ -185,5 +213,23 @@ fn a_damaged_file_is_set_aside_and_a_new_one_goes_on_with_what_waited() {
     kept.count(&noon(0), &tablet(&[("www.example.com", 200_000)]));
 
     assert_eq!(told(&mut kept, &group("1")).0, [site("example.com", 1, 200_000)]);
-    assert!(files().filter(|name| dir.path().join(name).exists()).any(|name| name.ends_with(own_file::UNREADABLE)));
+    assert!(!files().any(|name| name.contains(own_file::UNREADABLE) && dir.path().join(name).exists()));
+}
+
+#[test]
+fn a_forgotten_devices_rows_that_cant_be_erased_now_are_erased_before_anything_is_told_or_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join(FILE);
+    let mut kept = Kept::at(&file);
+    kept.count(&noon(0), &tablet(&[("www.example.com", 200_000)]));
+    kept.write().unwrap();
+    let another = Connection::open(&file).unwrap();
+    another.execute_batch("BEGIN IMMEDIATE").unwrap();
+    kept.db.as_ref().unwrap().busy_timeout(Duration::ZERO).unwrap();
+
+    kept.forget(vec![TABLET.into()]).unwrap_err();
+    kept.told(&group("1"), on("2030-06-12"), on("2030-06-13")).unwrap_err();
+    another.execute_batch("ROLLBACK").unwrap();
+
+    assert_eq!(told(&mut kept, &group("1")), (vec![], 0));
 }

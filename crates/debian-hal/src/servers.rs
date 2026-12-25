@@ -27,7 +27,7 @@
 //! sends and is asked, over netlink; `follow`, the task that reads it, on sockets of its own (Linux).
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     net::Ipv4Addr,
 };
 
@@ -50,6 +50,11 @@ const MOST_NAMES: usize = 20_000;
 /// this is no browsing.
 const MOST_OPENINGS: usize = 1_000;
 
+/// The most addresses of an answer to a lookup it remembers, and the most servers it tells of at a time: what
+/// was carried with any more of them is told as one's, at `0.0.0.0`.
+const MOST_ADDRESSES: usize = 16;
+const MOST_SERVERS: usize = 20_000;
+
 /// What every opening at one large provider names when the real name is encrypted: no server's name.
 const ENCRYPTED: &str = "cloudflare-ech.com";
 
@@ -66,7 +71,7 @@ pub struct Flow {
 pub struct Servers {
     /// The groups whose sites are counted, by the mark their connections have.
     groups: BTreeMap<u32, String>,
-    /// Whose each address is, from the packets it sent.
+    /// Whose each address is, from the last opening it sent: for the connections that opened unseen.
     devices: HashMap<Ipv4Addr, HardwareAddress>,
     names: Names,
     openings: HashMap<Flow, Opening>,
@@ -80,6 +85,8 @@ pub struct Servers {
 /// What the HAL knows of a connection.
 #[derive(Debug, Default)]
 struct Connection {
+    /// Whose it is: who sent its opening.
+    device: Option<HardwareAddress>,
     name: Option<String>,
     /// Its bytes when they were last counted.
     sent: u64,
@@ -101,7 +108,7 @@ impl Servers {
             Copied::Lookup { device, answer } => {
                 let Some((name, addresses)) = dns::looked_up(answer) else { return };
                 let Some(name) = host_name(&name) else { return };
-                for address in addresses {
+                for address in addresses.into_iter().take(MOST_ADDRESSES) {
                     self.names.put((device, address), name.clone());
                 }
             }
@@ -118,9 +125,10 @@ impl Servers {
             listed: self.listings,
             ..Connection::default()
         });
+        connection.device.get_or_insert(from);
         if matches!(transport, Transport::Segment { opens: true, .. }) {
             // The same ports again.
-            connection.name = known();
+            (connection.device, connection.name) = (Some(from), known());
             self.openings.remove(&flow);
         }
         if self.openings.len() >= MOST_OPENINGS {
@@ -153,6 +161,8 @@ impl Servers {
         let listings = self.listings;
         self.connections.retain(|_, connection| listings - connection.listed < 2);
         self.openings.retain(|flow, _| self.connections.contains_key(flow));
+        let there: HashSet<Ipv4Addr> = self.connections.keys().map(|flow| flow.device.0).collect();
+        self.devices.retain(|address, _| there.contains(address));
     }
 
     /// A connection closed, with all it carried.
@@ -189,17 +199,21 @@ impl Servers {
             *connection = Connection { listed: self.listings, ..Connection::default() };
         }
         let group = self.groups.get(&now.mark).filter(|_| told);
-        let address = self.devices.get(&device);
-        if let (Some(_), None) = (group, address) {
+        connection.device = connection.device.or_else(|| self.devices.get(&device).copied());
+        if group.is_some() && connection.device.is_none() {
             // Told once the device is known, by the next connection it opens.
             return;
         }
         let sent = now.sent - std::mem::replace(&mut connection.sent, now.sent);
         let received = now.received - std::mem::replace(&mut connection.received, now.received);
-        let (Some(group), Some(address), true) = (group, address, sent + received > 0) else { return };
+        let (Some(group), Some(whose), true) = (group, connection.device, sent + received > 0) else { return };
         connection.name = connection.name.take().or_else(|| self.names.get(&(device, server)));
         let name = connection.name.clone().unwrap_or_else(|| server.to_string());
-        let carried = self.carried.entry((*address, group.clone(), name)).or_default();
+        let mut key = (whose, group.clone(), name);
+        if self.carried.len() >= MOST_SERVERS && !self.carried.contains_key(&key) {
+            key.2 = Ipv4Addr::UNSPECIFIED.to_string();
+        }
+        let carried = self.carried.entry(key).or_default();
         carried.0 += sent;
         carried.1 += received;
     }
@@ -454,6 +468,40 @@ mod tests {
         let mut servers = servers();
         (0..=MOST_OPENINGS as u16 * 2).for_each(|port| servers.starts(flow(TCP, TABLET, port)));
         assert!(servers.openings.len() <= MOST_OPENINGS);
+    }
+
+    #[test]
+    fn a_connection_is_told_of_who_opened_it_whoever_says_to_have_its_address_later() {
+        let mut servers = servers();
+        let (tablets, forged) = (flow(TCP, TABLET, 1), flow(TCP, TABLET, 2));
+        servers.starts(tablets);
+        let transport = Transport::Segment { sequence: 99, opens: true, payload: b"" };
+        servers.copied(&Copied::Opening { from: whose(LAPTOP), flow: forged, transport });
+
+        servers.listed(&[at(tablets, CHILDREN, 1000)]);
+
+        assert_eq!(servers.told(), ["0a 203.0.113.10 1000"]);
+    }
+
+    #[test]
+    fn what_a_device_carries_with_more_servers_than_anyone_uses_is_told_together() {
+        let mut servers = servers();
+        let to = |n: usize| Flow { server: (Ipv4Addr::from(n as u32 + 1), 443), ..flow(TCP, TABLET, 1) };
+        let all: Vec<Counted> = (0..MOST_SERVERS + 5).map(|n| at(to(n), CHILDREN, 10)).collect();
+        all.iter().for_each(|counted| servers.starts(counted.flow));
+
+        servers.listed(&all);
+
+        let told = servers.told();
+        assert_eq!((told.len(), told[0].as_str()), (MOST_SERVERS + 1, "0a 0.0.0.0 50"));
+    }
+
+    #[test]
+    fn who_has_an_address_is_forgotten_with_its_last_connection() {
+        let mut servers = servers();
+        servers.starts(flow(TCP, TABLET, 1));
+        (0..3).for_each(|_| servers.listed(&[]));
+        assert!(servers.devices.is_empty());
     }
 
     #[test]

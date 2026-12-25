@@ -7,7 +7,7 @@ use std::{collections::BTreeMap, io, time::Duration};
 
 use tokio::{
     sync::{Mutex, mpsc, oneshot, watch},
-    time::{Instant, sleep, sleep_until, timeout},
+    time::{Instant, sleep_until, timeout},
 };
 use wrenway_hal::ServerCounters;
 
@@ -24,9 +24,13 @@ use crate::{
 const AGAIN_AFTER: Duration = Duration::from_secs(10);
 
 /// How long the kernel has to say the next thing, once asked, and the task to answer the core, which
-/// waits 10 seconds for any answer.
+/// waits 5 seconds for it.
 const ANSWERS_WITHIN: Duration = Duration::from_secs(2);
-const TOLD_WITHIN: Duration = Duration::from_secs(8);
+const TOLD_WITHIN: Duration = Duration::from_secs(4);
+
+/// The most datagrams the task takes in from a socket before it lists the connections. The HAL runs on one
+/// thread, and a device that floods could have more come all the time.
+const MOST_AT_ONCE: usize = 10_000;
 
 /// Once the core hasn't asked for this long, what was carried is let go: it asks once a minute.
 const ASKED_WITHIN: Duration = Duration::from_secs(5 * 60);
@@ -86,7 +90,8 @@ impl Counting {
             }
             if let Err(e) = count(&mut groups, &mut asked).await {
                 tracing::warn!("can't count what the devices carry with each server: {e}");
-                sleep(AGAIN_AFTER).await;
+                // Who asks meanwhile is told so at once: the question is dropped.
+                let _ = timeout(AGAIN_AFTER, async { while asked.recv().await.is_some() {} }).await;
             }
         }
     }
@@ -159,8 +164,16 @@ impl Kernel {
 
     /// Takes in what came so far, then every connection that is open.
     async fn list(&mut self, servers: &mut Servers) -> io::Result<()> {
-        while copied_packets(self.copied.received(), servers)? {}
-        while closed_connections(self.closed.received(), servers)? {}
+        for _ in 0..MOST_AT_ONCE {
+            if !copied_packets(self.copied.received(), servers)? {
+                break;
+            }
+        }
+        for _ in 0..MOST_AT_ONCE {
+            if !closed_connections(self.closed.received(), servers)? {
+                break;
+            }
+        }
         self.open.send(&kernel::list_connections())?;
         let mut open: Vec<Counted> = Vec::new();
         loop {

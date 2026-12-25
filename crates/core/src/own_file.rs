@@ -1,5 +1,6 @@
 //! What the SQLite files the core keeps beside the store have in common ([`crate::usage`],
-//! [`crate::sites`], [`crate::floor_plans`]): their migrations, and setting one that can't be read aside.
+//! [`crate::sites`], [`crate::floor_plans`]): their migrations, and setting one that can't be read aside, or
+//! deleting it.
 //! The core works without any of them.
 
 use std::path::{Path, PathBuf};
@@ -68,11 +69,6 @@ pub(crate) fn migrated(mut db: Connection, migrations: &[&str]) -> rusqlite::Res
 /// Renames the file at `path`, which holds `what`, and what SQLite keeps beside it, to its name and
 /// [`UNREADABLE`], replacing an earlier one, since `why`.
 pub(crate) fn set_aside(path: &Path, what: &str, why: &Error) -> Result<(), String> {
-    let with = |path: &Path, suffix: &str| {
-        let mut name = path.as_os_str().to_owned();
-        name.push(suffix);
-        PathBuf::from(name)
-    };
     let aside = with(path, UNREADABLE);
     for suffix in std::iter::once("").chain(BESIDE) {
         let (from, to) = (with(path, suffix), with(&aside, suffix));
@@ -85,4 +81,25 @@ pub(crate) fn set_aside(path: &Path, what: &str, why: &Error) -> Result<(), Stri
     }
     tracing::warn!("{what} can't be read, so the file is set aside as {} and starts over: {why}", aside.display());
     Ok(())
+}
+
+/// Deletes the file at `path`, which holds `what`, and what SQLite keeps beside it, since `why`: for what
+/// must not lie about where nobody can erase it.
+pub(crate) fn discard(path: &Path, what: &str, why: &Error) -> Result<(), String> {
+    for file in std::iter::once("").chain(BESIDE).map(|suffix| with(path, suffix)) {
+        if let Err(e) = std::fs::remove_file(&file)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("{} can't be read ({why}) nor deleted: {e}", file.display()));
+        }
+    }
+    tracing::warn!("{what} can't be read, so {} is deleted and starts over: {why}", path.display());
+    Ok(())
+}
+
+/// `path` with `suffix` after its name.
+fn with(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(suffix);
+    PathBuf::from(name)
 }

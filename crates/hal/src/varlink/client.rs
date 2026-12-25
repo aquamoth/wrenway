@@ -245,7 +245,11 @@ impl Hal for VarlinkHal {
         struct Reply {
             servers: Vec<ServerCounters>,
         }
-        let reply: Reply = self.call(&format!("{}.Servers", names::COUNTERS), json!({})).await?;
+        let method = format!("{}.Servers", names::COUNTERS);
+        let reply: Value = self.call(&method, json!({})).await?;
+        // The answer isn't in the error, as in any other's: which servers the devices use is in no log.
+        let reply: Reply = serde_json::from_value(reply)
+            .map_err(|_| HalError::Failed(format!("what {method} answered isn't the contract")))?;
         Ok(reply.servers)
     }
 
