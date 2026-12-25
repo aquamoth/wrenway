@@ -113,6 +113,7 @@ mod readings;
 mod releases;
 mod resources;
 mod setup;
+mod sites;
 mod speed;
 mod system;
 #[cfg(test)]
@@ -128,6 +129,7 @@ pub use device_firmware::Timing as DeviceFirmwareTiming;
 pub use floor_plans::floor_plan_too_large;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
+pub use sites::COUNT_SITES_EVERY;
 pub use system::{Brought, Restored};
 pub use watching::{WATCH_EVERY, WATCH_LASTS};
 pub use wifi::WIFI_EVERY;
@@ -407,6 +409,9 @@ pub struct Engine {
     /// The floor plans (#419): kept in memory until the core says where
     /// ([`Engine::keeps_floor_plans_in`]).
     floor_plans: Mutex<crate::floor_plans::Kept>,
+    /// Which sites the devices used (#390): kept in memory until the core says where
+    /// ([`Engine::keeps_sites_in`]).
+    sites: Mutex<crate::sites::Kept>,
     /// The speed tests (`speed`).
     speed: Mutex<speed::Speed>,
     /// The open door (`door`): in memory only, so a core that starts has none open.
@@ -541,6 +546,7 @@ impl Engine {
             plugins: plugins::Plugins::default(),
             name_filtering: name_filters::NameFiltering::default(),
             floor_plans: Mutex::default(),
+            sites: Mutex::default(),
             speed: Mutex::new(speed),
             doors: Mutex::default(),
         })

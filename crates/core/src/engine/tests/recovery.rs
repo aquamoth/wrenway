@@ -60,6 +60,7 @@ pub(super) async fn a_device_heard_alone_for_a_minute_after_boot_reaches_the_man
             internet: false,
             management: true,
             captive: false,
+            sites: false,
         })
     );
     let untrusted = reach.groups.iter().find(|g| g.id == "untrusted").unwrap();

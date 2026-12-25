@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use wrenway_hal::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
     InstallPhase, InternetOff, NameFilters, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
-    Reachability, Relay, SpeedProgress, UpgradeProgress,
+    Reachability, Relay, ServerCounters, SpeedProgress, UpgradeProgress,
     varlink::{Endpoint, VarlinkHal},
 };
 
@@ -208,6 +208,11 @@ impl Hal for Core {
     async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
         let result = self.hal.device_counters().await;
         self.recorded("device_counters", None, result)
+    }
+
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        let result = self.hal.server_counters().await;
+        self.recorded("server_counters", None, result)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

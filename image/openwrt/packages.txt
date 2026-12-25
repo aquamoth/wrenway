@@ -9,14 +9,16 @@ nftables-json
 ca-bundle
 iperf3
 
-# The firewall's bridge and netdev tables, NAT, its count of open connections, the rate limits, and the
-# probe namespace's veth.
+# The firewall's bridge and netdev tables, NAT, its count of open connections, the packets it copies and
+# the connections with their bytes (a group's sites), the rate limits, and the probe namespace's veth.
 kmod-nft-core
 kmod-nft-nat
 kmod-nft-bridge
 kmod-nft-fib
 kmod-nft-netdev
 kmod-nft-connlimit
+kmod-nfnetlink-log
+kmod-nf-conntrack-netlink
 kmod-sched-core
 kmod-sched
 kmod-veth

@@ -16,7 +16,7 @@ use super::{Connection, Endpoint, names};
 use crate::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
     InstallPhase, InstallProgress, InternetOff, NameFilters, Networks, Observation, Plugins, PortCounters, Radius,
-    RateLimits, Reachability, Relay, SpeedProgress, Time, UpgradeProgress,
+    RateLimits, Reachability, Relay, ServerCounters, SpeedProgress, Time, UpgradeProgress,
 };
 
 /// How long the HAL has to answer each call, connecting included. The first call after the core
@@ -238,6 +238,19 @@ impl Hal for VarlinkHal {
         }
         let reply: Reply = self.call(&format!("{}.Devices", names::COUNTERS), json!({})).await?;
         Ok(reply.devices)
+    }
+
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        #[derive(Deserialize)]
+        struct Reply {
+            servers: Vec<ServerCounters>,
+        }
+        let method = format!("{}.Servers", names::COUNTERS);
+        let reply: Value = self.call(&method, json!({})).await?;
+        // The answer isn't in the error, as in any other's: which servers the devices use is in no log.
+        let reply: Reply = serde_json::from_value(reply)
+            .map_err(|_| HalError::Failed(format!("what {method} answered isn't the contract")))?;
+        Ok(reply.servers)
     }
 
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {

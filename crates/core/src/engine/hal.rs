@@ -445,6 +445,9 @@ impl Engine {
         let addresses: Vec<String> =
             devices.iter().flat_map(|seen| &seen.hardware_addresses).map(|a| a.to_ascii_lowercase()).collect();
         self.tally().start_anew(&addresses);
+        if !addresses.is_empty() {
+            self.forget_sites(addresses);
+        }
         {
             let mut store = self.store();
             for SeenDevice { id, .. } in &devices {

@@ -182,6 +182,7 @@ mod linux {
             () = restarting("the dropped VLANs", || hal.hear_dropped_vlans()) => Ok(()),
             () = restarting("LLDP", || hal.hear_lldp()) => Ok(()),
             () = restarting("the RADIUS requests", || hal.follow_radius()) => Ok(()),
+            () = restarting("the sites", || hal.count_sites()) => Ok(()),
             () = restarting("the plugins", || hal.keep_plugins()), if plugins::run_here() => Ok(()),
             () = restarting("the drift loop", || hal.watch_drift(every)) => Ok(()),
         }

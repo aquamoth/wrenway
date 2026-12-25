@@ -17,6 +17,7 @@ mod plugins;
 mod revisions;
 mod schedules;
 mod setup;
+mod sites;
 mod speed_tests;
 mod system;
 mod traffic;
@@ -51,6 +52,7 @@ pub use plugins::{
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
+pub use sites::{DomainUsed, SiteDevice, SiteUsed, SitesPeriod, SitesUsed};
 pub use speed_tests::{
     INTERNET, SPEED_SERVER, SpeedResult, SpeedRun, SpeedTest, SpeedTestCannot, SpeedTestPhase, SpeedTestStatus,
 };
