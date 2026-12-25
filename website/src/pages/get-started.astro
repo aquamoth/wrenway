@@ -19,17 +19,29 @@ const PI = [
   { title: 'Join its Wi-Fi with your phone', text: 'It is called wrenway- and six characters, and has no password yet, so do the setup in one go. If the setup doesn’t open by itself, go to http://router.home.arpa and accept the certificate warning.' },
   { title: 'Activate', text: 'Follow the pages: the internet, a password, your Wi-Fi, your devices. Then press Activate, and join your new Wi-Fi.' },
 ]
+const HARDWARE = [
+  { name: 'An old laptop', text: 'Close the lid and leave it on a shelf: its battery even keeps it running through a short power cut. Most have one network port, so add a USB network adapter. Its own Wi-Fi isn’t used, so you need an access point.' },
+  { name: 'A small PC', text: 'If you have to find one, look for a used Intel NUC: small, quiet, and what we test on. One with a single network port needs a USB network adapter too.' },
+  { name: 'Raspberry Pi 5', text: 'Router and Wi-Fi in one, for a small home. Its radio takes about 19 devices, on one band at a time. No other Raspberry Pi works.' },
+  { name: 'A home router', text: 'Through OpenWrt, one model so far: Linksys EA7500 v2. It is an experiment that hasn’t run on a real one yet. You build the file yourself, there are no plugins, and the traffic history is gone when it restarts.' },
+]
+const BESIDE = [
+  { name: 'OpenWrt access points', text: 'Models that run OpenWrt 25.12, tried on one so far. The router sets it up for you. When a device changes group, that access point’s Wi-Fi drops for some seconds.' },
+  { name: 'Zyxel NWA50AX PRO', text: 'An access point, set up for you on Zyxel’s own firmware.' },
+  { name: 'Zyxel GS1900-10HP, Netgear GS108T v1', text: 'Switches, set up for you.' },
+  { name: 'Anything else', text: 'Other switches and access points work, but you set them up yourself, and the router can’t keep your groups fully apart behind them.' },
+]
 const RINGS = [
   { name: 'Canary', text: 'Built from every change that is merged. It has everything the films show, and it is the one to take today if you are curious and can live with a rough edge.' },
   { name: 'Nightly', text: 'Once a day, when there is something new.' },
   { name: 'Stable', text: 'The only one so far, 0.1.0, is older than most of what you see here, and can’t be upgraded: it has to be written afresh. Wait for the next.' },
 ]
 ---
-<Page title="Get started with Wrenway" description="What you need, and how to put Wrenway on a small PC or a Raspberry Pi 5, step by step." light="day" shortFooter>
+<Page title="Get started with Wrenway" description="What you need, and how to put Wrenway on an old laptop, a small PC or a Raspberry Pi 5, step by step." light="day" shortFooter>
   <section class="bg-ink pt-32 pb-16 text-milk md:pt-44 md:pb-24">
     <div class="wrap">
       <h1 class="text-hero leading-[0.9] font-bold tracking-[-0.045em]">Get started</h1>
-      <p class="story text-lede mt-6 max-w-2xl leading-snug text-milk/85">An evening, a spare small computer, and your present router left as it is until you are sure. You can put its cables back whenever you like.</p>
+      <p class="story text-lede mt-6 max-w-2xl leading-snug text-milk/85">An evening, a spare laptop or small computer, and your present router left as it is until you are sure. You can put its cables back whenever you like.</p>
       <div class="mt-9 flex flex-wrap gap-3.5">
         <Button href={RELEASES} big>To the downloads</Button>
         <Button href={to('/learn/setup/')} look="line" big>Watch the first start</Button>
@@ -39,7 +51,7 @@ const RINGS = [
 
   <section class="py-20 md:py-28">
     <div class="wrap grid gap-20 lg:grid-cols-2 lg:gap-16">
-      {[{ id: 'pc', name: 'On a small PC', need: 'You need a 64-bit PC with UEFI and two network ports (a USB network adapter counts as one), a USB stick, and a Wi-Fi access point.', steps: PC }, { id: 'pi', name: 'On a Raspberry Pi 5', need: 'You need the board, its power supply, a memory card and a phone. It is router and Wi-Fi in one, for a small home: its radio takes about 19 devices, on one band at a time.', steps: PI }].map((way) => (
+      {[{ id: 'pc', name: 'On a laptop or small PC', need: 'You need a 64-bit laptop or PC with UEFI and two network ports (a USB network adapter counts as one), a USB stick, and a Wi-Fi access point.', steps: PC }, { id: 'pi', name: 'On a Raspberry Pi 5', need: 'You need the board, its power supply, a memory card and a phone. It is router and Wi-Fi in one, for a small home: its radio takes about 19 devices, on one band at a time.', steps: PI }].map((way) => (
         <div id={way.id}>
           <h2 class="text-4xl leading-none font-bold md:text-5xl">{way.name}</h2>
           <p class="story mt-4 text-xl leading-snug text-bark-2">{way.need}</p>
@@ -54,6 +66,24 @@ const RINGS = [
               </li>
             ))}
           </ol>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section id="hardware" class="pb-20 md:pb-28">
+    <div class="wrap grid gap-16 lg:grid-cols-2 lg:gap-16">
+      {[{ title: 'What it runs on', rows: HARDWARE }, { title: 'What it works with', rows: BESIDE }].map((part) => (
+        <div>
+          <h2 class="text-4xl leading-none font-bold md:text-5xl">{part.title}</h2>
+          <dl class="mt-8">
+            {part.rows.map((h) => (
+              <div class="border-t border-bark/15 py-5">
+                <dt class="text-xl leading-tight font-bold">{h.name}</dt>
+                <dd class="mt-1.5 text-lg leading-snug text-bark-2">{h.text}</dd>
+              </div>
+            ))}
+          </dl>
         </div>
       ))}
     </div>
