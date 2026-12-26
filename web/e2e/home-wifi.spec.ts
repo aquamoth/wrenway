@@ -18,8 +18,10 @@ const sheet = (page: Page) => page.getByRole('dialog', { name: 'Wi-Fi' })
 async function withWifi(testbed: Testbed): Promise<Page> {
   await testbed.start()
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  await testbed.activate()
   const ap = await testbed.found('attic-ap')
+  // Brought in before Activate: after it, bringing it in is a revision of its own.
+  await expect.poll(async () => ((await testbed.get('/api/v1/wifi')).body as Partial<Wifi> | null)?.spec, { message: 'the Wi-Fi is brought in' }).toBeTruthy()
+  await testbed.activate()
   await testbed.setUpByHand(ap.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${ap.id}/check`)).status).toBe(200)
   return testbed.phone({ signedIn: true })
