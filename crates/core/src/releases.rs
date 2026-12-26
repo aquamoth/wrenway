@@ -17,7 +17,7 @@ use wrenway_upgrade_file::{Trust, box_name, compare, file_name_for, version_in};
 pub use crate::fetching::Trouble;
 use crate::{
     fetching::{Place, failed},
-    state::Ring,
+    state::{Ring, TimeOfDay},
 };
 
 /// The project's repository, as GitHub's API serves it.
@@ -42,8 +42,8 @@ pub(crate) const SPARE: u64 = 64 * 1024 * 1024;
 /// meanwhile. The other rings are for finding out, so they wait for nothing.
 pub(crate) const STABLE_WAITS: jiff::SignedDuration = jiff::SignedDuration::from_hours(3 * 24);
 
-/// When the router updates itself, by the clocks at home: from the first hour until the second.
-const NIGHT: std::ops::Range<i8> = 3..5;
+/// How long after the time of day the owner chose the router goes on beginning updates by itself.
+const UPDATES_FOR: jiff::SignedDuration = jiff::SignedDuration::from_hours(2);
 
 /// How fast it all goes. Tests have it go faster.
 #[derive(Debug, Clone, Copy)]
@@ -277,22 +277,40 @@ pub fn takes_by_itself(newest: &Newest, ring: Ring, running: &str, withheld: &[S
     out && compare(&newest.version, running) == Ordering::Greater && !withheld.iter().any(fell_back)
 }
 
-/// Whether the router may update itself at `now`, the time at home.
+/// When the two hours from `time` that `now`, the time at home, is in began: today, or yesterday when they
+/// go past midnight. `None` outside them.
+pub fn began(now: &jiff::Zoned, time: TimeOfDay) -> Option<jiff::Zoned> {
+    let days = [Some(now.date()), now.date().yesterday().ok()];
+    days.into_iter().flatten().filter_map(|day| begins(now, day, time)).find(|began| {
+        let since = now.duration_since(began);
+        !since.is_negative() && since < UPDATES_FOR
+    })
+}
+
+/// How long it is from `now`, the time at home, until `time` comes next; nothing in the two hours from it.
+pub fn until(now: &jiff::Zoned, time: TimeOfDay) -> Duration {
+    if began(now, time).is_some() {
+        return Duration::ZERO;
+    }
+    let today = begins(now, now.date(), time).filter(|at| at > now);
+    let next = today.or_else(|| begins(now, now.date().tomorrow().ok()?, time));
+    // A day whose time can't be told is looked at again in an hour.
+    next.and_then(|at| Duration::try_from(at.duration_since(now)).ok()).unwrap_or(Duration::from_secs(3600))
+}
+
+/// `time` on `day`, by the clocks at home; one they skip as they go forward is as much later.
+fn begins(now: &jiff::Zoned, day: jiff::civil::Date, time: TimeOfDay) -> Option<jiff::Zoned> {
+    time.on(day).to_zoned(now.time_zone().clone()).ok()
+}
+
+/// Whether it is night at `now`, the time at home: when what the owner chose no time for is done.
 pub fn at_night(now: &jiff::Zoned) -> bool {
-    NIGHT.contains(&now.hour())
+    began(now, TimeOfDay::NIGHT).is_some()
 }
 
 /// How long it is from `now`, the time at home, until the night begins; nothing while it is night.
 pub fn until_night(now: &jiff::Zoned) -> Duration {
-    if at_night(now) {
-        return Duration::ZERO;
-    }
-    let begins = |day: jiff::civil::Date| day.at(NIGHT.start, 0, 0, 0).to_zoned(now.time_zone().clone()).ok();
-    let tonight = begins(now.date()).filter(|at| at > now);
-    let next = tonight.or_else(|| begins(now.date().tomorrow().ok()?));
-    // A day whose night can't be told is looked at again in an hour.
-    next.and_then(|at| Duration::try_from(at.timestamp().duration_since(now.timestamp())).ok())
-        .unwrap_or(Duration::from_secs(3600))
+    until(now, TimeOfDay::NIGHT)
 }
 
 #[cfg(test)]
@@ -473,5 +491,33 @@ mod tests {
         assert_eq!(until_night(&at("2030-01-07T05:00:00-05:00[America/New_York]")), Duration::from_secs(22 * 3600));
         // The night the clocks go forward is an hour shorter.
         assert_eq!(until_night(&at("2030-03-09T05:00:00-05:00[America/New_York]")), Duration::from_secs(21 * 3600));
+    }
+
+    #[test]
+    fn updates_begin_from_the_time_the_owner_chose_for_two_hours() {
+        let at = |text: &str| text.parse::<jiff::Zoned>().unwrap();
+        let time = |hour, minute| TimeOfDay::new(hour, minute).unwrap();
+        let hours = |hours: u64| Duration::from_secs(hours * 3600);
+
+        // Past midnight, it is still the evening's.
+        let late = time(23, 30);
+        let evening = at("2030-01-07T23:30:00+01:00[Europe/Paris]");
+        assert_eq!(began(&at("2030-01-07T23:29:59+01:00[Europe/Paris]"), late), None);
+        assert_eq!(began(&evening, late), Some(evening.clone()));
+        assert_eq!(began(&at("2030-01-08T01:29:59+01:00[Europe/Paris]"), late), Some(evening));
+        assert_eq!(began(&at("2030-01-08T01:30:00+01:00[Europe/Paris]"), late), None);
+        assert_eq!(until(&at("2030-01-08T01:30:00+01:00[Europe/Paris]"), late), hours(22));
+        assert_eq!(until(&at("2030-01-07T21:30:00+01:00[Europe/Paris]"), late), hours(2));
+
+        // 02:30 is skipped as the clocks go forward, so it is an hour later that day.
+        let skipped = time(2, 30);
+        assert_eq!(until(&at("2030-03-31T01:30:00+01:00[Europe/Paris]"), skipped), hours(1));
+        let forward = at("2030-03-31T03:30:00+02:00[Europe/Paris]");
+        assert_eq!(began(&at("2030-03-31T05:29:00+02:00[Europe/Paris]"), skipped), Some(forward));
+        // It comes twice as they go back: the first counts.
+        assert_eq!(until(&at("2030-10-27T01:30:00+02:00[Europe/Paris]"), skipped), hours(1));
+        let first = at("2030-10-27T02:30:00+02:00[Europe/Paris]");
+        assert_eq!(began(&at("2030-10-27T02:30:00+01:00[Europe/Paris]"), skipped), Some(first));
+        assert_eq!(began(&at("2030-10-27T03:30:00+01:00[Europe/Paris]"), skipped), None);
     }
 }

@@ -12,7 +12,8 @@
 // password again. Next then moves on and keeps it, or saves a new one typed or suggested here.
 //
 // Saving it sends this browser's time zone too, without asking: the appliance tells the time of day
-// in it from then on, so schedules run on the clocks at home.
+// in it from then on, so schedules run on the clocks at home. One the appliance doesn't know never
+// holds the password back: it is saved without, and setup's last step asks for the time zone.
 import { useState, type FormEvent } from 'react'
 import { changePassword } from '../../api/account'
 import { api, isUnreachable } from '../../api/client'
@@ -27,6 +28,13 @@ const MIN_LENGTH = 12
 
 /** This browser's time zone, by its IANA name, such as `America/New_York`. */
 const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
+
+/** Saves the password, with the time zone when the appliance knows it. */
+async function save(password: string) {
+  const post = (time_zone?: string) => write(api.POST('/api/v1/accounts', { body: { spec: { password, time_zone } } }), IN_PLACE)
+  const written = await post(browserTimeZone())
+  return written.refusal?.code === 'unknown_time_zone' ? post() : written
+}
 
 export function PasswordStep({ setup, next }: StepProps) {
   const saved = setup.status.password_saved
@@ -74,7 +82,7 @@ export function PasswordStep({ setup, next }: StepProps) {
       if (value) {
         // The field outlined red says the appliance refused the password; the client's words for a
         // request that didn't get through go over the screen, since they are not about the password.
-        const { refusal } = await write(saved ? changePassword(value) : api.POST('/api/v1/accounts', { body: { spec: { password: value, time_zone: browserTimeZone() } } }), IN_PLACE)
+        const { refusal } = await (saved ? write(changePassword(value), IN_PLACE) : save(value))
         if (refusal && isUnreachable(refusal)) return
         if (refusal) return setRefused(true)
       }

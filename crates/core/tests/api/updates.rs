@@ -17,6 +17,7 @@ use crate::{
 const FIRMWARE: &str = "/api/v1/system/firmware";
 const CHECK: &str = "/api/v1/system/firmware/check";
 const UPGRADE: &str = "/api/v1/system/firmware/upgrade";
+const TIME_ZONE: &str = "/api/v1/system/time-zone";
 
 /// Days before the night below, in the order of time.
 const LONG_AGO: &str = "2030-01-01T10:00:00Z";
@@ -254,6 +255,100 @@ async fn the_router_upgrades_itself_at_night() {
     router.releases.withdraws("1.3.0").unwrap();
     router.core.mock.set_firmware(on("1.2.0"));
     router.does_nothing().await;
+}
+
+#[tokio::test]
+async fn updates_begin_at_the_time_of_day_the_owner_chose_past_midnight_too() {
+    let router = Router::new().await;
+    router.releases.publishes("1.2.0", LONG_AGO).unwrap();
+    let set = router.set(json!({ "time": "23:30" })).await;
+    assert_eq!(set["spec"], json!({ "ring": "stable", "automatic": true, "time": "23:30" }));
+
+    router.falls("2030-01-09T03:30:00Z");
+    router.does_nothing().await;
+    router.falls("2030-01-09T23:29:00Z");
+    router.does_nothing().await;
+    router.falls("2030-01-10T00:30:00Z");
+    router.upgrade(|job| job["progress"]["done"] == 70).await;
+
+    // Cancelled past midnight, it isn't tried again before the next evening.
+    assert_eq!(router.core.delete(UPGRADE).await.0, 202);
+    router.upgrade(|job| job["state"] == "cancelled").await;
+    router.falls("2030-01-10T01:20:00Z");
+    router.does_nothing().await;
+    router.falls("2030-01-10T23:30:00Z");
+    router.upgrade(|job| job["progress"]["done"] == 70).await;
+
+    let (_, revisions) = router.core.get("/api/v1/revisions").await;
+    assert_eq!(revisions["items"][0]["status"]["summary"], "Set automatic updates to 23:30");
+    let (status, refused) = router.core.patch(FIRMWARE, json!({ "spec": { "time": "24:00" } })).await;
+    assert_eq!(status, 422, "{refused}");
+}
+
+#[tokio::test]
+async fn a_time_chosen_while_it_is_that_time_counts_from_the_next_day() {
+    let router = Router::new().await;
+    router.releases.publishes("1.2.0", LONG_AGO).unwrap();
+    router.does_nothing().await;
+
+    // It is 09:00.
+    router.set(json!({ "time": "08:45" })).await;
+    router.does_nothing().await;
+    // 08:45 in Paris is 07:45 on UTC: not now, and then 09:00 in Paris is, as the zone is chosen.
+    router.core.patch(TIME_ZONE, json!({ "spec": { "name": "Europe/Paris" } })).await;
+    router.does_nothing().await;
+
+    router.falls("2030-01-09T07:44:00Z");
+    router.does_nothing().await;
+    router.falls("2030-01-09T07:46:00Z");
+    router.upgrade(|job| job["progress"]["done"] == 70).await;
+}
+
+#[tokio::test]
+async fn the_owner_chooses_the_time_zone_once_none_is_known() {
+    let router = Router::new().await;
+    let (status, unknown) = router.core.get(TIME_ZONE).await;
+    assert_eq!((status, &unknown["spec"]), (200, &json!({ "name": null })));
+    let zones = unknown["status"]["zones"].as_array().unwrap();
+    assert!(zones.contains(&json!("America/New_York")));
+    let nights = json!({ "days": ["tuesday"], "start": "21:00", "end": "07:00" });
+    let bedtime = json!({ "spec": { "name": "Bedtime", "groups": ["home"], "blocks": [nights] } });
+    assert_eq!(router.core.post("/api/v1/schedules", bedtime).await.0, 201);
+
+    let chosen = json!({ "spec": { "name": "America/New_York" } });
+    let (status, saved) = router.core.patch(TIME_ZONE, chosen.clone()).await;
+
+    assert_eq!((status, &saved["spec"]), (200, &chosen["spec"]));
+    assert_eq!(router.core.get(TIME_ZONE).await.1["spec"], chosen["spec"]);
+    let (_, revisions) = router.core.get("/api/v1/revisions").await;
+    assert_eq!(revisions["items"][0]["status"]["summary"], "Changed the time zone to America/New_York");
+    let (_, schedule) = router.core.get("/api/v1/schedules/1").await;
+    assert_eq!(schedule["status"]["next"]["start"], "2030-01-08T21:00:00-05:00");
+    // 03:00 there is 08:00 on UTC.
+    router.releases.publishes("1.2.0", LONG_AGO).unwrap();
+    router.falls("2030-01-09T03:30:00Z");
+    router.does_nothing().await;
+    router.falls("2030-01-09T08:00:00Z");
+    router.upgrade(|job| job["progress"]["done"] == 70).await;
+}
+
+#[tokio::test]
+async fn a_time_zone_there_is_none_of_or_from_nobody_signed_in_is_refused() {
+    let router = Router::new().await;
+
+    let lost = router.core.patch(TIME_ZONE, json!({ "spec": { "name": "Atlantis/Lost" } })).await;
+    assert_eq!((lost.0, &lost.1["code"]), (422, &json!("unknown_time_zone")));
+    let paris = json!({ "spec": { "name": "Europe/Paris" } });
+    assert_eq!(router.core.anonymous().patch(TIME_ZONE, paris).await.0, 401);
+    assert_eq!(router.core.get(TIME_ZONE).await.1["spec"], json!({ "name": null }));
+
+    // In a changeset, as any other change.
+    let operations = json!([{ "op": "update_time_zone", "spec": { "name": "Europe/Paris" } }]);
+    let (status, preview) =
+        router.core.post("/api/v1/changesets/preview", json!({ "spec": { "operations": operations } })).await;
+    assert_eq!(status, 200, "{preview}");
+    let changed = json!([{ "resource": "time_zone", "before": { "name": null }, "after": { "name": "Europe/Paris" } }]);
+    assert_eq!(preview["status"]["diff"], changed);
 }
 
 #[tokio::test]
