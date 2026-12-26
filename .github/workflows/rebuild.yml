@@ -24,6 +24,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
   # Not lint: a newer clippy finds something in an older release's code, which says nothing of the fixes.
@@ -54,7 +55,7 @@ jobs:
           web: ${{ matrix.suite != 'behaviour' }}
           playwright: ${{ matrix.suite == 'e2e' }}
           rust-targets: ${{ matrix.suite == 'behaviour' && 'x86_64-unknown-linux-musl' || '' }}
-          rust-cache-shared-key: ${{ matrix.suite == 'behaviour' && 'behaviour' || matrix.suite == 'e2e' && 'e2e' || 'quick' }}
+          rust-cache-shared-key: ${{ matrix.suite == 'behaviour' && 'behaviour-v2' || matrix.suite == 'e2e' && 'e2e-v2' || 'rust-v2' }}
       - run: cargo xtask test ${{ matrix.suite }}
       - uses: actions/upload-artifact@v4
         if: failure()
@@ -85,7 +86,7 @@ jobs:
         with:
           web: "false"
           rust-targets: x86_64-unknown-linux-musl
-          rust-cache-shared-key: behaviour
+          rust-cache-shared-key: behaviour-v2
       - run: cargo xtask test behaviour
       - uses: actions/upload-artifact@v4
         if: failure()

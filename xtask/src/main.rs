@@ -245,7 +245,7 @@ fn main() -> ExitCode {
         Some("pi-smoke") if args.len() == 1 => lab::smoke(),
         _ => {
             eprintln!(
-                "usage: cargo xtask test [--full] [--shard I/N] [SUITE ...]\n       cargo xtask image [--pi | --ea7500] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask security look <folder> | settled <folder>\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask boot-test <image.img.zst>\n       cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
+                "usage: cargo xtask test [--full] [--shard I/N] [--only-api | --without-api] [SUITE ...]\n       cargo xtask image [--pi | --ea7500] [--debug | --official]\n       cargo xtask plugin [ID ...] [--arch x86-64|arm64] [--official [--published FOLDER]]\n       cargo xtask plugin example --as VERSION [--misbehave crash|hang|flood] [--arch x86-64|arm64]\n       cargo xtask lab up [--pi] [--shipped] | desktop [1|2] | screen | down | cable 1|2 up|down | isp 1|2 | stick out|in\n                     | switch [1|2] in|out|reset | client 2 in|out | chain | reset [--pi] [--shipped] | deploy | password [--reset]\n       cargo xtask release keys <folder> | check\n       cargo xtask version [--ring canary|nightly|rc|stable] [--date YYYYMMDD]\n       cargo xtask security look <folder> | settled <folder>\n       cargo xtask board deploy <host> | console <host>\n       cargo xtask boot-test <image.img.zst>\n       cargo xtask upgrade-test [--pi] [--format | --fetched] [--reuse]\n\nsuites (the quick ones when none is named, every one with --full); the quick ones run first, in this\norder, then the heavy ones at once:"
             );
             for s in here() {
                 let heavy = match (s.heavy, s.alone) {
@@ -297,14 +297,35 @@ fn parse_listed_tests(output: &str) -> Vec<String> {
     output.lines().filter_map(|line| line.strip_suffix(": test")).map(str::to_owned).collect()
 }
 
+/// Whether `rust` runs every test, only `wrenway-core`'s `api` integration test, or everything else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ApiFilter {
+    All,
+    OnlyApi,
+    WithoutApi,
+}
+
 fn test(args: &[String]) -> ExitCode {
     let mut full = false;
     let mut shard = None;
+    let mut api_filter = ApiFilter::All;
     let mut names: Vec<&String> = Vec::new();
     let mut iter = args.iter();
     while let Some(arg) = iter.next() {
         if arg == "--full" {
             full = true;
+        } else if arg == "--only-api" {
+            if api_filter == ApiFilter::WithoutApi {
+                eprintln!("xtask: --only-api and --without-api cannot be combined");
+                return ExitCode::from(2);
+            }
+            api_filter = ApiFilter::OnlyApi;
+        } else if arg == "--without-api" {
+            if api_filter == ApiFilter::OnlyApi {
+                eprintln!("xtask: --only-api and --without-api cannot be combined");
+                return ExitCode::from(2);
+            }
+            api_filter = ApiFilter::WithoutApi;
         } else if arg == "--shard" {
             let Some(spec) = iter.next() else {
                 eprintln!("xtask: --shard needs a value I/N");
@@ -339,8 +360,14 @@ fn test(args: &[String]) -> ExitCode {
         eprintln!("xtask: no such suite: {unknown:?}; the suites are {}", suites.join(", "));
         return ExitCode::from(2);
     }
-    if shard.is_some() && names.iter().map(|s| s.as_str()).collect::<Vec<_>>() != ["behaviour"] {
-        eprintln!("xtask: --shard is only supported with the behaviour suite alone");
+    let suite_names: Vec<&str> = names.iter().map(|s| s.as_str()).collect();
+    if api_filter != ApiFilter::All && suite_names != ["rust"] {
+        eprintln!("xtask: --only-api and --without-api are only supported with the rust suite alone");
+        return ExitCode::from(2);
+    }
+    if shard.is_some() && suite_names != ["behaviour"] && !(suite_names == ["rust"] && api_filter == ApiFilter::OnlyApi)
+    {
+        eprintln!("xtask: --shard is only supported with behaviour, or with rust --only-api");
         return ExitCode::from(2);
     }
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("xtask/ is in the repository").to_path_buf();
@@ -348,7 +375,7 @@ fn test(args: &[String]) -> ExitCode {
     std::fs::create_dir_all(&results).expect("test-results/ can be made");
 
     let (quick, heavy): (Vec<&Suite>, Vec<&Suite>) = here().filter(|s| runs(s, &names, full)).partition(|s| !s.heavy);
-    let mut outcomes = run_quick(&root, &quick);
+    let mut outcomes = run_quick(&root, &quick, api_filter, shard);
     let web_built = outcomes.iter().any(|o| o.suite == "web" && o.passed);
     if outcomes.iter().all(|o| o.passed) {
         // Those that run alone after the others, once they are done. The Pi smoke suite takes the lock
@@ -402,7 +429,14 @@ fn runs(suite: &Suite, names: &[&String], full: bool) -> bool {
 /// Runs the quick suites: the Rust ones (`lint`, `rust`) in order so they don't contend on Cargo's
 /// build lock, and `web` at the same time since it touches only `web/`. Outcomes come back in the
 /// suites' own order.
-fn run_quick(root: &Path, quick: &[&Suite]) -> Vec<Outcome> {
+fn run_quick(root: &Path, quick: &[&Suite], api_filter: ApiFilter, shard: Option<Shard>) -> Vec<Outcome> {
+    if quick.len() == 1 && quick[0].name == "rust" && api_filter != ApiFilter::All {
+        return vec![match api_filter {
+            ApiFilter::All => unreachable!(),
+            ApiFilter::OnlyApi => run_api_tests(root, quick[0], shard),
+            ApiFilter::WithoutApi => run_rust_without_api(root, quick[0]),
+        }];
+    }
     let (web, cargo): (Vec<&Suite>, Vec<&Suite>) = quick.iter().copied().partition(|s| s.name == "web");
     if web.is_empty() || cargo.is_empty() {
         return quick.iter().map(|suite| run_suite(root, suite, &[], false)).collect();
@@ -530,6 +564,111 @@ fn run_suite(root: &Path, suite: &Suite, env: &[(&str, &str)], named: bool) -> O
     Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
 }
 
+/// Discovers every integration test target under `crates/core/tests/` except `api`.
+fn core_non_api_tests(root: &Path) -> Result<Vec<String>, String> {
+    let dir = root.join("crates/core/tests");
+    let entries = std::fs::read_dir(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut targets = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|e| format!("{}: {e}", dir.display()))?;
+        let path = entry.path();
+        let name = if path.is_file() {
+            path.extension()
+                .is_some_and(|ext| ext == "rs")
+                .then(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
+                .flatten()
+        } else if path.is_dir() && path.join("main.rs").is_file() {
+            entry.file_name().to_str().map(str::to_owned)
+        } else {
+            None
+        };
+        if let Some(name) = name
+            && name != "api"
+        {
+            targets.push(name);
+        }
+    }
+    targets.sort();
+    Ok(targets)
+}
+
+/// Runs every Rust test except `wrenway-behaviour` and `wrenway-core`'s `api` integration test, so
+/// CI can run the API suite in parallel on its own runners.
+fn run_rust_without_api(root: &Path, suite: &Suite) -> Outcome {
+    let started = Instant::now();
+    let log_path = root.join("test-results").join(format!("{}.log", suite.name));
+    let log = Arc::new(Mutex::new(File::create(&log_path).expect("the log can be created")));
+    let mut failed_command = None;
+
+    let run_cmd = |cmd: &[&str], failed: &mut Option<String>| {
+        let line = cmd.join(" ");
+        println!("xtask: {}: {line}", suite.name);
+        writeln!(log.lock().unwrap(), "$ {line}").unwrap();
+        if !tee(root, cmd, &[], &log, "") && failed.is_none() {
+            *failed = Some(line);
+        }
+    };
+
+    run_cmd(
+        &["cargo", "test", "--workspace", "--exclude", "wrenway-behaviour", "--exclude", "wrenway-core"],
+        &mut failed_command,
+    );
+    match core_non_api_tests(root) {
+        Ok(targets) => {
+            let mut core_cmd: Vec<String> =
+                vec!["cargo", "test", "-p", "wrenway-core", "--lib", "--bins"].into_iter().map(str::to_owned).collect();
+            for target in targets {
+                core_cmd.push("--test".to_owned());
+                core_cmd.push(target);
+            }
+            let refs: Vec<&str> = core_cmd.iter().map(String::as_str).collect();
+            run_cmd(&refs, &mut failed_command);
+        }
+        Err(e) => {
+            let msg = format!("xtask: rust: discovering crates/core/tests failed: {e}");
+            eprintln!("{msg}");
+            writeln!(log.lock().unwrap(), "{msg}").unwrap();
+            if failed_command.is_none() {
+                failed_command = Some(msg);
+            }
+        }
+    }
+    run_cmd(&["cargo", "test", "-p", "wrenway-core", "--doc"], &mut failed_command);
+
+    let passed = failed_command.is_none();
+    let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    println!("xtask: {} {} ({seconds} s)", suite.name, if passed { "passed" } else { "FAILED" });
+    Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
+}
+
+/// Runs `wrenway-core`'s `api` integration test, optionally sharded across runners.
+fn run_api_tests(root: &Path, suite: &Suite, shard: Option<Shard>) -> Outcome {
+    let started = Instant::now();
+    let log_path = root.join("test-results").join(format!("{}.log", suite.name));
+    let log = Arc::new(Mutex::new(File::create(&log_path).expect("the log can be created")));
+    let mut failed_command = None;
+
+    match shard {
+        Some(shard) => {
+            run_sharded_test(root, suite, "wrenway-core", "api", &[], &log, "", shard, &mut failed_command);
+        }
+        None => {
+            let cmd = &["cargo", "test", "-p", "wrenway-core", "--test", "api"];
+            let line = cmd.join(" ");
+            println!("xtask: {}: {line}", suite.name);
+            writeln!(log.lock().unwrap(), "$ {line}").unwrap();
+            if !tee(root, cmd, &[], &log, "") {
+                failed_command = Some(line);
+            }
+        }
+    }
+
+    let passed = failed_command.is_none();
+    let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    println!("xtask: {} {} ({seconds} s)", suite.name, if passed { "passed" } else { "FAILED" });
+    Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
+}
+
 /// Runs one shard of the behaviour suite: unit tests on shard 1, and every `index`-th test of
 /// `tests/behaviour/main.rs` (round-robin over sorted test names).
 fn run_behaviour_shard(root: &Path, suite: &Suite, env: &[(&str, &str)], named: bool, shard: Shard) -> Outcome {
@@ -549,7 +688,28 @@ fn run_behaviour_shard(root: &Path, suite: &Suite, env: &[(&str, &str)], named: 
         }
     }
 
-    let list_args = ["test", "-p", "wrenway-behaviour", "--test", "behaviour", "--", "--list", "--format", "terse"];
+    run_sharded_test(root, suite, "wrenway-behaviour", "behaviour", env, &log, &prefix, shard, &mut failed_command);
+
+    let passed = failed_command.is_none();
+    let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
+    println!("xtask: {} {} ({seconds} s)", suite.name, if passed { "passed" } else { "FAILED" });
+    Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
+}
+
+/// Lists every test in integration test `target` of `package` and runs `shard`'s round-robin slice.
+#[allow(clippy::too_many_arguments)]
+fn run_sharded_test(
+    root: &Path,
+    suite: &Suite,
+    package: &str,
+    target: &str,
+    env: &[(&str, &str)],
+    log: &Arc<Mutex<File>>,
+    prefix: &str,
+    shard: Shard,
+    failed_command: &mut Option<String>,
+) {
+    let list_args = ["test", "-p", package, "--test", target, "--", "--list", "--format", "terse"];
     let mut list_cmd = cargo_command("cargo");
     let listed = list_cmd
         .args(list_args)
@@ -562,35 +722,34 @@ fn run_behaviour_shard(root: &Path, suite: &Suite, env: &[(&str, &str)], named: 
         Ok(out) if out.status.success() => {
             let all = parse_listed_tests(&String::from_utf8_lossy(&out.stdout));
             if all.is_empty() {
-                let msg = "xtask: behaviour: --list returned no tests";
+                let msg = format!("xtask: {}: --list returned no tests for {package}::{target}", suite.name);
                 eprintln!("{msg}");
                 writeln!(log.lock().unwrap(), "{msg}").unwrap();
                 if failed_command.is_none() {
-                    failed_command = Some(format!("cargo {}", list_args.join(" ")));
+                    *failed_command = Some(format!("cargo {}", list_args.join(" ")));
                 }
             } else {
                 let picked = shard.pick(all);
-                println!("xtask: behaviour: shard {}/{} ({} tests)", shard.index, shard.total, picked.len());
+                println!("xtask: {}: shard {}/{} ({} tests)", suite.name, shard.index, shard.total, picked.len());
                 if !picked.is_empty() {
-                    let mut cmd: Vec<&str> =
-                        vec!["cargo", "test", "-p", "wrenway-behaviour", "--test", "behaviour", "--", "--exact"];
+                    let mut cmd: Vec<&str> = vec!["cargo", "test", "-p", package, "--test", target, "--", "--exact"];
                     cmd.extend(picked.iter().map(String::as_str));
                     let summary =
-                        format!("cargo test -p wrenway-behaviour --test behaviour -- --exact <{} tests>", picked.len());
+                        format!("cargo test -p {package} --test {target} -- --exact <{} tests>", picked.len());
                     println!("xtask: {}: {summary}", suite.name);
                     writeln!(log.lock().unwrap(), "$ {summary}").unwrap();
-                    if !tee(root, &cmd, env, &log, &prefix) && failed_command.is_none() {
-                        failed_command = Some(summary);
+                    if !tee(root, &cmd, env, log, prefix) && failed_command.is_none() {
+                        *failed_command = Some(summary);
                     }
                 }
             }
         }
         Ok(out) => {
-            let msg = format!("xtask: behaviour: listing tests failed ({})", out.status);
+            let msg = format!("xtask: {}: listing tests failed ({})", suite.name, out.status);
             eprintln!("{msg}");
             writeln!(log.lock().unwrap(), "{msg}").unwrap();
             if failed_command.is_none() {
-                failed_command = Some(format!("cargo {}", list_args.join(" ")));
+                *failed_command = Some(format!("cargo {}", list_args.join(" ")));
             }
         }
         Err(e) => {
@@ -598,15 +757,10 @@ fn run_behaviour_shard(root: &Path, suite: &Suite, env: &[(&str, &str)], named: 
             eprintln!("{msg}");
             writeln!(log.lock().unwrap(), "{msg}").unwrap();
             if failed_command.is_none() {
-                failed_command = Some(format!("cargo {}", list_args.join(" ")));
+                *failed_command = Some(format!("cargo {}", list_args.join(" ")));
             }
         }
     }
-
-    let passed = failed_command.is_none();
-    let seconds = (started.elapsed().as_secs_f64() * 10.0).round() / 10.0;
-    println!("xtask: {} {} ({seconds} s)", suite.name, if passed { "passed" } else { "FAILED" });
-    Outcome { suite: suite.name, passed, failed_command, seconds: Some(seconds) }
 }
 
 /// Clears Cargo's per-package variables (`CARGO_MANIFEST_*`, `CARGO_PKG_*`, etc.) that `cargo run
@@ -747,5 +901,15 @@ mod tests {
         let mut expected = listed;
         expected.sort();
         assert_eq!(combined, expected);
+    }
+
+    #[test]
+    fn core_non_api_tests_discovers_every_integration_target_except_api() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let targets = core_non_api_tests(root).unwrap();
+        assert!(targets.contains(&"hal_socket".to_owned()), "{targets:?}");
+        assert!(targets.contains(&"process".to_owned()), "{targets:?}");
+        assert!(targets.contains(&"web".to_owned()), "{targets:?}");
+        assert!(!targets.contains(&"api".to_owned()), "{targets:?}");
     }
 }
