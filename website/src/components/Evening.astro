@@ -56,12 +56,14 @@ import { to } from '../lib/site'
     const hours = [...section.querySelectorAll<HTMLButtonElement>('[data-hour]')]
     const words = [...section.querySelectorAll<HTMLElement>('[data-words]')]
     let watch = 0
+    let move = 0
 
     /** Where the house is now, as a second of the way there: the way back mirrors it. */
     const place = () => (house.currentTime > length / 2 ? length - house.currentTime : house.currentTime)
 
     const go = (to: number) => {
       cancelAnimationFrame(watch)
+      const mine = ++move
       house.pause()
       const from = place()
       const way = Math.abs(to - from)
@@ -82,7 +84,12 @@ import { to } from '../lib/site'
         house.pause()
         house.currentTime = to
       }
-      void house.play().then(() => (watch = requestAnimationFrame(look)), () => (house.currentTime = to))
+      // Safari doesn't always answer play(), so the watch doesn't wait for it.
+      watch = requestAnimationFrame(look)
+      house.play().catch(() => {
+        // Unless another hour was picked in the meantime.
+        if (mine === move) house.currentTime = to
+      })
     }
 
     const pick = (button: HTMLButtonElement, focus = false) => {
