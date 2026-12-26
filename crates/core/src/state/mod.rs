@@ -289,13 +289,11 @@ impl Done {
         }
     }
 
-    /// `item`'s devices may each send this much to the internet, or as much as they like.
-    fn upload_limit(item: &str, kbps: Option<u32>) -> Done {
+    /// `item`'s `what` (its download or upload limit) is this much for each of its devices, or gone.
+    fn speed_limit(item: &str, what: &str, kbps: Option<u32>) -> Done {
         match kbps {
-            Some(kbps) => Done::set(item, "upload limit", &format!("{} Mbit/s", f64::from(kbps) / 1000.0)),
-            None => {
-                Done { first: format!("Removed the upload limit of {item}"), then: "removed its upload limit".into() }
-            }
+            Some(kbps) => Done::set(item, what, &format!("{} Mbit/s", f64::from(kbps) / 1000.0)),
+            None => Done { first: format!("Removed the {what} of {item}"), then: format!("removed its {what}") },
         }
     }
 

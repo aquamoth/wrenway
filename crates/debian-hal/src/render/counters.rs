@@ -48,9 +48,9 @@ pub const UP: &str = "counted_up";
 /// The set for what they receive.
 pub const DOWN: &str = "counted_down";
 
-/// The mark of a packet routed in from the WAN port, from `forward` to the bridge's `output`: apart
-/// from the marks of the rate limits' classes ([`super::rate_limits::class_mark`]).
-const FROM_THE_WAN: u32 = 0x2_0000;
+/// The mark of a packet routed in from the WAN port, from `forward` to the bridge's `output`, by which
+/// the rate limits know a download too ([`super::rate_limits`]): apart from the marks of the rate limits' classes ([`super::rate_limits::class_mark`]).
+pub(super) const FROM_THE_WAN: u32 = 0x2_0000;
 
 /// The most devices each set counts, a device in two groups twice.
 pub const MOST_COUNTED: u32 = 4096;

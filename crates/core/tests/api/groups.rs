@@ -388,7 +388,7 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
 }
 
 #[tokio::test]
-async fn a_groups_uploads_are_limited_the_limit_changed_and_removed_and_the_hal_handed_each() {
+async fn a_groups_downloads_and_uploads_are_limited_a_limit_changed_and_removed_and_the_hal_handed_each() {
     let core = TestCore::activated().await;
     let (_, things) = core.post("/api/v1/groups", json!({ "spec": { "name": "Things" } })).await;
     let id = things["id"].as_str().unwrap();
@@ -415,7 +415,15 @@ async fn a_groups_uploads_are_limited_the_limit_changed_and_removed_and_the_hal_
         core.patch("/api/v1/groups/untrusted", json!({ "spec": { "upload_limit_kbps": 5000 } })).await;
     assert_eq!((status, &refusal["code"]), (422, &json!("fixed_group")), "{refusal}");
 
-    let (status, free) = core.patch(&path, json!({ "spec": { "upload_limit_kbps": null } })).await;
+    let both = json!({ "spec": { "download_limit_kbps": 20000 } });
+    let (status, limited) = core.patch(&path, both).await;
+    assert_eq!((status, &limited["spec"]["download_limit_kbps"]), (200, &json!(20000)));
+    assert_eq!(handed(), [(vec!["02:00:00:00:00:01".to_string()], Some(20000), Some(1500))]);
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "download_limit_kbps": 99 } })).await;
+    assert_eq!((status, &refusal["code"]), (422, &json!("invalid_download_limit")), "{refusal}");
+
+    let none = json!({ "spec": { "download_limit_kbps": null, "upload_limit_kbps": null } });
+    let (status, free) = core.patch(&path, none).await;
 
     assert_eq!((status, free["spec"].get("upload_limit_kbps")), (200, None));
     assert_eq!(handed(), []);

@@ -8578,6 +8578,16 @@
             "type": "boolean",
             "description": "Whether the appliance counts which sites its devices use, and for how long (`GET\n/groups/{id}/sites`). Off until someone turns it on."
           },
+          "download_limit_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The most each of its devices may receive from the internet, in kilobits per second. Left out\nwhile that isn't limited, as it is until someone limits it. It limits neither what a device sends\nnor what it receives from other devices at home.",
+            "example": 20000,
+            "minimum": 0
+          },
           "icon": {
             "type": [
               "string",
@@ -8654,6 +8664,17 @@
               "null"
             ],
             "description": "`true` has the appliance count which sites the group's devices use, `false` stops it: what was\ncounted stays until it is a year old, or erased. Every group's but the Black hole's, which\nreaches nothing."
+          },
+          "download_limit_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A new limit on what each of the group's devices may receive from the internet, in kilobits per\nsecond, from 100 to 10000000 (refused with `invalid_download_limit` otherwise); `null` takes the\nlimit away. Neither Untrusted, which has the appliance's own limit (`fixed_group`), nor the Black\nhole, which reaches nothing (`black_hole`), takes one.",
+            "example": 20000,
+            "maximum": 10000000,
+            "minimum": 100
           },
           "icon": {
             "type": [
