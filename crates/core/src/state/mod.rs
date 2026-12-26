@@ -289,6 +289,16 @@ impl Done {
         }
     }
 
+    /// `item`'s devices may each send this much to the internet, or as much as they like.
+    fn upload_limit(item: &str, kbps: Option<u32>) -> Done {
+        match kbps {
+            Some(kbps) => Done::set(item, "upload limit", &format!("{} Mbit/s", f64::from(kbps) / 1000.0)),
+            None => {
+                Done { first: format!("Removed the upload limit of {item}"), then: "removed its upload limit".into() }
+            }
+        }
+    }
+
     /// `item`'s `what` (such as its subnet) was set to `value`.
     fn set(item: &str, what: &str, value: &str) -> Done {
         Done {

@@ -229,8 +229,12 @@ async fn the_black_hole_the_pause_and_the_rate_limits_hold_on_a_groups_vlan() {
     rules.black_hole = vec![HOLED.into()];
     rules.paused = vec![PAUSED.into()];
     core.apply_reachability(rules).await.unwrap();
-    let throttled =
-        GroupRateLimit { id: "home".into(), devices: vec![THROTTLED.into()], download_kbps: LIMIT, upload_kbps: LIMIT };
+    let throttled = GroupRateLimit {
+        id: "home".into(),
+        devices: vec![THROTTLED.into()],
+        download_kbps: Some(LIMIT),
+        upload_kbps: Some(LIMIT),
+    };
     core.apply_rate_limits(RateLimits { groups: vec![throttled] }).await.expect("the rate limits area converges");
     let switch = bed.plug_vlan_switch(2, &[HOME_VLAN]).await;
     let holed = bed.plug_dhcp_client_on_vlan(&switch, "holed", HOLED, HOME_VLAN).await;

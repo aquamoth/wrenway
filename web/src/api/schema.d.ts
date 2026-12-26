@@ -3322,6 +3322,14 @@ export interface components {
             subnet?: string | null;
             /**
              * Format: int32
+             * @description The most each of its devices may send to the internet, in kilobits per second. Left out while
+             *     that isn't limited, as it is until someone limits it. It limits neither what a device receives
+             *     nor what it sends to other devices at home.
+             * @example 5000
+             */
+            upload_limit_kbps?: number | null;
+            /**
+             * Format: int32
              * @description Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or
              *     adopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the
              *     order the groups came, never 1 (the LAN subnet's, untagged). People may change it, to fit a
@@ -3390,6 +3398,15 @@ export interface components {
              * @example 192.168.50.0/24
              */
             subnet?: string | null;
+            /**
+             * Format: int64
+             * @description A new limit on what each of the group's devices may send to the internet, in kilobits per second,
+             *     from 100 to 10000000 (refused with `invalid_upload_limit` otherwise); `null` takes the limit
+             *     away. Neither Untrusted, which has the appliance's own limit (`fixed_group`), nor the Black hole,
+             *     which reaches nothing (`black_hole`), takes one.
+             * @example 5000
+             */
+            upload_limit_kbps?: number | null;
             /**
              * Format: int64
              * @description A new group VLAN ID, technical: from 2 to 4094 (1 is the LAN's, untagged), and no other
