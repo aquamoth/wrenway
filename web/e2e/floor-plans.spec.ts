@@ -186,6 +186,54 @@ test('an item placed on a floor plan stays on its spot as the plan moves, turns 
   await expectOnMark(laptop, 'desktop')
 })
 
+test('with the fisheye off the map is flat: it shows everything, keeps items on their spot, stays where it is let go, and is remembered', async ({ testbed }) => {
+  await home(testbed)
+  const page = await networkTab(testbed)
+  const fisheye = button(page, 'Fisheye')
+  await button(page, 'Arrange').click()
+  await expect(fisheye).toHaveCount(0)
+  await addPlan(page)
+  await drag(page, await icon(page, 'desktop'), await mark(page))
+  await button(page, 'Done').click()
+  await drawn(page, 1)
+
+  await expect(fisheye).toHaveAttribute('aria-pressed', 'true')
+  await fisheye.click()
+  await expect(fisheye).toHaveAttribute('aria-pressed', 'false')
+  await expectOnMark(page, 'desktop')
+  await page.reload()
+  await drawn(page, 1)
+  await expect(fisheye).toHaveAttribute('aria-pressed', 'false')
+  await expectOnMark(page, 'desktop')
+  const screen = page.viewportSize()!
+  for (const name of ['Router', 'desktop', 'laptop']) {
+    const at = await icon(page, name)
+    expect(at.x - at.size, name).toBeGreaterThan(0)
+    expect(at.x + at.size, name).toBeLessThan(screen.width)
+  }
+
+  // Dragged, the map moves with the finger all over, and stays.
+  const before = [await icon(page, 'desktop'), await icon(page, 'Router')]
+  await drag(page, { x: 60, y: 160 }, { x: 90, y: 200 })
+  await page.waitForTimeout(600)
+  const after = [await icon(page, 'desktop'), await icon(page, 'Router')]
+  expect(after.map((p, i) => [p.x - before[i].x, p.y - before[i].y].map(Math.round))).toEqual([[30, 40], [30, 40]])
+  // Zoomed, what is under the pointer stays there.
+  await page.mouse.move(after[0].x, after[0].y)
+  await page.keyboard.down('Control')
+  await page.mouse.wheel(0, -300)
+  await page.keyboard.up('Control')
+  await expect.poll(async () => Math.abs((await icon(page, 'Router')).x - after[1].x)).toBeGreaterThan(5)
+  const zoomed = await icon(page, 'desktop')
+  expect(Math.hypot(zoomed.x - after[0].x, zoomed.y - after[0].y)).toBeLessThan(1)
+
+  await fisheye.click()
+  await expect(fisheye).toHaveAttribute('aria-pressed', 'true')
+  // The router, selected, is in the middle again.
+  await expect.poll(async () => Math.round((await icon(page, 'Router')).x)).toBe(screen.width / 2)
+  await expectOnMark(page, 'desktop')
+})
+
 test('a removed floor plan gives its items back, Unplace gives back one, and Cancel drops it all', async ({ testbed }) => {
   await home(testbed)
   const page = await networkTab(testbed)

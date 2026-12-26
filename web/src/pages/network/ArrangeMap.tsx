@@ -16,7 +16,7 @@ import { blocked, useSend } from '../../ui/send'
 import { Spinner } from '../../ui/Spinner'
 import { arrange } from './arranging'
 import { SELECTED, type Reach } from './art'
-import { layout, lens, type Placed, type Pt } from './layout'
+import { fit, layout, lens, type Placed, type Pt } from './layout'
 import { MapDrawing } from './MapDrawing'
 import { PlanCanvas } from './PlanCanvas'
 import { addPlan, corners, laid, movePlan, put, removePlan, resizePlan, spots, turnPlan, unplace, type FloorPlans } from './plans'
@@ -28,22 +28,13 @@ type Camera = { centre: Pt; zoom: number }
 /** What a tap picked, or a pointer has hold of: an item, by its key, or a plan, by its id; a plan's corner to resize it. */
 type Thing = { item: string } | { plan: string; corner?: number }
 
-/** What the view keeps free: round everything it fits, and at the bottom for the buttons. */
-const MARGIN = 60
+/** What the view keeps free at the bottom, for the buttons. */
 const BUTTONS = 72
 /** How far an arrow key moves what is picked, on screen; with Shift, for the last bit. */
 const STEP = { far: 10, near: 1 }
 const ARROWS: Record<string, Pt> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x: 1, y: 0 }, ArrowUp: { x: 0, y: -1 }, ArrowDown: { x: 0, y: 1 } }
 
 const clampZoom = (z: number) => Math.min(4, Math.max(0.02, z))
-
-/** The view that shows every one of `points`. */
-function fit(points: Pt[], size: { w: number; h: number }): Camera {
-  const [x0, x1] = [Math.min(...points.map((p) => p.x)), Math.max(...points.map((p) => p.x))]
-  const [y0, y1] = [Math.min(...points.map((p) => p.y)), Math.max(...points.map((p) => p.y))]
-  const zoom = clampZoom(Math.min(1.2, (size.w - 2 * MARGIN) / Math.max(1, x1 - x0), (size.h - 2 * MARGIN - BUTTONS) / Math.max(1, y1 - y0)))
-  return { centre: { x: (x0 + x1) / 2, y: (y0 + y1) / 2 + BUTTONS / 2 / zoom }, zoom }
-}
 
 export function ArrangeMap({ root, draft, reach, internet, mark }: {
   root: Node
@@ -61,7 +52,7 @@ export function ArrangeMap({ root, draft, reach, internet, mark }: {
 
   const plans = laid(draft)
   const placed = layout(root, 0, spots(draft))
-  const { centre, zoom } = camera ?? fit([...placed.values(), ...plans.flatMap(corners)], size)
+  const { centre, zoom } = camera ?? fit([...placed.values()], plans.flatMap(corners), size, BUTTONS)
   const view = { ...size, centre, zoom, flat: true }
 
   const live = useRef({ camera: { centre, zoom }, placed, plans })
