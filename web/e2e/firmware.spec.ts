@@ -9,7 +9,8 @@
 //
 // The releases (#399, `wrenway-sim release publish`): the Settings tab offers a newer one of those the
 // owner follows, stable, nightly or canary, and it upgrades as from a stick. With Automatic updates on,
-// the router takes it by itself at night, and one that fails its trial is not tried again.
+// the router takes it by itself at night, and one that fails its trial is not tried again. Under the
+// switch the owner chooses the time of day, by the router's time zone, a row of its own (#475).
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -302,4 +303,39 @@ test('with Automatic updates off, the router stays as it is at night', async ({ 
   // Turned on in the night, it goes ahead.
   await automatic.click()
   await expect(page.getByRole('heading', { name: 'Upgrading to 1.2.0', level: 1 })).toBeVisible({ timeout: 15_000 })
+})
+
+test.describe('in a browser in New York', () => {
+  test.use({ timeZone: 'America/New_York' })
+
+  test('the router updates itself at the time of day the owner chooses, in the time zone they choose', async ({ testbed }) => {
+    await boxWithReleases(testbed, '1.2.0')
+    await testbed.sim('clock', '2030-01-07T12:00:00Z')
+    const page = await settingsTab(testbed)
+    const automatic = page.getByRole('switch', { name: 'Automatic updates' })
+    const time = page.getByLabel('Update at')
+    const zone = page.getByLabel('Time zone')
+    await expect(time).toHaveValue('03:00')
+    await expect(zone, "the browser's that saved the admin password").toHaveValue('America/New_York')
+    await screenshot(page, 'automatic-time')
+
+    await automatic.click()
+    await expect(time, 'nothing to choose while it is off').toHaveCount(0)
+    await expect(zone, 'schedules and usage go by it too').toBeVisible()
+    await automatic.click()
+    await time.fill('14:30')
+    await time.blur()
+    await expect.poll(() => spec(testbed)).toEqual({ ring: 'stable', automatic: true, time: '14:30' })
+    await zone.selectOption('Europe/Paris')
+    await expect.poll(async () => ((await testbed.get('/api/v1/system/time-zone')).body as { spec: unknown }).spec).toEqual({ name: 'Europe/Paris' })
+    await page.reload()
+    await expect(time).toHaveValue('14:30')
+    await expect(zone).toHaveValue('Europe/Paris')
+
+    // 14:30 in New York is 19:30 UTC, and in Paris 13:30.
+    await testbed.sim('clock', '2030-01-08T08:30:00Z')
+    expect(await firmware(testbed)).toMatchObject({ version: '1.1.0', trial: false })
+    await testbed.sim('clock', '2030-01-08T13:30:00Z')
+    await expect(page.getByRole('heading', { name: 'Upgrading to 1.2.0', level: 1 })).toBeVisible({ timeout: 15_000 })
+  })
 })

@@ -253,6 +253,36 @@ test.describe('in a browser in New York', () => {
   })
 })
 
+test("a browser whose time zone the router doesn't know saves the password all the same, and setup's last page asks for the zone", async ({ testbed }) => {
+  await testbed.start()
+  const page = await testbed.phone()
+  await page.addInitScript(() => {
+    const told = Intl.DateTimeFormat.prototype.resolvedOptions
+    Intl.DateTimeFormat.prototype.resolvedOptions = function () {
+      return { ...told.call(this), timeZone: 'Atlantis/Lost' }
+    }
+  })
+  await toPasswordStep(page)
+  await page.getByLabel('Admin password').fill(PASSWORD)
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Your network' })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
+  await page.getByRole('button', { name: 'Next', exact: true }).click()
+  await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
+  const zone = page.getByLabel('Time zone')
+  await expect(zone).toHaveValue('')
+  await expect(zone.locator('option:checked')).toHaveText('Choose a time zone')
+  await page.screenshot({ path: test.info().outputPath('time-zone-unknown.png') })
+
+  await zone.selectOption('Asia/Kolkata')
+
+  await testbed.signIn()
+  await expect.poll(async () => ((await testbed.get('/api/v1/system/time-zone')).body as { spec: unknown }).spec).toEqual({ name: 'Asia/Kolkata' })
+  await expect(zone, 'it stays, to be put right').toHaveValue('Asia/Kolkata')
+})
+
 test('a sign-in the router refuses for another reason than the password says the router\'s words, and leaves the field as it is', async ({ testbed }) => {
   await testbed.start()
   await testbed.savePassword()

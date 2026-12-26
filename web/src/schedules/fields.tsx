@@ -64,9 +64,9 @@ export function DayButtons({ chosen, toggle, sends = false }: { chosen: Day[]; t
 /**
  * A time of day, `HH:MM`, edited in place. It hands on a complete time a moment after the last change,
  * and at once when you leave the field, so typing "2130" makes one change, not three. While you edit,
- * it shows your time, not the appliance's.
+ * it shows your time, not the appliance's. Its label is above it, or before it in a `row` of a list.
  */
-export function TimeField({ label, value, save, sends = false }: { label: string; value: string; save: (time: string) => void; sends?: boolean }) {
+export function TimeField({ label, value, save, sends = false, row = false }: { label: string; value: string; save: (time: string) => void; sends?: boolean; row?: boolean }) {
   const why = useWhy(sends)
   const [draft, setDraft] = useState(value)
   const editing = useRef(false)
@@ -84,8 +84,8 @@ export function TimeField({ label, value, save, sends = false }: { label: string
   }, [])
 
   return (
-    <label className="block text-sm text-slate-500">
-      {label}
+    <label className={row ? 'flex min-w-0 flex-1 items-center gap-3' : 'block text-sm text-slate-500'}>
+      {row ? <span className="min-w-0 flex-1 font-medium">{label}</span> : label}
       <input
         type="time"
         value={draft}
@@ -103,7 +103,7 @@ export function TimeField({ label, value, save, sends = false }: { label: string
           flush(e.target.value)
           if (!e.target.value) setDraft(latest.current.value)
         }}
-        className={cx('mt-1 block min-h-12 w-full rounded-xl bg-white px-3 text-base shadow-sm outline-none focus:ring-2 focus:ring-blue-500', why ? 'cursor-not-allowed text-slate-400' : 'text-slate-900')}
+        className={cx('rounded-xl bg-white px-3 text-base shadow-sm outline-none focus:ring-2 focus:ring-blue-500', row ? 'min-h-11' : 'mt-1 block min-h-12 w-full', why ? 'cursor-not-allowed text-slate-400' : 'text-slate-900')}
       />
     </label>
   )

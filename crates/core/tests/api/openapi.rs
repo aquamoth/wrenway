@@ -63,7 +63,8 @@ fn changesets_and_every_operation_they_carry_are_in_the_openapi_document() {
             "install_plugin",
             "update_plugin",
             "remove_plugin",
-            "update_firmware"
+            "update_firmware",
+            "update_time_zone"
         ]
     );
 }

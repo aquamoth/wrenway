@@ -27,16 +27,18 @@ What the Settings tab shows, one line per state, and Home as cards, first on the
 
 ## Releases and automatic updates
 
-Built in [#399](https://github.com/aquamoth/wrenway/issues/399). Two settings, on the Settings tab under the version, both in the configuration, so a change is a revision, and the root account's alone:
+Built in [#399](https://github.com/aquamoth/wrenway/issues/399), the time of day in [#475](https://github.com/aquamoth/wrenway/issues/475). The settings, on the Settings tab under the version, are all in the configuration, so a change is a revision, and the root account's alone:
 
 - **Releases: Stable, Nightly or Canary** ([the rings](../development/release.md)), Stable unless changed. The router follows that ring alone. A release candidate is in none of them. Changing the ring never takes the router to an older version: following one that is behind, it waits for a newer version there, and the tab says where that ring is.
 - **Automatic updates**, on from the start and shown on setup's last page: one switch for the router, its plugins, and the switches and access points it adopted.
+- **Update at**, under the switch while it is on: the time of day they begin, 03:00 unless changed.
+- **Time zone**, a row of its own among the everyday ones, since schedules and usage follow it too. It is the browser's that saved the admin password; the owner may choose another. When none is known, since the browser couldn't tell or named one the router doesn't know, Settings and setup's last page say "Choose a time zone", and the router runs on UTC until then.
 
-**Finding a release.** The router fetches the list of releases when an owner opens the Settings tab, and at night when it updates itself; never on its own otherwise. The list is GitHub's own and isn't signed: it only says what to fetch. What makes a file good is what makes one on a stick good, plus that it holds the version it was listed as and is for this box (`Firmware.takes`).
+**Finding a release.** The router fetches the list of releases when an owner opens the Settings tab, and when it updates itself; never on its own otherwise. The list is GitHub's own and isn't signed: it only says what to fetch. What makes a file good is what makes one on a stick good, plus that it holds the version it was listed as and is for this box (`Firmware.takes`).
 
 **Fetching.** The core streams the file into its cache on `/var`, a gigabyte at most, when there is room, checks its length, its SHA-256 and its manifest's signature, and hands the HAL its path; the HAL checks it all again as it does a stick's. The upgrade is one job, whose first half is the fetching. A download that breaks off, or is cancelled, leaves nothing and changes nothing.
 
-**By itself**, between 03:00 and 05:00 at home, once the router is activated:
+**By itself**, from the time chosen and for two hours, by the clocks at home, once the router is activated. That is the night here, whenever it is; one begun before midnight goes on past it. A time the clocks skip as they go forward is an hour later that day, and one that comes twice as they go back counts the first time. A time or a time zone chosen while it is that time counts from the next day, so choosing never restarts the router:
 
 1. **The plugins first**, one at a time, each with its own trial ([`plugins.md`](plugins.md)).
 2. **Then the switches and access points it adopted** ([#416](https://github.com/aquamoth/wrenway/issues/416), [ADR 0021](../adr/0021-the-router-upgrades-what-it-adopted.md)), one at a time, the farthest from the router first: fixes on Stable, also new release lines Wrenway was tested with on Nightly, everything on Canary. One that fails ends it for them that night, and its version is left alone from then on.

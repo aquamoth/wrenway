@@ -21,6 +21,9 @@
 // where they are (#419, ArrangeMap.tsx). Meanwhile Done and Cancel stand in its place: Done saves it all
 // at once, Cancel drops it. The filters pick what is drawn there too; what they leave out stays placed.
 //
+// The grid beside the funnel turns the fisheye on or off, for a flat map (#477, fisheye.ts): off to begin with
+// over floor plans, and on without them. The map is flat while arranging, whichever it is.
+//
 // The Internet, the router and each switch and access point have a dot before their names that says
 // whether they are reachable, live (the Internet while the WAN's lease reaches it, the router while
 // this page reaches it, the rest while the appliance sees them). While this page can't reach the
@@ -40,6 +43,7 @@ import { Spinner } from '../../ui/Spinner'
 import { ArrangeMap } from './ArrangeMap'
 import { arrange, useDraft } from './arranging'
 import type { Reach } from './art'
+import { setFisheye, useFisheye } from './fisheye'
 import { useFilter } from './filter'
 import { Funnel } from './Filters'
 import { useMark } from './mark'
@@ -59,6 +63,7 @@ export function NetworkTab({ go }: TabProps) {
   const reached = useReachable()
   const openSheet = useOpenSheet()
   const filter = useFilter()
+  const fisheye = useFisheye(floorPlans)
   const [focus, setFocus] = useState<{ key: string }>()
 
   const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies])
@@ -81,12 +86,13 @@ export function NetworkTab({ go }: TabProps) {
       <div className="mt-6 mb-3 flex items-center justify-between gap-2">
         <h1 className="flex-1 text-2xl font-bold">Network</h1>
         {draft ? <Finish draft={draft} /> : floorPlans && <HeadButton onClick={() => arrange(() => floorPlans)}>Arrange</HeadButton>}
+        {!draft && floorPlans && <FisheyeToggle on={fisheye} onChange={(on) => setFisheye(on, floorPlans)} />}
         <Funnel />
       </div>
       {/* From edge to edge of the window, whatever the column's width. */}
       <div className="relative min-h-64 flex-1" style={{ marginInline: 'calc(50% - 50vw)' }}>
         {/* Nothing until the appliance has said. */}
-        {wan && root && floorPlans && (draft ? <ArrangeMap root={root} draft={draft} reach={reach} internet={known(internet(wan))} mark={mark} /> : <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} focus={focus} floorPlans={floorPlans} />)}
+        {wan && root && floorPlans && (draft ? <ArrangeMap root={root} draft={draft} reach={reach} internet={known(internet(wan))} mark={mark} /> : <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} focus={focus} floorPlans={floorPlans} flat={!fisheye} />)}
       </div>
     </div>
   )
@@ -106,6 +112,24 @@ function Finish({ draft }: { draft: FloorPlans }) {
         Done
       </HeadButton>
     </>
+  )
+}
+
+/** Turns the fisheye on or off: a grid, bulging and blue while it is on. */
+function FisheyeToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  return (
+    <button
+      type="button"
+      aria-label="Fisheye"
+      title="Fisheye"
+      aria-pressed={on}
+      onClick={() => onChange(!on)}
+      className={cx('flex size-11 shrink-0 items-center justify-center rounded-full shadow-md', on ? 'bg-blue-100 text-blue-700 active:bg-blue-200' : 'bg-white text-slate-700 active:bg-slate-50')}
+    >
+      <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" aria-hidden="true">
+        <path d={on ? 'M4.5 4.5q7.5-3.5 15 0q3.5 7.5 0 15q-7.5 3.5-15 0q-3.5-7.5 0-15zM9 3q-1.5 9 0 18M15 3q1.5 9 0 18M3 9q9-1.5 18 0M3 15q9 1.5 18 0' : 'M4 4h16v16H4zM9.3 4v16M14.7 4v16M4 9.3h16M4 14.7h16'} />
+      </svg>
+    </button>
   )
 }
 

@@ -56,6 +56,11 @@ pub fn suggested_country(time_zone: &str) -> Option<&'static str> {
     rows(include_str!("time_zones.tab")).find(|(zone, _)| *zone == time_zone).map(|(_, code)| code)
 }
 
+/// The time zones there are in a country, by the same names.
+pub(super) fn time_zones() -> impl Iterator<Item = &'static str> {
+    rows(include_str!("time_zones.tab")).map(|(zone, _)| zone)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
