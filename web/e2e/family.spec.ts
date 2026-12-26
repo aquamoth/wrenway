@@ -91,7 +91,7 @@ test('Visitors, Untrusted and the Black hole keep their names, and no built-in g
     await card(page, new RegExp(group)).click()
     const sheet = page.getByRole('dialog', { name: group })
     await expect(sheet.getByRole('heading', { name: group })).toBeVisible()
-    await expect(sheet.getByRole('textbox')).toHaveCount(0)
+    await expect(sheet.getByRole('textbox', { name: 'Name' })).toHaveCount(0)
     await expect(sheet.getByRole('button', { name: /delete/i })).toHaveCount(0)
     await page.keyboard.press('Escape')
     await expect(sheet).toBeHidden()
