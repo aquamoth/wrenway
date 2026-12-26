@@ -22,13 +22,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex, MutexGuard},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde_json::{Map, Value, json};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpListener,
+    time::Instant,
 };
 
 /// The release its board tells.
@@ -480,6 +481,13 @@ impl OpenWrt {
         sections.iter().find(|(n, _)| n == name).and_then(|(_, s)| s.options.get(option).cloned())
     }
 
+    /// The names of the sections of type `kind` in `config`, as it runs.
+    pub fn names(&self, config: &str, kind: &str) -> Vec<String> {
+        let inner = self.inner();
+        let sections = inner.running.get(config).into_iter().flatten();
+        sections.filter(|(_, s)| s.kind == kind).map(|(name, _)| name.clone()).collect()
+    }
+
     /// Whether it runs a section `name` in `config`.
     pub fn runs(&self, config: &str, name: &str) -> bool {
         self.inner().running.get(config).is_some_and(|s| s.iter().any(|(n, _)| n == name))
@@ -879,6 +887,19 @@ impl OpenWrt {
                     })),
                 )
             }
+            // One with a radio (`lay_out_as_an_access_point`) has the basic `wpad` of OpenWrt's own images,
+            // with no RADIUS client (#434), and its radio is up as soon as it is configured.
+            ("luci", "getFeatures") => {
+                let full = inner.packages.contains("wpad-openssl");
+                Called::Result(0, Some(json!({ "hostapd": { "eap": full, "11r": true, "sae": true, "acs": true } })))
+            }
+            ("luci-rpc", "getWirelessDevices") => Called::Result(0, Some(inner.radios())),
+            ("iwinfo", "assoclist") => Called::Result(0, Some(json!({ "results": [] }))),
+            (_, "del_client") if object.starts_with("hostapd.") => {
+                let ban = args.get("ban_time").and_then(Value::as_u64).unwrap_or(0);
+                inner.log.push(format!("{object} del_client {} ban {ban}", arg("addr")));
+                Called::Result(0, None)
+            }
             ("rpc-sys", "packagelist")
                 if inner.faults.contains(&Fault::NoPackageList)
                     && !inner.packages.contains("luci-app-attendedsysupgrade") =>
@@ -924,14 +945,6 @@ impl OpenWrt {
                     return Called::Lost;
                 }
                 Called::Result(0, Some(json!({ "result": true })))
-            }
-            // One with a radio (`lay_out_as_an_access_point`) has full wpad, and its radio is up as soon as
-            // it is configured.
-            ("luci", "getFeatures") if inner.running.contains_key("wireless") => {
-                Called::Result(0, Some(json!({ "hostapd": { "eap": true, "11r": true, "acs": true } })))
-            }
-            ("luci-rpc", "getWirelessDevices") if inner.running.contains_key("wireless") => {
-                Called::Result(0, Some(inner.radios()))
             }
             ("uci", method) => inner.uci(session, method, args),
             _ => Called::Denied,
@@ -1012,8 +1025,10 @@ impl Inner {
         }
         let members: Vec<String> = (1..=PORTS).map(|p| format!("lan{p}")).collect();
         let total: u64 = self.received.values().sum();
+        let named = |(_, s): &&(String, Section)| s.options.get("name") == Some(&json!("br-lan"));
+        let router = self.running.get("network").is_some_and(|all| all.iter().find(named).is_some());
         all.insert(
-            "switch".into(),
+            if router { "br-lan" } else { "switch" }.into(),
             json!({
                 "type": "bridge",
                 "up": true,
@@ -1029,21 +1044,36 @@ impl Inner {
     /// Each radio, with the networks it serves, as LuCI tells them.
     fn radios(&self) -> Value {
         let wireless = self.running.get("wireless").into_iter().flatten();
-        let (radios, serves): (Vec<_>, Vec<_>) = wireless.partition(|(_, s)| s.kind == "wifi-device");
+        let (radios, rest): (Vec<_>, Vec<_>) = wireless.partition(|(_, s)| s.kind == "wifi-device");
+        let (serves, others): (Vec<_>, Vec<_>) = rest.into_iter().partition(|(_, s)| s.kind == "wifi-iface");
+        let stations_all: Vec<_> = others.into_iter().filter(|(_, s)| s.kind == "wifi-station").collect();
         let on = |s: &Section| s.options.get("disabled").and_then(Value::as_str) != Some("1");
         let told = radios.into_iter().map(|(radio, device)| {
             let interfaces: Vec<Value> = serves
                 .iter()
-                .filter(|(_, s)| s.kind == "wifi-iface" && s.options.get("device") == Some(&json!(radio)) && on(s))
-                .map(|(_, s)| {
+                .filter(|(_, s)| s.options.get("device") == Some(&json!(radio)) && on(s))
+                .map(|(iface_name, s)| {
+                    let stations: Vec<Value> = stations_all
+                        .iter()
+                        .filter(|(_, st)| match st.options.get("iface") {
+                            Some(Value::Array(list)) if !list.is_empty() => {
+                                list.iter().any(|v| v.as_str() == Some(iface_name.as_str()))
+                            }
+                            Some(Value::String(one)) if !one.is_empty() => one == iface_name,
+                            _ => true,
+                        })
+                        .map(|(name, st)| json!({ "section": name, "config": st.options }))
+                        .collect();
                     json!({
+                        "section": iface_name,
                         "ifname": format!("{radio}-ap0"),
                         "config": s.options,
+                        "stations": stations,
                         "iwinfo": { "ssid": s.options.get("ssid"), "channel": 6 },
                     })
                 })
                 .collect();
-            (radio.clone(), json!({ "up": on(device), "interfaces": interfaces }))
+            (radio.clone(), json!({ "up": on(device), "pending": false, "interfaces": interfaces }))
         });
         Value::Object(told.collect())
     }

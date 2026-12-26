@@ -34,7 +34,8 @@ fn at(hardware_address: &str, port: u32) -> HeardAddress {
 }
 
 /// The box, as the core leaves it at once: its ports up, every one served (no WAN), and a core
-/// observing it.
+/// observing it, which has been told the box's own address on the LAN: the bridge's, there only since
+/// the HAL began to hear (#443).
 async fn the_box() -> (Testbed, Core) {
     let bed = Testbed::start().await;
     let core = bed.core();
@@ -49,6 +50,8 @@ async fn the_box() -> (Testbed, Core) {
     .await
     .unwrap();
     core.apply_dhcp(Dhcp { ports: vec![1, 2, 3], ..Dhcp::default() }).await.unwrap();
+    let on_the_lan = bed.lan_hardware_address().await;
+    heard(&core, 0, |h| h.box_address.as_ref() == Some(&on_the_lan)).await;
     (bed, core)
 }
 
@@ -70,7 +73,7 @@ async fn a_client_alone_is_heard_alone_on_its_port_after_a_first_report_of_nobod
     bed.ping(&laptop, LAN).await;
     tokio::time::sleep(Duration::from_secs(3)).await;
 
-    assert_eq!(first, Heard::default(), "the HAL says it listens before it heard anyone");
+    assert_eq!(first.addresses, [], "the HAL says it listens before it heard anyone");
     assert_eq!(alone.addresses, [at(LAPTOP, 2)]);
     assert_eq!(reports(&core, 0).last(), Some(&alone), "nobody else since: {:?}", reports(&core, 0));
 }
@@ -138,6 +141,7 @@ async fn a_black_holed_client_is_heard_though_the_box_answers_it_nothing() {
         internet: false,
         management: false,
         captive: false,
+        sites: false,
     };
     let reachability = Reachability {
         groups: vec![untrusted],

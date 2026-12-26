@@ -322,7 +322,8 @@ pub struct DhcpClient {
 /// spanning tree). It listens on the box's own radio the same way, while that serves a Wi-Fi: a
 /// device on the box's own Wi-Fi is heard on no port (#275). It sends the first report, with nobody
 /// in it, as soon as it listens, and another each time it hears a new address, or one it heard
-/// already somewhere else (a device that moved to another port, or between a port and the Wi-Fi).
+/// already somewhere else (a device that moved to another port, or between a port and the Wi-Fi),
+/// or its own address on the LAN changes.
 /// A HAL that hasn't sent one isn't listening. Nothing is ever taken out: whoever left is still
 /// heard, on the port it was last heard on, until the HAL starts again.
 ///
@@ -333,6 +334,11 @@ pub struct DhcpClient {
 pub struct Heard {
     // Each hardware address heard, in the order the HAL first heard them.
     pub addresses: Vec<HeardAddress>,
+    // The box's own hardware address on the LAN, lowercase, by which the core tells a switch's
+    // uplink: the port that learned it (#443). Never among those heard. None while the HAL has no
+    // LAN yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub box_address: Option<String>,
 }
 
 /// One hardware address the HAL heard, and where.
@@ -406,6 +412,25 @@ pub struct DeviceCounters {
     // The bytes it sent to the internet: its upload, before its rate limit.
     pub sent_bytes: u64,
     // The bytes it received from the internet: its download.
+    pub received_bytes: u64,
+}
+
+/// What one device carried to and from one server on the internet since the core last asked
+/// ([`crate::Hal::server_counters`]), in an access group whose `sites` is on
+/// ([`crate::AccessGroup::sites`]).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct ServerCounters {
+    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The access group its traffic passed as, by its id.
+    pub group: String,
+    // The server, by the name the device knows it by, lowercase: `www.example.com`. The name in the
+    // opening of its connection (TLS or QUIC), or else the last name the device looked up that was
+    // answered with this server's address. The server's IPv4 address where nobody can tell a name.
+    pub server: String,
+    // The bytes the device sent to it.
+    pub sent_bytes: u64,
+    // The bytes it received from it.
     pub received_bytes: u64,
 }
 

@@ -28,8 +28,8 @@ use wrenway_core::{
     api,
     device_firmware::Makers,
     engine::{
-        COUNT_EVERY, COUNT_WATCHED_EVERY, DeviceFirmwareTiming, Engine, READ_EVERY, WATCH_EVERY, WATCH_LASTS,
-        WIFI_EVERY,
+        COUNT_EVERY, COUNT_SITES_EVERY, COUNT_WATCHED_EVERY, DeviceFirmwareTiming, Engine, READ_EVERY, WATCH_EVERY,
+        WATCH_LASTS, WIFI_EVERY,
     },
     factory_reset::{self, Files},
     hal_link,
@@ -60,8 +60,8 @@ struct Cli {
     #[arg(long, value_name = "FILE", default_value_os_t = default_db())]
     db: PathBuf,
 
-    /// The directory the usage is kept in, what every device sent and received: the store's unless
-    /// given. On a router whose own flash takes only so many writes, one in memory.
+    /// The directory the usage is kept in, what every device sent and received, and which sites it
+    /// used: the store's unless given. On a router whose own flash takes only so many writes, one in memory.
     #[arg(long, value_name = "DIR")]
     usage_in: Option<PathBuf>,
 
@@ -122,6 +122,12 @@ struct Cli {
     /// simulator's: the file of an address is at its host and path.
     #[arg(long, value_name = "FOLDER")]
     device_firmware_from: Option<PathBuf>,
+
+    /// Development only: a folder on this computer, by its absolute path, that stands in for the web the
+    /// lists of names are fetched from, such as the hardware simulator's: the file of an address is at its
+    /// host and path.
+    #[arg(long, value_name = "FOLDER")]
+    name_lists_from: Option<PathBuf>,
 
     /// Development only: how many seconds a plugin's new version is on trial, in place of a minute.
     #[arg(long, value_name = "SECONDS")]
@@ -291,7 +297,11 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     tracing::info!("store: {}", cli.db.display());
     let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
     engine.keeps_usage_in(&files.usage());
+    engine.keeps_sites_in(&files.sites());
     engine.keeps_floor_plans_in(&files.floor_plans());
+    engine
+        .name_lists_in(&files.name_lists(), cli.name_lists_from.as_deref())
+        .map_err(|e| anyhow::anyhow!("--name-lists-from: {e}"))?;
     engine.erases(files);
     if cli.keep_admin_password || Path::new(kept_password::MARKER).exists() {
         keep_admin_password(&engine, &cli.db);
@@ -388,6 +398,11 @@ async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
         restarting("counting the traffic", move || {
             engine.clone().keep_counting(COUNT_EVERY, COUNT_WATCHED_EVERY, WATCH_LASTS)
         })
+    });
+    // And which sites are used, in the access groups that ask for it (#390).
+    tokio::spawn({
+        let engine = engine.clone();
+        restarting("counting the sites", move || engine.clone().keep_counting_sites(COUNT_SITES_EVERY))
     });
     // The plugins are installed, updated and asked how they are beside everything else: whatever goes
     // wrong with one is no other task's.

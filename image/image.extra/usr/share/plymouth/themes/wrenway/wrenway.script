@@ -33,11 +33,11 @@
 # Esc does nothing: Plymouth would show the boot text instead of the picture, and the screen would
 # stay there. The system log is on the second virtual console (Alt+F2).
 #
-# The images are drawn for a 1920 by 1080 screen from the SVGs in the repository's assets/, in
-# Inter, by assets/render-boot-screen, which says how. The theme scales them with the screen, by
-# the smaller of its width's and height's ratio to 1920 by 1080, and centres them on it; the footer
-# keeps to the bottom. The LAN address and the version are put together from one image per
-# character.
+# The images are drawn for a 1920 by 1080 screen from the SVGs in the repository's assets/, their
+# text in Inter (the name in the logo is outlines), by assets/render-boot-screen, which says how.
+# The theme scales them with the screen, by the smaller of its width's and height's ratio to 1920
+# by 1080, and centres them on it; the footer keeps to the bottom. The LAN address and the version
+# are put together from one image per character.
 
 # The gradient's edge colour (#2e1065), for the moment before the images are drawn.
 Window.SetBackgroundTopColor(0.18, 0.063, 0.396);

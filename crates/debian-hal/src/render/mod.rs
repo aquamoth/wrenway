@@ -38,14 +38,19 @@ pub mod counters;
 pub mod dnsmasq;
 pub mod internet_off;
 pub mod mdns;
+pub mod name_filters;
 pub mod networkd;
 pub mod nftables;
 pub mod other_servers;
 pub mod radius;
 pub mod rate_limits;
+pub mod servers;
 pub mod unbound;
 
-use std::{collections::BTreeSet, net::Ipv4Addr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+};
 
 use wrenway_hal::{Dhcp, Networks, RateLimits, Reachability};
 
@@ -86,6 +91,8 @@ pub struct Desired {
     /// The marks of the groups whose internet is off now ([`nftables::mark`]), carried with the
     /// reachability area's firewall.
     pub internet_off: BTreeSet<u32>,
+    /// The name filters, whose groups the firewall keeps to the box's resolver.
+    pub name_filters: name_filters::Filtered,
     /// The interfaces of the box's own radio there now, each network of it: the black hole hooks
     /// them as it hooks the served ports. The box's to see, not the core's to say.
     pub radio: BTreeSet<String>,
@@ -235,6 +242,12 @@ pub fn group_subnets(networks: &Networks) -> Result<Vec<(String, networkd::Lan)>
     Ok(groups(networks)?.into_iter().filter(|(_, group)| *group != lan).collect())
 }
 
+/// The box's address in each group's subnet, by the group's id: the LAN address for the group whose subnet
+/// is the LAN subnet itself.
+pub fn group_addresses(networks: &Networks) -> Result<BTreeMap<String, Ipv4Addr>, String> {
+    Ok(groups(networks)?.into_iter().map(|(id, group)| (id, group.address)).collect())
+}
+
 /// Every group's subnet a networks area holds, each with its group's id, in the groups' order. One
 /// group's may be the LAN subnet itself, with the LAN address (Home's on a box set up since #203,
 /// contract version 31): that group is the LAN, and its VLAN, if it has one, carries the LAN subnet.
@@ -342,7 +355,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         Some(reachability) => {
             let mut ruleset = nftables::ruleset(wan_name, &lan_side, reachability)?;
             if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
-                internet_off::add(inet, &desired.internet_off);
+                internet_off::add(inet, &lan_side, &desired.internet_off);
+                let captive = reachability.groups.iter().filter(|g| g.captive).map(|g| g.id.as_str()).collect();
+                name_filters::add(inet, &lan_side, &desired.name_filters, &group_addresses(networks)?, &captive);
             }
             // The ports a switch or an access point in the Black hole is on carry nothing (#180).
             let cut: BTreeSet<String> = ports
@@ -460,6 +475,7 @@ pub(crate) mod tests {
             dhcp: Dhcp { ports: served.to_vec(), ..Dhcp::default() },
             reachability: None,
             internet_off: BTreeSet::new(),
+            name_filters: Default::default(),
             radio: BTreeSet::new(),
             rate_limits: None,
             ssh: false,

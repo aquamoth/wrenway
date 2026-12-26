@@ -12,6 +12,7 @@ pub(super) fn secs(s: i64) -> jiff::SignedDuration {
 pub(super) fn heard(addresses: &[&str]) -> Observation {
     Observation::heard(wrenway_hal::Heard {
         addresses: addresses.iter().map(|a| wrenway_hal::HeardAddress::on_port(a.to_string(), 2)).collect(),
+        ..Default::default()
     })
 }
 
@@ -59,6 +60,7 @@ pub(super) async fn a_device_heard_alone_for_a_minute_after_boot_reaches_the_man
             internet: false,
             management: true,
             captive: false,
+            sites: false,
         })
     );
     let untrusted = reach.groups.iter().find(|g| g.id == "untrusted").unwrap();
@@ -248,6 +250,7 @@ const PHONE: &str = "02:00:00:00:00:05";
 fn heard_on_wifi(addresses: &[&str]) -> Observation {
     Observation::heard(wrenway_hal::Heard {
         addresses: addresses.iter().map(|a| wrenway_hal::HeardAddress::on_wifi(a.to_string())).collect(),
+        ..Default::default()
     })
 }
 

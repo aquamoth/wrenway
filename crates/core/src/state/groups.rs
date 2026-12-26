@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde::{Deserialize, Serialize};
 
 use super::{
@@ -100,15 +102,22 @@ impl GroupId {
         self.own_number().is_some()
     }
 
-    /// Whether this group's name and rules are the appliance's own: Visitors and Untrusted, which
-    /// `CONTEXT.md` says "can't be deleted, renamed or given other rules". Such a group can't be
-    /// renamed. The other built-in groups, Home and the Black hole, can't be deleted, but their names
-    /// can change.
+    /// Whether this group's name is the appliance's own: Visitors and Untrusted, which `CONTEXT.md`
+    /// says can't be deleted or renamed. The other built-in groups, Home and the Black hole, can't be
+    /// deleted, but their names can change.
     pub fn is_fixed(&self) -> bool {
         matches!(self.0.as_str(), "visitors" | "untrusted")
     }
 
     /// The spec of a built-in group that nobody changed; `None` for any other id.
+    ///
+    /// What each may connect to until someone changes it (#454):
+    ///
+    /// - **Home** may connect to every other group (one an owner creates joins them as it is made,
+    ///   `Operation::CreateGroup`), the internet and the appliance's management.
+    /// - **Visitors** and **Untrusted** reach the internet only. (Untrusted's throttle is
+    ///   [`GroupId::rate_limit`]; the logging of its DNS lookups is the DNS area, which comes later.)
+    /// - **The Black hole** reaches nothing, whatever anyone asks.
     pub fn default_spec(&self) -> Option<GroupSpec> {
         let name = match self.0.as_str() {
             "home" => "Home",
@@ -117,53 +126,23 @@ impl GroupId {
             "black_hole" => "Black hole",
             _ => return None,
         };
+        let home = *self == GroupId::home();
+        let reaches = if home { [GroupId::visitors(), GroupId::untrusted()].into() } else { BTreeSet::new() };
         Some(GroupSpec {
             name: name.into(),
-            paused: false,
-            management: self.has_management_by_default(),
-            subnet: None,
-            vlan: None,
-            icon: None,
+            management: home,
+            internet: *self != GroupId::black_hole(),
+            reaches,
+            ..GroupSpec::household()
         })
     }
 
-    /// Whether this group's devices reach the appliance's management until someone changes it: only
-    /// Home's do (see [`GroupId::reach`]).
-    fn has_management_by_default(&self) -> bool {
-        self.reach().is_some_and(|reach| reach.management)
-    }
-
-    /// What this group's devices may reach once the appliance is activated. `None` for the Black
-    /// hole, whose devices reach nothing (all they send is logged and dropped), and for an id that
-    /// names no group, so that a device the appliance can't place is never routed. Whether a group
-    /// exists is the state's to say ([`crate::state::State::group_ids`]): this is only what its
-    /// devices reach if it does.
-    ///
-    /// These are the rules of the built-in groups, from what each one is (`CONTEXT.md`):
-    ///
-    /// - **Home** reaches its own devices, the appliance's management and the internet.
-    /// - **Visitors** reach the internet only: isolated from each other and from the home's own
-    ///   networks, and no management.
-    /// - **Untrusted** reaches the internet only: isolated from every other device, itself
-    ///   included, and from the management. (Its throttle is [`GroupId::rate_limit`]; the logging of
-    ///   its DNS lookups is the DNS area, which comes later.)
-    /// - **A group an owner created** ([`GroupId::is_own`]) has a household group's rules, as Home
-    ///   has: its own devices and the internet, no throttle, and management access only once the
-    ///   owner turns it on in its spec ([`GroupSpec::management`], off when it is created). Which
-    ///   other groups it may reach comes later.
-    ///
-    /// Visitors, Untrusted and the Black hole can never be given other rules. Home's are its
-    /// defaults, which the owner's configuration may change once it exists; its management access
-    /// can be changed already, in its spec ([`GroupSpec::management`]), which is what the HAL is
-    /// handed.
-    pub fn reach(&self) -> Option<Reach> {
-        let reach = |groups: Vec<GroupId>, management| Reach { groups, internet: true, management };
-        match self.0.as_str() {
-            "home" => Some(reach(vec![GroupId::home()], true)),
-            "visitors" | "untrusted" => Some(reach(vec![], false)),
-            _ if self.is_own() => Some(reach(vec![self.clone()], false)),
-            _ => None,
-        }
+    /// Whether this group's devices may open connections to each other: Home's and those of a group an
+    /// owner created. Visitors and untrusted devices are kept apart wherever their traffic passes the
+    /// box; on a switch or an access point they share, they reach each other whatever it says, so
+    /// nobody can change this. Every group's own cell in the web UI's grid is locked (#454).
+    pub fn reaches_itself(&self) -> bool {
+        *self == GroupId::home() || self.is_own()
     }
 
     /// How fast each of this group's devices may use the internet once the appliance is activated;
@@ -194,8 +173,19 @@ pub struct GroupSpec {
     #[schema(required)]
     pub paused: bool,
     /// Management access: whether its devices may reach the appliance's management (the web UI,
-    /// the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
+    /// the API), and the switches and access points. Only Home has it from the start; the Black hole
+    /// never does, and some group always does.
     pub management: bool,
+    /// Whether its devices may reach the internet. Every group's may from the start but the Black
+    /// hole's, which never do.
+    pub internet: bool,
+    /// The other access groups whose devices its devices may open connections to, by id. It works one
+    /// way: answers always come back, but a group named here opens connections to this one only when
+    /// its own `reaches` names it. Its own id is never here, nor the Black hole's, which nobody
+    /// reaches. From the start Home may connect to every group, one made later included, and no other
+    /// group to any.
+    #[schema(value_type = Vec<String>, example = json!(["visitors", "untrusted"]))]
+    pub reaches: BTreeSet<GroupId>,
     /// Its group subnet, technical: the subnet the appliance's DHCP server hands its devices
     /// addresses from, by their hardware address, from Activate on, with the appliance on its first
     /// address. The appliance picks it by itself, as it picks the LAN subnet: a random
@@ -219,11 +209,37 @@ pub struct GroupSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schema(example = "tabler:luggage")]
     pub icon: Option<String>,
+    /// Whether the appliance counts which sites its devices use, and for how long (`GET
+    /// /groups/{id}/sites`). Off until someone turns it on.
+    // Saved documents from before sites were counted have no such field: they read as off.
+    #[serde(default)]
+    #[schema(required)]
+    pub count_sites: bool,
+}
+
+impl GroupSpec {
+    /// A household group's spec with nothing set for it yet, not even its name: the internet, no
+    /// management access, and no other group.
+    fn household() -> GroupSpec {
+        GroupSpec {
+            name: String::new(),
+            paused: false,
+            management: false,
+            internet: true,
+            reaches: BTreeSet::new(),
+            subnet: None,
+            vlan: None,
+            icon: None,
+            count_sites: false,
+        }
+    }
 }
 
 /// The access groups as a saved state document holds them. A document saved before management
 /// access could be changed has no `management` in a group's spec: each such group reads with the
-/// management access it had then, its own default, so that Home keeps it and nobody else gains it.
+/// management access it had then, its own default, so that Home keeps it and nobody else gains it. One
+/// saved before the owner chose which groups connect to which (#454) has neither `internet` nor
+/// `reaches`: each group reads with its defaults, Home's naming the groups the owner had made.
 pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
     saved: D,
 ) -> Result<std::collections::BTreeMap<GroupId, GroupSpec>, D::Error> {
@@ -233,19 +249,39 @@ pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
         #[serde(default)]
         paused: bool,
         management: Option<bool>,
+        internet: Option<bool>,
+        reaches: Option<BTreeSet<GroupId>>,
         #[serde(default, with = "super::lan::as_text")]
         subnet: Option<LanSubnet>,
         #[serde(default)]
         vlan: Option<u16>,
         #[serde(default)]
         icon: Option<String>,
+        #[serde(default)]
+        count_sites: bool,
     }
     let groups = std::collections::BTreeMap::<GroupId, Saved>::deserialize(saved)?;
+    let own: Vec<GroupId> = groups.keys().filter(|id| id.is_own()).cloned().collect();
     Ok(groups
         .into_iter()
-        .map(|(id, Saved { name, paused, management, subnet, vlan, icon })| {
-            let management = management.unwrap_or_else(|| id.has_management_by_default());
-            (id, GroupSpec { name, paused, management, subnet, vlan, icon })
+        .map(|(id, saved)| {
+            let Saved { name, paused, management, internet, reaches, subnet, vlan, icon, count_sites } = saved;
+            let mut default = id.default_spec().unwrap_or_else(GroupSpec::household);
+            if id == GroupId::home() {
+                default.reaches.extend(own.iter().cloned());
+            }
+            let spec = GroupSpec {
+                name,
+                paused,
+                management: management.unwrap_or(default.management),
+                internet: internet.unwrap_or(default.internet),
+                reaches: reaches.unwrap_or(default.reaches),
+                subnet,
+                vlan,
+                icon,
+                count_sites,
+            };
+            (id, spec)
         })
         .collect())
 }
@@ -264,13 +300,23 @@ pub struct GroupSpecPatch {
     /// Untrusted included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
-    /// `false` turns the group's management access off, `true` on: Home's, and that of a group an
-    /// owner created, which has none when it is created. Visitors and Untrusted keep their rules, and
-    /// the Black hole reaches nothing; for them only the value they have is taken. After Activate
-    /// this is a risky change: it reverts in 90 seconds unless it is confirmed
-    /// (`/changesets/pending`).
+    /// `false` turns the group's management access off, `true` on. The Black hole reaches nothing, so
+    /// for it only `false` is taken (`black_hole`), and the last group that has it keeps it
+    /// (`last_management`). After Activate this is a risky change: it reverts in 90 seconds unless it
+    /// is confirmed (`/changesets/pending`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub management: Option<bool>,
+    /// `false` keeps the group's devices off the internet, `true` lets them on it again. For the Black
+    /// hole only `false` is taken (`black_hole`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub internet: Option<bool>,
+    /// The other access groups its devices may open connections to, all of them, by id: one left out
+    /// loses what was open too. The group's own id is taken and left out, since that isn't anyone's to
+    /// change. An id that names no group is refused (`no_such_group`), and so is the Black hole's, and
+    /// any for the Black hole itself (`black_hole`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<Vec<String>>, example = json!(["visitors", "untrusted"]))]
+    pub reaches: Option<BTreeSet<GroupId>>,
     /// A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in
     /// `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, from `/8` to `/30`) that overlaps neither
     /// the LAN subnet, another group's, nor a network upstream. The group's devices move to it: one
@@ -294,11 +340,17 @@ pub struct GroupSpecPatch {
     #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
     #[schema(value_type = Option<String>, example = "tabler:luggage", pattern = "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$", max_length = 71)]
     pub icon: Option<Option<String>>,
+    /// `true` has the appliance count which sites the group's devices use, `false` stops it: what was
+    /// counted stays until it is a year old, or erased. Every group's but the Black hole's, which
+    /// reaches nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count_sites: Option<bool>,
 }
 
 impl GroupSpec {
-    /// What changed from `before` to this spec, as a revision's summary says it.
-    pub fn summary_since(&self, before: &GroupSpec) -> String {
+    /// What changed from `before` to this spec, as a revision's summary says it, with other groups'
+    /// names from `name_of`.
+    pub fn summary_since(&self, before: &GroupSpec, name_of: impl Fn(&GroupId) -> String) -> String {
         let item = format!("access group \"{}\"", before.name);
         let mut done = Vec::new();
         if self.name != before.name {
@@ -310,6 +362,18 @@ impl GroupSpec {
         if self.management != before.management {
             done.push(Done::management(&item, self.management));
         }
+        if self.internet != before.internet {
+            done.push(Done::internet(&item, self.internet));
+        }
+        let names = |groups: Vec<&GroupId>| groups.into_iter().map(&name_of).collect::<Vec<_>>().join(", ");
+        let added = names(self.reaches.difference(&before.reaches).collect());
+        if !added.is_empty() {
+            done.push(Done::connects(&item, &added, true));
+        }
+        let removed = names(before.reaches.difference(&self.reaches).collect());
+        if !removed.is_empty() {
+            done.push(Done::connects(&item, &removed, false));
+        }
         if let Some(subnet) = self.subnet.filter(|subnet| before.subnet != Some(*subnet)) {
             done.push(Done::set(&item, "subnet", &subnet.to_string()));
         }
@@ -317,6 +381,9 @@ impl GroupSpec {
             done.push(Done::set(&item, "VLAN ID", &vlan.to_string()));
         }
         done.extend(icon_done(&item, &before.icon, &self.icon));
+        if self.count_sites != before.count_sites {
+            done.push(Done::time_per_site(&item, self.count_sites));
+        }
         // The engine saves no change that changes nothing, so this fallback is never a revision's.
         Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
     }
@@ -325,8 +392,8 @@ impl GroupSpec {
 impl GroupSpecPatch {
     /// The spec of a new access group an owner creates, `id`, from what this says: its name, which
     /// it needs, and anything else it gives (a subnet, a VLAN, management access, a pause, an icon). What it
-    /// leaves out is a household group's: no management access, not paused, and the subnet and VLAN
-    /// still to be picked (`None`).
+    /// leaves out is a household group's: the internet, no management access, no other group, not
+    /// paused, and the subnet and VLAN still to be picked (`None`).
     pub fn created(&self, id: &GroupId) -> Result<GroupSpec, Refusal> {
         if self.name.is_none() {
             return Err(Refusal::invalid(
@@ -334,9 +401,7 @@ impl GroupSpecPatch {
                 format!("An access group's name needs 1 to {MAX_NAME} characters."),
             ));
         }
-        let fresh =
-            GroupSpec { name: String::new(), paused: false, management: false, subnet: None, vlan: None, icon: None };
-        self.apply_to(id, &fresh)
+        self.apply_to(id, &GroupSpec::household())
     }
 
     /// The spec of group `id` with this change made, or why it can't be.
@@ -354,17 +419,23 @@ impl GroupSpecPatch {
         if let Some(paused) = self.paused {
             spec.paused = paused;
         }
-        if let Some(management) = self.management.filter(|m| *m != spec.management) {
-            if id.is_fixed() {
-                return Err(Refusal::invalid("fixed_group", format!("{} is built in: it keeps its rules.", spec.name)));
-            }
-            if *id == GroupId::black_hole() {
-                return Err(Refusal::invalid(
-                    "black_hole",
-                    format!("{} reaches nothing: it can't have management access.", spec.name),
-                ));
-            }
-            spec.management = management;
+        let black_hole = *id == GroupId::black_hole();
+        let nothing = |what: &str| {
+            Refusal::invalid("black_hole", format!("{} reaches nothing: it can't have {what}.", spec.name))
+        };
+        if black_hole && self.management == Some(true) {
+            return Err(nothing("management access"));
+        }
+        if black_hole && self.internet == Some(true) {
+            return Err(nothing("the internet"));
+        }
+        if black_hole && self.reaches.as_ref().is_some_and(|groups| groups.iter().any(|group| group != id)) {
+            return Err(nothing("other groups"));
+        }
+        spec.management = self.management.unwrap_or(spec.management);
+        spec.internet = self.internet.unwrap_or(spec.internet);
+        if let Some(reaches) = &self.reaches {
+            spec.reaches = reaches.iter().filter(|group| *group != id).cloned().collect();
         }
         if let Some(text) = &self.subnet {
             spec.subnet = Some(private_subnet(text)?);
@@ -373,6 +444,15 @@ impl GroupSpecPatch {
             spec.vlan = Some(group_vlan(vlan)?);
         }
         spec.icon = changed_icon(&spec.icon, &self.icon)?;
+        if let Some(count_sites) = self.count_sites.filter(|c| *c != spec.count_sites) {
+            if *id == GroupId::black_hole() {
+                return Err(Refusal::invalid(
+                    "black_hole",
+                    format!("{} reaches nothing: it has no sites to count.", spec.name),
+                ));
+            }
+            spec.count_sites = count_sites;
+        }
         Ok(spec)
     }
 }
@@ -406,18 +486,6 @@ fn group_vlan(vlan: u64) -> Result<u16, Refusal> {
     }
 }
 
-/// What the devices of an access group may reach.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Reach {
-    /// The groups whose devices they may open connections to; the group itself when its devices may
-    /// reach each other.
-    pub groups: Vec<GroupId>,
-    /// Whether they may reach the internet.
-    pub internet: bool,
-    /// Management access: whether they may reach the appliance's management (the web UI, the API).
-    pub management: bool,
-}
-
 /// How fast each device of an access group may use the internet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimit {
@@ -439,25 +507,30 @@ mod tests {
         assert_eq!(ids, ["home", "visitors", "untrusted", "black_hole"]);
     }
 
-    #[test]
-    fn only_home_reaches_other_devices_and_the_management_and_the_black_hole_reaches_nothing() {
-        let home = Reach { groups: vec![GroupId::home()], internet: true, management: true };
-        let internet_only = Reach { groups: vec![], internet: true, management: false };
-
-        assert_eq!(GroupId::home().reach(), Some(home));
-        assert_eq!(GroupId::visitors().reach(), Some(internet_only.clone()));
-        assert_eq!(GroupId::untrusted().reach(), Some(internet_only));
-        assert_eq!(GroupId::black_hole().reach(), None);
-        assert_eq!(GroupId("garage".into()).reach(), None, "a group that doesn't exist routes nothing");
+    fn ids(ids: &[&str]) -> BTreeSet<GroupId> {
+        ids.iter().map(|id| GroupId(id.to_string())).collect()
     }
 
     #[test]
-    fn a_group_an_owner_created_is_a_number_and_reaches_its_own_devices_and_the_internet() {
+    fn home_starts_with_everything_visitors_and_untrusted_with_the_internet_and_the_black_hole_with_nothing() {
+        let spec = |id: GroupId| id.default_spec().unwrap();
+        let may = |id: GroupId| (spec(id.clone()).reaches, spec(id.clone()).internet, spec(id).management);
+
+        assert_eq!(may(GroupId::home()), (ids(&["visitors", "untrusted"]), true, true));
+        assert_eq!(may(GroupId::visitors()), (ids(&[]), true, false));
+        assert_eq!(may(GroupId::untrusted()), (ids(&[]), true, false));
+        assert_eq!(may(GroupId::black_hole()), (ids(&[]), false, false));
+        let themselves = GroupId::built_in().map(|id| id.reaches_itself());
+        assert_eq!(themselves, [true, false, false, false], "only a household group's devices reach each other");
+    }
+
+    #[test]
+    fn a_group_an_owner_created_is_a_number_and_reaches_its_own_devices() {
         let kids = GroupId::own(3);
 
         assert_eq!(kids.0, "3");
         assert_eq!(kids.own_number(), Some(3));
-        assert_eq!(kids.reach(), Some(Reach { groups: vec![kids.clone()], internet: true, management: false }));
+        assert!(kids.reaches_itself());
         assert_eq!(kids.rate_limit(), None, "no throttle");
         assert!(!kids.is_built_in() && !kids.is_fixed());
         for id in ["home", "setup", "recovery", "infrastructure", "", "07", "1a"] {
@@ -466,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn a_new_group_needs_a_name_and_starts_as_a_household_groups_spec() {
+    fn a_new_group_needs_a_name_and_starts_with_the_internet_and_no_other_group() {
         let id = GroupId::own(1);
 
         let kids = GroupSpecPatch { name: Some(" Kids ".into()), ..Default::default() }.created(&id).unwrap();
@@ -474,10 +547,8 @@ mod tests {
         let managed =
             GroupSpecPatch { name: Some("Office".into()), management: Some(true), ..Default::default() }.created(&id);
 
-        assert_eq!(
-            kids,
-            GroupSpec { name: "Kids".into(), paused: false, management: false, subnet: None, vlan: None, icon: None }
-        );
+        assert_eq!(kids, GroupSpec { name: "Kids".into(), ..GroupSpec::household() });
+        assert!(kids.internet && !kids.management && kids.reaches.is_empty());
         assert_eq!(
             (refusal.code(), refusal.message()),
             ("invalid_name", "An access group's name needs 1 to 64 characters.")
@@ -495,22 +566,24 @@ mod tests {
         }
     }
 
+    /// For a summary that names no other group.
+    fn no_name(id: &GroupId) -> String {
+        panic!("no summary here names {id}")
+    }
+
     fn rename(name: &str) -> GroupSpecPatch {
         GroupSpecPatch { name: Some(name.into()), ..Default::default() }
     }
 
     fn home() -> GroupSpec {
-        GroupSpec { name: "Home".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
+        GroupId::home().default_spec().unwrap()
     }
 
     #[test]
     fn home_can_be_renamed_and_the_new_name_is_trimmed() {
         let renamed = rename("  Family ").apply_to(&GroupId::home(), &home()).unwrap();
 
-        assert_eq!(
-            renamed,
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
-        );
+        assert_eq!(renamed, GroupSpec { name: "Family".into(), ..home() });
     }
 
     #[test]
@@ -543,19 +616,11 @@ mod tests {
 
     #[test]
     fn the_black_hole_can_be_renamed_like_home() {
-        let renamed = rename("Banned").apply_to(&GroupId::black_hole(), &GroupId::black_hole().default_spec().unwrap());
+        let black_hole = GroupId::black_hole().default_spec().unwrap();
 
-        assert_eq!(
-            renamed,
-            Ok(GroupSpec {
-                name: "Banned".into(),
-                paused: false,
-                management: false,
-                subnet: None,
-                vlan: None,
-                icon: None
-            })
-        );
+        let renamed = rename("Banned").apply_to(&GroupId::black_hole(), &black_hole);
+
+        assert_eq!(renamed, Ok(GroupSpec { name: "Banned".into(), ..black_hole }));
     }
 
     #[test]
@@ -600,51 +665,110 @@ mod tests {
     }
 
     #[test]
-    fn visitors_and_untrusted_keep_their_rules_and_the_black_hole_never_reaches_the_management() {
-        for id in [GroupId::visitors(), GroupId::untrusted()] {
-            let spec = id.default_spec().unwrap();
+    fn every_group_but_the_black_hole_is_given_and_denied_the_management_the_internet_and_other_groups() {
+        let all = GroupSpecPatch {
+            management: Some(true),
+            internet: Some(true),
+            reaches: Some(ids(&["home", "visitors", "untrusted", "1"])),
+            ..Default::default()
+        };
+        let none = GroupSpecPatch {
+            management: Some(false),
+            internet: Some(false),
+            reaches: Some(ids(&[])),
+            ..Default::default()
+        };
+        for id in [GroupId::home(), GroupId::visitors(), GroupId::untrusted(), GroupId::own(1)] {
+            let spec = id.default_spec().unwrap_or_else(GroupSpec::household);
 
-            let refusal = management(true).apply_to(&id, &spec).unwrap_err();
+            let given = all.apply_to(&id, &spec).unwrap();
+            let denied = none.apply_to(&id, &given).unwrap();
 
-            assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "fixed_group"), "for {id}");
-            assert_eq!(refusal.message(), format!("{} is built in: it keeps its rules.", spec.name));
-            assert_eq!(management(false).apply_to(&id, &spec), Ok(spec), "its own rule is taken, for {id}");
+            assert!(given.management && given.internet, "for {id}");
+            assert!(!given.reaches.contains(&id) && given.reaches.len() == 3, "its own id is left out, for {id}");
+            assert!(!denied.management && !denied.internet && denied.reaches.is_empty(), "for {id}");
         }
-        let black_hole = GroupSpec { name: "Banned".into(), ..GroupId::black_hole().default_spec().unwrap() };
-
-        let refusal = management(true).apply_to(&GroupId::black_hole(), &black_hole).unwrap_err();
-
-        assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "black_hole"));
-        assert_eq!(refusal.message(), "Banned reaches nothing: it can't have management access.");
     }
 
     #[test]
-    fn a_group_saved_before_management_access_could_change_reads_with_its_own() {
-        let saved = r#"{"groups": {"home": {"name": "Family"}, "untrusted": {"name": "Untrusted", "paused": true}}}"#;
+    fn the_black_hole_reaches_nothing_whatever_is_asked_and_takes_its_own_spec_back() {
+        let id = GroupId::black_hole();
+        let black_hole = GroupSpec { name: "Banned".into(), ..id.default_spec().unwrap() };
+        let refused = |patch: GroupSpecPatch| patch.apply_to(&id, &black_hole).unwrap_err();
+
+        for (patch, message) in [
+            (management(true), "Banned reaches nothing: it can't have management access."),
+            (
+                GroupSpecPatch { internet: Some(true), ..Default::default() },
+                "Banned reaches nothing: it can't have the internet.",
+            ),
+            (
+                GroupSpecPatch { reaches: Some(ids(&["home"])), ..Default::default() },
+                "Banned reaches nothing: it can't have other groups.",
+            ),
+        ] {
+            let refusal = refused(patch);
+            assert_eq!((refusal.kind, refusal.code()), (RefusalKind::Invalid, "black_hole"));
+            assert_eq!(refusal.message(), message);
+        }
+        let same = GroupSpecPatch { internet: Some(false), reaches: Some(ids(&[])), ..management(false) };
+        assert_eq!(same.apply_to(&id, &black_hole), Ok(black_hole.clone()));
+    }
+
+    #[test]
+    fn a_group_saved_before_its_rules_could_change_reads_with_its_defaults() {
+        let saved = r#"{"groups": {
+            "home": {"name": "Family"},
+            "1": {"name": "Kids", "management": true},
+            "untrusted": {"name": "Untrusted", "paused": true}
+        }}"#;
 
         let state: crate::state::State = serde_json::from_str(saved).unwrap();
 
+        let family = GroupSpec { name: "Family".into(), reaches: ids(&["1", "untrusted", "visitors"]), ..home() };
+        assert_eq!(state.groups[&GroupId::home()], family, "Home connects to the groups made before, too");
+        let kids = GroupSpec { name: "Kids".into(), management: true, ..GroupSpec::household() };
+        assert_eq!(state.groups[&GroupId::own(1)], kids);
+        let untrusted = GroupSpec { paused: true, ..GroupId::untrusted().default_spec().unwrap() };
+        assert_eq!(state.groups[&GroupId::untrusted()], untrusted);
+        let saved_now = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<crate::state::State>(&saved_now).unwrap(), state);
+    }
+
+    #[test]
+    fn a_revision_says_which_groups_a_group_may_connect_to_now_and_its_internet() {
+        let name = |id: &GroupId| id.default_spec().map_or("Things".to_string(), |spec| spec.name);
+        let before = GroupSpec { reaches: ids(&["visitors"]), ..home() };
+        let summary = |after: GroupSpec| after.summary_since(&before, name);
+
         assert_eq!(
-            state.groups[&GroupId::home()],
-            GroupSpec { name: "Family".into(), paused: false, management: true, subnet: None, vlan: None, icon: None }
+            summary(GroupSpec { reaches: ids(&["visitors", "1"]), ..home() }),
+            "Let access group \"Home\" connect to Things"
         );
-        assert!(!state.groups[&GroupId::untrusted()].management);
+        assert_eq!(
+            summary(GroupSpec { reaches: ids(&[]), ..home() }),
+            "Stopped access group \"Home\" connecting to Visitors"
+        );
+        assert_eq!(
+            summary(GroupSpec { reaches: ids(&["1", "untrusted"]), internet: false, ..home() }),
+            "Turned off the internet for access group \"Home\", let it connect to Things, Untrusted and stopped it \
+             connecting to Visitors"
+        );
     }
 
     #[test]
     fn a_revision_says_which_group_was_paused_resumed_or_renamed() {
         let paused = GroupSpec { paused: true, ..home() };
-        let renamed_and_paused =
-            GroupSpec { name: "Family".into(), paused: true, management: true, subnet: None, vlan: None, icon: None };
+        let renamed_and_paused = GroupSpec { name: "Family".into(), ..paused.clone() };
 
-        assert_eq!(paused.summary_since(&home()), "Paused access group \"Home\"");
-        assert_eq!(home().summary_since(&paused), "Resumed access group \"Home\"");
+        assert_eq!(paused.summary_since(&home(), no_name), "Paused access group \"Home\"");
+        assert_eq!(home().summary_since(&paused, no_name), "Resumed access group \"Home\"");
         assert_eq!(
-            GroupSpec { name: "Family".into(), ..home() }.summary_since(&home()),
+            GroupSpec { name: "Family".into(), ..home() }.summary_since(&home(), no_name),
             "Renamed access group \"Home\" to \"Family\""
         );
         assert_eq!(
-            renamed_and_paused.summary_since(&home()),
+            renamed_and_paused.summary_since(&home(), no_name),
             "Renamed access group \"Home\" to \"Family\" and paused it"
         );
     }
@@ -653,12 +777,29 @@ mod tests {
     fn a_revision_says_whose_management_access_was_turned_off_or_on() {
         let off = GroupSpec { management: false, ..home() };
 
-        assert_eq!(off.summary_since(&home()), "Turned off management access for access group \"Home\"");
-        assert_eq!(home().summary_since(&off), "Turned on management access for access group \"Home\"");
+        assert_eq!(off.summary_since(&home(), no_name), "Turned off management access for access group \"Home\"");
+        assert_eq!(home().summary_since(&off, no_name), "Turned on management access for access group \"Home\"");
         assert_eq!(
-            GroupSpec { paused: true, ..off.clone() }.summary_since(&home()),
+            GroupSpec { paused: true, ..off.clone() }.summary_since(&home(), no_name),
             "Paused access group \"Home\" and turned off its management access"
         );
+    }
+
+    #[test]
+    fn every_groups_sites_are_counted_once_asked_for_but_the_black_holes() {
+        let count = |on| GroupSpecPatch { count_sites: Some(on), ..Default::default() };
+        for id in GroupId::built_in().into_iter().filter(|id| *id != GroupId::black_hole()) {
+            let spec = id.default_spec().unwrap();
+            assert!(!spec.count_sites);
+            assert_eq!(count(true).apply_to(&id, &spec).unwrap(), GroupSpec { count_sites: true, ..spec });
+        }
+        let (id, spec) = (GroupId::black_hole(), GroupId::black_hole().default_spec().unwrap());
+        assert_eq!(count(false).apply_to(&id, &spec).unwrap(), spec);
+        assert_eq!(count(true).apply_to(&id, &spec).unwrap_err().code(), "black_hole");
+
+        let on = GroupSpec { count_sites: true, ..home() };
+        assert_eq!(on.summary_since(&home(), no_name), "Turned on time per site for access group \"Home\"");
+        assert_eq!(home().summary_since(&on, no_name), "Turned off time per site for access group \"Home\"");
     }
 
     fn readdress(subnet: Option<&str>, vlan: Option<u64>) -> GroupSpecPatch {
@@ -725,9 +866,12 @@ mod tests {
         let subnet = GroupSpec { subnet: Some(LanSubnet::slash_24(192, 168, 50)), ..before.clone() };
         let both = GroupSpec { vlan: Some(70), ..subnet.clone() };
 
-        assert_eq!(subnet.summary_since(&before), "Changed the subnet of access group \"Home\" to 192.168.50.0/24");
         assert_eq!(
-            both.summary_since(&before),
+            subnet.summary_since(&before, no_name),
+            "Changed the subnet of access group \"Home\" to 192.168.50.0/24"
+        );
+        assert_eq!(
+            both.summary_since(&before, no_name),
             "Changed the subnet of access group \"Home\" to 192.168.50.0/24 and changed its VLAN ID to 70"
         );
     }

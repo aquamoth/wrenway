@@ -4,8 +4,8 @@
 use std::{net::Ipv4Addr, time::Duration};
 
 use wrenway_adoption::{
-    AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckReason, HouseholdWifi, ModelSupport, Reach, ReadAuth,
-    Resumed, Session, Timestamp, Timing,
+    AdoptionPlan, Credentials, DeviceKind, Driver, DriverCheckReason, HouseholdWifi, Reach, ReadAuth, Resumed, Session,
+    Timestamp, Timing,
 };
 use wrenway_fakes::zyxel_nwa::{Fault, Lockout, ZyxelNwa as Fake};
 
@@ -86,7 +86,7 @@ fn show_version_names_the_confirmed_model_and_firmware() {
     let driver = ZyxelNwa::new(22, Timing::REAL);
     let manifest = driver.manifest();
     let spec = manifest.models.iter().find(|m| m.matches(&version.model)).unwrap();
-    assert_eq!(spec.support(Some(&version.firmware), false), ModelSupport::Confirmed);
+    assert!(spec.tested_with(&version.firmware));
     assert_eq!(spec.kind, DeviceKind::AccessPoint);
     let wifi = spec.wifi.as_ref().unwrap();
     assert_eq!(wifi.group_vlans, wrenway_adoption::FeatureSupport::Unsupported);
@@ -94,7 +94,7 @@ fn show_version_names_the_confirmed_model_and_firmware() {
     assert!(manifest.asks_label_password && manifest.requires_pin && !manifest.probes_lan);
     assert!(manifest.factory_probes.is_empty(), "nothing is probed before Adopt");
     let sibling = manifest.models.iter().find(|m| m.matches("NWA90AX PRO")).unwrap();
-    assert_eq!(sibling.support(Some("V7.10(ACGE.4)"), false), ModelSupport::UntestedModel);
+    assert!(!sibling.tested_with("V7.10(ACGE.4)"));
     let ids: Vec<&str> = spec.steps.iter().map(|s| s.id.as_str()).collect();
     assert_eq!(ids, ["sign_in", "password", "inspect", "cloud", "radios", "login", "save"]);
     assert_eq!(spec.managed_on, wrenway_adoption::ManagedOn::Lan, "a single management VLAN (#291)");
@@ -556,6 +556,8 @@ fn house(active: bool) -> HouseholdWifi {
         active,
         group_vlans: vec![10, 20],
         radius: None,
+        stations: vec![],
+        default_vlan: Some(20),
         moved_stations: vec![],
     }
 }
@@ -870,7 +872,7 @@ fn on_v7_12_its_factory_settings_and_an_adopted_unit_read_as_on_v7_10() {
     assert_eq!((version.model.as_str(), version.firmware.as_str()), (MODEL, "V7.12(ACGE.1)"));
     let manifest = ZyxelNwa::new(22, Timing::REAL).manifest();
     let spec = manifest.models.iter().find(|m| m.matches(&version.model)).unwrap();
-    assert_eq!(spec.support(Some(&version.firmware), false), ModelSupport::Confirmed);
+    assert!(spec.tested_with(&version.firmware));
 
     // Its factory configuration is V7.10's, line for line.
     let factory = answer(transcript_v712!("factory-running.txt"), "show running-config");
@@ -923,6 +925,16 @@ async fn an_adopted_unit_takes_zyxels_image_over_ftp_with_tls_and_keeps_its_pass
     let read = back(&driver, &reach).await;
     assert_eq!(read.reading.unwrap().firmware.as_deref(), Some("V7.12(ACGE.1)"));
     assert!(!fake.ftp_on(), "its restart turned the server off again");
+}
+
+#[tokio::test]
+async fn an_image_is_taken_whole_by_a_unit_that_reads_it_long_after_it_was_sent() {
+    let (fake, driver, reach) = adopted().await;
+    let (_folder, file) = zyxels_file("V7.12(ACGE.1)");
+    fake.fail_at(Fault::SlowToTake(200));
+    driver.install_firmware(&reach, &creds(Some(PASSWORD)), &file).await.unwrap();
+    let read = back(&driver, &reach).await;
+    assert_eq!(read.reading.unwrap().firmware.as_deref(), Some("V7.12(ACGE.1)"));
 }
 
 #[tokio::test]

@@ -43,7 +43,7 @@ Every image is built with its version in it (the partition labels, `IMAGE_VERSIO
 
 **The x86-64 image is started before it is published**, the file itself: `cargo xtask boot-test <image.img.zst>` runs it live from its stick in QEMU/KVM (under a minute on a desktop computer; it needs QEMU x86-64 and OVMF), and passes once a device on its LAN port is offered an address by DHCP, which takes the kernel, `/usr`'s verity, the core, the HAL and the DHCP server. The box's console is in `target/boot-test/console.log`. The Raspberry Pi's isn't: without KVM it takes too long there.
 
-**On a pull request**, `canary.yml` builds the branch's dev images, signed with the development key, starts the x86-64 one, and publishes nothing; `ci.yml` runs the quick and heavy suites, packs the plugins with the development key, and runs `cargo xtask release check` (below).
+**On a pull request**, `ci.yml` runs the quick and heavy suites, packs the plugins with the development key, and runs `cargo xtask release check` (below); `canary.yml` runs after merging to `main` (and can be started by hand on a branch via `gh workflow run canary.yml --ref <branch>` to build dev images signed with the development key and start the x86-64 one without publishing).
 
 ## Rebuilds with security fixes
 
@@ -65,7 +65,7 @@ What a run does:
 
 To start a run by hand, after merging what an issue asked for, say: `gh workflow run security.yml`. Each run also keeps its own schedule on, which GitHub stops in a repository where nothing happened for 60 days.
 
-**Dependabot** keeps `main` itself fixed, so the next nightly build and release start without the holes. It opens a pull request for security updates alone (`.github/dependabot.yml`), one for all crates and one for all web packages. The daily run merges one by itself when it is Dependabot's own, by its own signed commits, changes nothing but `Cargo.toml` and lock files and the web UI's `package.json`, and passed CI and the image builds. It needn't be up to date with `main`: CI runs on `main` after the merge, and the canary build waits for it. The run starts both, since a merge a workflow makes starts none.
+**Dependabot** keeps `main` itself fixed, so the next nightly build and release start without the holes. It opens a pull request for security updates alone (`.github/dependabot.yml`), one for all crates and one for all web packages. The daily run merges one by itself when it is Dependabot's own, by its own signed commits, changes nothing but `Cargo.toml` and lock files and the web UI's `package.json`, and passed CI. It needn't be up to date with `main`: CI runs on `main` after the merge, and the canary build waits for it. The run starts both, since a merge a workflow makes starts none.
 
 ## Plugins
 

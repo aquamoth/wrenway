@@ -30,6 +30,7 @@ fn group(id: &str, devices: &[&str], reaches: &[&str], internet: bool, managemen
         internet,
         management,
         captive: false,
+        sites: false,
     }
 }
 

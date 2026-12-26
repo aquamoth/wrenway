@@ -22,6 +22,7 @@ import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, markWidth, 
 import { ATTENTION, cablePorts, ICON, IFACE, shapeOf, WIFI, type Shape } from './shapes'
 import { speedSaid, speedText } from './speed'
 import type { Node } from './tree'
+import { WREN } from './wren'
 
 /** Whether something is reachable now, or `unknown` while this page can't tell. */
 export type Reach = 'reachable' | 'unreachable' | 'unknown'
@@ -51,20 +52,15 @@ function Waves({ k, color, width }: { k: number; color: string; width: number })
 }
 
 /**
- * What a hub is, drawn inside its disc, bold enough to read when the focus shrinks it, within the
- * inner two thirds, clear of the interfaces. The router is always the Wrenway logotype (a white W on
- * its purple); an access point radio waves (a puck its ring with the waves in it); a switch a wide box
- * of ports, as many across as it has, under two arrows going opposite ways, so it doesn't read as a
+ * What a hub is, drawn inside its disc, bold enough to read when the focus shrinks it, within about
+ * the inner two thirds, clear of the interfaces. The router is always the Wrenway logo (a purple
+ * wren); an access point radio waves (a puck its ring with the waves in it); a switch a wide box of
+ * ports, as many across as it has, under two arrows going opposite ways, so it doesn't read as a
  * keyboard: traffic passes through.
  */
 function Pictogram({ node, r }: { node: Node; r: number }) {
   const d = discOf(node)
-  if (node.kind === 'appliance')
-    return (
-      <text y={r * 0.37} textAnchor="middle" fontSize={r * 1.05} fontWeight={700} fill="#ffffff" fontFamily="ui-sans-serif, system-ui, -apple-system, sans-serif">
-        W
-      </text>
-    )
+  if (node.kind === 'appliance') return <path d={WREN} fill={d.ink} fillRule="evenodd" transform={`scale(${r})`} />
   if (node.kind === 'access_point') {
     if (d.puck)
       return (
@@ -118,7 +114,7 @@ export function HubArt({ node, shape, selected, ifaces }: { node: Node; shape: S
   return (
     <>
       {selected && <circle r={r + IFACE + 4} fill="none" stroke={SELECTED} strokeWidth={2.5} />}
-      <circle r={r} fill={d.fill} stroke={attention ?? d.stroke} strokeWidth={attention ? 2.5 : 1} />
+      <circle r={r} fill={d.fill} stroke={attention ?? d.stroke} strokeWidth={attention ? 2.5 : (d.ring ?? 1)} />
       <Pictogram node={node} r={r} />
       {ifaces.map((f) => (
         <g key={f.port} transform={`translate(${f.x},${f.y})`}>

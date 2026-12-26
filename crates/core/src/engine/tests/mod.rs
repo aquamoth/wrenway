@@ -12,6 +12,7 @@ mod check;
 mod community;
 mod devices;
 mod dhcp_servers;
+mod door;
 mod factory;
 mod following;
 mod forget;
@@ -89,7 +90,7 @@ pub(super) fn rename(name: &str) -> DeviceSpecPatch {
 }
 
 /// The built-in groups that route, each with these hardware addresses in it, as the HAL gets
-/// them: Home reaches itself, the management, the internet and the Infrastructure network; Visitors
+/// them: Home reaches every group, the management, the internet and the Infrastructure network; Visitors
 /// and Untrusted only the internet; then the Infrastructure network, empty, with the internet.
 pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
     let group = |id: &str, devices: &[&str], reaches: &[&str], management| AccessGroup {
@@ -99,9 +100,10 @@ pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Ve
         internet: true,
         management,
         captive: false,
+        sites: false,
     };
     vec![
-        group("home", home, &["home", "infrastructure"], true),
+        group("home", home, &["home", "untrusted", "visitors", "infrastructure"], true),
         group("visitors", visitors, &[], false),
         group("untrusted", untrusted, &[], false),
         group("infrastructure", &[], &[], false),
@@ -120,6 +122,7 @@ pub(super) fn in_setup(setup: &[&str]) -> Reachability {
         internet: false,
         management: true,
         captive: true,
+        sites: false,
     });
     Reachability { groups, default_group: "setup".into(), black_hole: vec![], black_hole_ports: vec![], paused: vec![] }
 }
@@ -185,6 +188,7 @@ pub(super) async fn a_hal_that_connects_is_asked_whom_it_heard_then_handed_every
             Call::Now,
             Call::ApplyAlarm(Alarm::default()),
             Call::ApplyNetworks(networks.clone()),
+            Call::ApplyNameFilters(Default::default()),
             Call::ApplyReachability(in_setup(&[])),
             Call::ApplyRateLimits(throttled(&[])),
             Call::ApplyInternetOff(InternetOff::default()),
@@ -205,6 +209,7 @@ pub(super) async fn a_hal_that_connects_is_asked_whom_it_heard_then_handed_every
             Call::Now,
             Call::ApplyAlarm(Alarm::default()),
             Call::ApplyNetworks(networks.clone()),
+            Call::ApplyNameFilters(Default::default()),
             Call::ApplyReachability(in_setup(&["02:00:00:00:00:01"])),
             Call::ApplyRateLimits(throttled(&[])),
             Call::ApplyInternetOff(InternetOff::default()),

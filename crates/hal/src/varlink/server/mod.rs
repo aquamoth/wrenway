@@ -12,6 +12,7 @@ mod factory;
 mod guarded;
 mod install;
 mod internet_off;
+mod name_filters;
 mod networks;
 mod observations;
 mod plugins;
@@ -39,6 +40,7 @@ struct HalService {
     counters: counters::CountersInterface,
     dhcp: dhcp::DhcpInterface,
     internet_off: internet_off::InternetOffInterface,
+    name_filters: name_filters::NameFiltersInterface,
     radius: radius::RadiusInterface,
     plugins: plugins::PluginsInterface,
     factory: factory::FactoryInterface,
@@ -80,6 +82,7 @@ impl HalServer {
             counters: counters::CountersInterface(hal.clone()),
             dhcp: dhcp::DhcpInterface(hal.clone()),
             internet_off: internet_off::InternetOffInterface(hal.clone()),
+            name_filters: name_filters::NameFiltersInterface(hal.clone()),
             radius: radius::RadiusInterface(hal.clone()),
             plugins: plugins::PluginsInterface(hal.clone()),
             factory: factory::FactoryInterface(hal.clone()),

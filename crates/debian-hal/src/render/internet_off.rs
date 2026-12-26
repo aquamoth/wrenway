@@ -6,10 +6,10 @@
 //!   `until` comes ([`crate::internet_off`]), never an nft timeout.
 //! - **`internet_off`**, a chain hooked on `forward` just before the reachability's own
 //!   (priority -10): it drops every packet routed through the box whose connection carries such a
-//!   mark, both ways, open connections included. The inet table sees only what the box routes, and
-//!   it routes a group's traffic only to the internet, so nothing else is touched: what reaches the
-//!   box (management, DNS, DHCP) and what passes between devices on the LAN (the bridge table)
-//!   follow the reachability area alone.
+//!   mark, both ways, open connections included, but what it routes between the LAN's own subnets,
+//!   from one group to another (#454). So nothing but the internet is touched: what reaches the box
+//!   (management, DNS, DHCP) and what passes between devices at home follow the reachability area
+//!   alone.
 //! - **`internet_off_tunnel`**, a chain hooked on `input` just before the reachability's own: it drops
 //!   what comes from such a group's devices through a tunnel to a VPN's plugin ([`TUNNEL`]), which would
 //!   take them to the internet as the box's own traffic, where the plugin is let ("Use home's internet
@@ -24,7 +24,7 @@ use std::collections::BTreeSet;
 
 use serde_json::json;
 
-use super::nftables::{Chain, Element, Hook, MARK, Set, TUNNEL, Table, drop, is, payload};
+use super::nftables::{Chain, Element, Hook, LanSide, MARK, Set, TUNNEL, Table, accept, drop, is, payload};
 use crate::drift::Area;
 
 /// The name of the set, and of the chain.
@@ -38,8 +38,8 @@ const TUNNELS: &str = "internet_off_tunnel";
 const CUTTING: i32 = -10;
 
 /// Adds the set of the groups whose internet is off (`marks`) and the chains that cut them off to
-/// the HAL's `inet` table.
-pub fn add(inet: &mut Table, marks: &BTreeSet<u32>) {
+/// the HAL's `inet` table, on the `lan` side.
+pub fn add(inet: &mut Table, lan: &LanSide, marks: &BTreeSet<u32>) {
     inet.sets.push(Set {
         name: NAME.into(),
         area: Area::InternetOff,
@@ -48,15 +48,16 @@ pub fn add(inet: &mut Table, marks: &BTreeSet<u32>) {
         elements: marks.iter().map(|m| Element::mark(*m)).collect(),
     });
     let off = || is(json!({"ct": {"key": "mark"}}), json!(format!("@{NAME}")));
-    let mut cut = |name: &str, hook: &'static str, rule| {
+    let mut cut = |name: &str, hook: &'static str, rules| {
         inet.chains.push(Chain {
             name: name.into(),
             hook: Some(Hook { kind: "filter", hook, priority: CUTTING, policy: "accept", device: None }),
-            rules: vec![rule],
+            rules,
         });
     };
-    cut(NAME, "forward", vec![off(), drop()]);
-    cut(TUNNELS, "input", vec![is(payload("udp", "dport"), json!(TUNNEL)), off(), drop()]);
+    let at_home = vec![lan.matches("iifname"), lan.matches("oifname"), accept()];
+    cut(NAME, "forward", vec![at_home, vec![off(), drop()]]);
+    cut(TUNNELS, "input", vec![vec![is(payload("udp", "dport"), json!(TUNNEL)), off(), drop()]]);
 }
 
 #[cfg(test)]
@@ -76,7 +77,7 @@ mod tests {
     fn rendered(marks: &[u32]) -> Ruleset {
         let mut ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         let inet = ruleset.tables.iter_mut().find(|t| t.family == Family::Inet).unwrap();
-        add(inet, &marks.iter().copied().collect());
+        add(inet, &Default::default(), &marks.iter().copied().collect());
         ruleset
     }
 
@@ -92,7 +93,9 @@ mod tests {
         let hook = chain.hook.as_ref().unwrap();
         assert_eq!((hook.hook, hook.priority, hook.policy), ("forward", -10, "accept"), "before the forward chain");
         let off = is(json!({"ct": {"key": "mark"}}), json!("@internet_off"));
-        assert_eq!(chain.rules, [vec![off.clone(), drop()]]);
+        let lan = |key: &str| is(json!({"meta": {"key": key}}), json!("lan"));
+        let at_home = vec![lan("iifname"), lan("oifname"), accept()];
+        assert_eq!(chain.rules, [at_home, vec![off.clone(), drop()]], "but between the LAN's own subnets");
         let tunnels = inet.chains.iter().find(|c| c.name == "internet_off_tunnel").unwrap();
         let hook = tunnels.hook.as_ref().unwrap();
         assert_eq!((hook.hook, hook.priority, hook.policy), ("input", -10, "accept"), "before the input chain");

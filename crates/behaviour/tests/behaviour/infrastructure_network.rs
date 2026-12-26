@@ -77,6 +77,7 @@ async fn the_box_with_presence(activated: bool, presence: Option<(u32, u64)>) ->
         internet: true,
         management: false,
         captive: false,
+        sites: false,
     });
     rules.groups[1].management = false;
     core.apply_reachability(rules).await.unwrap();

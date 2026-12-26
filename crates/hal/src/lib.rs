@@ -89,8 +89,9 @@ pub mod varlink;
 pub mod mock;
 
 pub use areas::{
-    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, Networks,
-    PluginRun, Plugins, Radius, RadiusDevice, RateLimits, Reachability,
+    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, NameAnswer,
+    NameFilter, NameFilters, NameInstead, Networks, PluginRun, Plugins, Radius, RadiusDevice, RateLimits, Reachability,
+    and_above, is_a_name,
 };
 pub use error::HalError;
 pub use factory::{FactoryAnswer, Relay, probable_factory_address};
@@ -99,7 +100,7 @@ pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Tran
 pub use observation::{
     DeviceCounters, DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, HeldAddress, HeldAddresses,
     Lease, LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortCounters, PortSpeed, Presence,
-    RadiusRequest, Upstream, UpstreamLease, VlanServer, VlanServers, live_until_behind,
+    RadiusRequest, ServerCounters, Upstream, UpstreamLease, VlanServer, VlanServers, live_until_behind,
 };
 pub use plugins::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates};
 pub use speed::{SpeedPhase, SpeedProgress};
@@ -110,7 +111,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 55;
+pub const CONTRACT_VERSION: u32 = 58;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -268,6 +269,14 @@ pub trait Hal: Send + Sync {
     /// device aren't counted. Refused until the reachability area has been handed.
     async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError>;
 
+    /// Area: counters. What each device of a group whose `sites` is on ([`AccessGroup::sites`]) carried
+    /// to and from each server on the internet since this was last asked, or since the group's sites are
+    /// counted: each device, group and server once, those that carried nothing left out. Each answer is told
+    /// once: the HAL keeps nothing of it. The core asks once a minute while any group's sites are counted.
+    /// A connection that was open before they were may be told by its server's address, or not at all.
+    /// Refused until the reachability area has been handed.
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError>;
+
     /// Takes `hardware_address` off the box's own Wi-Fi, so that the device joins again and asks for
     /// an address again at once: the core asks it when a device there moved to another access group.
     /// It answers once the radio was told. Refused for a hardware address that isn't one, on a box
@@ -276,6 +285,12 @@ pub trait Hal: Send + Sync {
 
     /// Area: internet off. Converge to this whole desired state.
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError>;
+
+    /// Area: name filters. Converge to this whole desired state: it answers once the resolver answers by it
+    /// and the firewall, once it was handed the reachability area, keeps the filtered groups to that
+    /// resolver. Refused for a name or an address that isn't one, and when the resolver doesn't start with
+    /// it: it then answers everyone as before the call.
+    async fn apply_name_filters(&self, desired: NameFilters) -> Result<(), HalError>;
 
     /// Area: RADIUS. Converge to this whole desired state. The HAL reports each request it accepts on
     /// the observation stream.

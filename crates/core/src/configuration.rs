@@ -139,6 +139,12 @@ pub enum Refused {
 /// The configuration file of the store `store` (a SQLite database image), made on the box `from`,
 /// encrypted with `password`.
 pub fn export(store: &[u8], from: Option<&Origin>, password: &str) -> Vec<u8> {
+    export_with_work_factor(store, from, password, work_factor(memory()))
+}
+
+/// [`export`] with an explicit scrypt work factor (tests use a lower one so exporting takes
+/// milliseconds instead of a second).
+pub fn export_with_work_factor(store: &[u8], from: Option<&Origin>, password: &str, work_factor: u8) -> Vec<u8> {
     let manifest = Manifest {
         format: FORMAT,
         wrenway: env!("CARGO_PKG_VERSION").into(),
@@ -146,7 +152,7 @@ pub fn export(store: &[u8], from: Option<&Origin>, password: &str) -> Vec<u8> {
         from: from.cloned(),
     };
     let manifest = serde_json::to_vec_pretty(&manifest).expect("a manifest is JSON");
-    encrypt(&tar(&[(MANIFEST, &manifest), (STORE, store)]), password)
+    encrypt_with(&tar(&[(MANIFEST, &manifest), (STORE, store)]), password, work_factor)
 }
 
 /// A tar of `files`, by name, in that order.
@@ -165,9 +171,14 @@ fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
 }
 
 /// `tar`, as an age file with `password` as its passphrase.
+#[cfg(test)]
 fn encrypt(tar: &[u8], password: &str) -> Vec<u8> {
+    encrypt_with(tar, password, work_factor(memory()))
+}
+
+fn encrypt_with(tar: &[u8], password: &str, work_factor: u8) -> Vec<u8> {
     let mut recipient = age::scrypt::Recipient::new(SecretString::from(password.to_owned()));
-    recipient.set_work_factor(work_factor(memory()));
+    recipient.set_work_factor(work_factor);
     let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
         .expect("one passphrase is a valid set of recipients");
     let mut file = Vec::new();

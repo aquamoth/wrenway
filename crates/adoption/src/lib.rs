@@ -29,8 +29,8 @@ pub use counters::{BURST, Counters, STANDS_OUT, StoodOut, rises, stands_out};
 pub use firmware::{FirmwareFile, FirmwareNews, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, Page};
 pub use jiff::Timestamp;
 pub use manifest::{
-    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, ModelSupport,
-    PortsSupport, StepPhase, StepSpec, WifiCapabilities, firmware_token,
+    DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortsSupport,
+    StepPhase, StepSpec, WifiCapabilities, firmware_token,
 };
 pub use reading::{ItemReading, Learned, Neighbour, Octets, Poe, PoePower, PortVlans, PortsReading, ReadPort, Station};
 pub use registry::{Catalog, DEFAULT_REACHED_WITHIN, Registry};
@@ -376,8 +376,8 @@ pub enum Resumed {
 }
 
 /// The household Wi-Fi specification as generic, serialisable data handed to an access point driver
-/// for reconciliation. Assumes neither RADIUS nor UCI: drivers that lack RADIUS ignore `radius`
-/// and `group_vlans`.
+/// for reconciliation. Assumes neither RADIUS nor UCI: a driver takes what its model can use to put
+/// each device on its group's VLAN, `radius` or `stations`, or neither.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HouseholdWifi {
     /// Shared household Wi-Fi network name (SSID).
@@ -392,6 +392,13 @@ pub struct HouseholdWifi {
     /// The appliance's RADIUS server details, when configured, for drivers that assign group VLANs
     /// through RADIUS.
     pub radius: Option<RadiusServer>,
+    /// The group VLAN of each device the appliance knows, for drivers that hand an access point the
+    /// list itself instead of having it ask RADIUS (#434).
+    #[serde(default)]
+    pub stations: Vec<PlacedStation>,
+    /// The VLAN of any device not in `stations`: Untrusted's.
+    #[serde(default)]
+    pub default_vlan: Option<u16>,
     /// Stations that recently moved access groups and should be disconnected so they rejoin in
     /// their new group.
     pub moved_stations: Vec<MovedStation>,
@@ -405,6 +412,8 @@ impl fmt::Debug for HouseholdWifi {
             .field("active", &self.active)
             .field("group_vlans", &self.group_vlans)
             .field("radius", &self.radius)
+            .field("stations", &self.stations)
+            .field("default_vlan", &self.default_vlan)
             .field("moved_stations", &self.moved_stations)
             .finish()
     }
@@ -421,6 +430,14 @@ impl fmt::Debug for RadiusServer {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RadiusServer").field("address", &self.address).field("secret", &"[redacted]").finish()
     }
+}
+
+/// One device's place: its group's VLAN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedStation {
+    /// Lowercase hardware address.
+    pub hardware_address: String,
+    pub vlan: u16,
 }
 
 /// One Wi-Fi client that moved access groups and should be disconnected briefly so it re-evaluates
@@ -726,6 +743,8 @@ mod tests {
             active: true,
             group_vlans: vec![10, 20],
             radius: Some(RadiusServer { address: Ipv4Addr::new(192, 0, 2, 1), secret: "radius-secret-value".into() }),
+            stations: vec![],
+            default_vlan: Some(20),
             moved_stations: vec![],
         };
         let printed = format!("{wifi:?}");

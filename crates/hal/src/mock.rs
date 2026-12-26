@@ -8,7 +8,7 @@
 //! `heard` reported is what [`Hal::heard_now`] answers),
 //! [`MockHal::set_contract_version`] makes it a HAL of another contract version,
 //! [`MockHal::set_ports`] gives its box other ports, [`MockHal::set_traffic`] has one of them carry
-//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_device_counters`] says what each device's byte counts are, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_plugins`] whether it runs plugins, [`MockHal::set_disks`] gives it disks to list then,
+//! traffic, which its byte counters ([`Hal::port_counters`]) rise by, [`MockHal::set_device_counters`] says what each device's byte counts are, [`MockHal::carry`] what one carried to and from a server, [`MockHal::set_radio`] a radio of its own, [`MockHal::set_refusing_wifi`] makes that radio refuse the household's Wi-Fi, [`MockHal::set_refusing_name_filters`] makes it refuse the name filters, [`MockHal::set_live`] makes it run live, [`MockHal::set_card`] says its card couldn't take its layout, [`MockHal::set_plugins`] whether it runs plugins, [`MockHal::set_disks`] gives it disks to list then,
 //! [`MockHal::pull_media`] pulls the install media, which ends an install (it streams every phase
 //! at once, then waits for that),
 //! [`MockHal::set_firmware`] says what the box runs and what its sticks hold, which an upgrade and
@@ -37,8 +37,9 @@ use tokio::sync::broadcast;
 
 use crate::{
     Alarm, CONTRACT_VERSION, CardProblem, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal,
-    HalError, Handshake, Heard, InstallPhase, InternetOff, Networks, Observation, OtherState, Plugins, PortCounters,
-    Radius, RateLimits, Reachability, Relay, SpeedPhase, SpeedProgress, UpgradeFile, UpgradeProgress,
+    HalError, Handshake, Heard, InstallPhase, InternetOff, NameFilters, Networks, Observation, OtherState, Plugins,
+    PortCounters, Radius, RateLimits, Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress, UpgradeFile,
+    UpgradeProgress,
 };
 
 /// The box the mock HAL says it is, unless a test sets another (`set_box_id`).
@@ -65,7 +66,9 @@ pub enum Call {
     DropFromWifi(String),
     PortCounters,
     DeviceCounters,
+    ServerCounters,
     ApplyInternetOff(InternetOff),
+    ApplyNameFilters(NameFilters),
     ApplyRadius(Radius),
     ApplyPlugins(Plugins),
     RadiusDisconnect {
@@ -122,7 +125,7 @@ pub struct MockHal {
 /// received first, then sent.
 #[derive(Debug, Clone, Copy)]
 struct Counting {
-    since: std::time::Instant,
+    since: tokio::time::Instant,
     at: [u64; 2],
     bps: [u64; 2],
 }
@@ -145,6 +148,8 @@ struct Inner {
     counters: BTreeMap<u32, Counting>,
     /// What each device's byte counts are ([`MockHal::set_device_counters`]).
     device_counters: Vec<DeviceCounters>,
+    /// What each device carried to and from each server since that was last asked ([`MockHal::carry`]).
+    server_counters: Vec<ServerCounters>,
     /// Whether the box has a radio of its own that can be an access point, and whether that radio can
     /// serve the setup Wi-Fi's two networks at once, as the handshake says.
     radio: (bool, bool),
@@ -173,6 +178,8 @@ struct Inner {
     /// Which boot it is, likewise.
     boot: String,
     calls: Vec<Call>,
+    /// What the HAL says when it refuses the name filters, while it does.
+    refusing_name_filters: Option<String>,
     /// Whether every `apply_*` call fails.
     failing: bool,
     /// Whether every `apply_*` call panics.
@@ -204,6 +211,7 @@ impl MockHal {
                 ports: vec![1, 2, 3, 4],
                 counters: BTreeMap::new(),
                 device_counters: vec![],
+                server_counters: vec![],
                 radio: (false, false),
                 refusing_wifi: None,
                 box_id: MOCK_BOX.into(),
@@ -219,6 +227,7 @@ impl MockHal {
                 since_boot: jiff::SignedDuration::from_hours(1),
                 boot: "the first".into(),
                 calls: Vec::new(),
+                refusing_name_filters: None,
                 failing: false,
                 panicking: false,
                 reported: Vec::new(),
@@ -300,6 +309,11 @@ impl MockHal {
         self.lock().device_counters = counters;
     }
 
+    /// A device carried this to and from a server, as the next [`Hal::server_counters`] tells it, once.
+    pub fn carry(&self, carried: ServerCounters) {
+        self.lock().server_counters.push(carried);
+    }
+
     /// What the box runs and what the USB sticks plugged in hold, as [`Hal::firmware`] answers it
     /// from now on.
     /// Port `port` receives `in_bps` and sends `out_bps` bits per second from now on: its byte
@@ -307,7 +321,7 @@ impl MockHal {
     pub fn set_traffic(&self, port: u32, in_bps: u64, out_bps: u64) {
         let mut inner = self.lock();
         let at = inner.counters.get(&port).map_or([0, 0], Counting::now);
-        inner.counters.insert(port, Counting { since: std::time::Instant::now(), at, bps: [in_bps, out_bps] });
+        inner.counters.insert(port, Counting { since: tokio::time::Instant::now(), at, bps: [in_bps, out_bps] });
     }
 
     pub fn set_firmware(&self, firmware: Firmware) {
@@ -424,6 +438,11 @@ impl MockHal {
         self.lock().relays.insert((hardware_address.to_ascii_lowercase(), address.into(), port), relay);
     }
 
+    /// Makes it refuse the name filters from now on, saying `refused`, or take them again (`None`).
+    pub fn set_refusing_name_filters(&self, refused: Option<&str>) {
+        self.lock().refusing_name_filters = refused.map(Into::into);
+    }
+
     /// Makes every `apply_*` call fail, as on a HAL whose OS tools said no.
     pub fn set_failing(&self, failing: bool) {
         self.lock().failing = failing;
@@ -535,6 +554,14 @@ impl MockHal {
     pub fn internet_off(&self) -> Option<InternetOff> {
         self.lock().calls.iter().rev().find_map(|c| match c {
             Call::ApplyInternetOff(i) => Some(i.clone()),
+            _ => None,
+        })
+    }
+
+    /// The last name filters area the core handed over, if any.
+    pub fn name_filters(&self) -> Option<NameFilters> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyNameFilters(n) => Some(n.clone()),
             _ => None,
         })
     }
@@ -682,8 +709,21 @@ impl Hal for MockHal {
         Ok(inner.device_counters.clone())
     }
 
+    /// What tests had carried since it was last asked ([`MockHal::carry`]).
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        let mut inner = self.lock();
+        inner.calls.push(Call::ServerCounters);
+        Ok(std::mem::take(&mut inner.server_counters))
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         self.applied(Call::ApplyInternetOff(desired))
+    }
+
+    async fn apply_name_filters(&self, desired: NameFilters) -> Result<(), HalError> {
+        self.applied(Call::ApplyNameFilters(desired))?;
+        let refused = self.lock().refusing_name_filters.clone();
+        refused.map_or(Ok(()), |refused| Err(HalError::Failed(refused)))
     }
 
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {

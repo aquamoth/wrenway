@@ -10,10 +10,10 @@ use futures_util::StreamExt;
 use wrenway_hal::{
     AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer,
     FileRefusal, Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
-    InternetOffGroup, Lease, Networks, Observation, OtherSlot, OtherState, PluginActivity, PluginOnDisk, PluginRefusal,
-    PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest,
-    RateLimits, Reachability, Relay, SpeedPhase, SpeedProgress, Time, UpgradeFile, UpgradeProgress, Upstream,
-    UpstreamLease,
+    InternetOffGroup, Lease, NameFilter, NameFilters, NameInstead, Networks, Observation, OtherSlot, OtherState,
+    PluginActivity, PluginOnDisk, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence,
+    Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress,
+    Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -186,6 +186,26 @@ async fn the_hal_gets_the_whole_internet_off_area() {
 }
 
 #[tokio::test]
+async fn the_hal_gets_the_whole_name_filters_area_with_a_list_of_a_million_names() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+    let names: Vec<String> = (0..1_000_000).map(|n| format!("site-{n:07}.example.com")).collect();
+    let desired = NameFilters {
+        filters: vec![NameFilter {
+            groups: vec!["kids".into()],
+            refused: names.join("\n"),
+            allowed: vec!["ok.example.com".into()],
+            instead: vec![NameInstead { names: vec!["example.org".into()], by: "safe.example.org".into() }],
+            unreachable: vec!["192.0.2.53".into()],
+        }],
+    };
+
+    served.client().apply_name_filters(desired.clone()).await.unwrap();
+
+    assert!(mock.name_filters() == Some(desired), "it comes as it was sent");
+}
+
+#[tokio::test]
 async fn the_hal_gets_the_alarm_that_wakes_the_core() {
     let mock = MockHal::new();
     let served = Served::start(mock.clone());
@@ -243,6 +263,7 @@ async fn the_hal_gets_the_whole_reachability_area() {
                 internet: true,
                 management: true,
                 captive: false,
+                sites: false,
             },
             AccessGroup {
                 id: "setup".into(),
@@ -251,6 +272,7 @@ async fn the_hal_gets_the_whole_reachability_area() {
                 internet: false,
                 management: true,
                 captive: true,
+                sites: false,
             },
         ],
         default_group: "setup".into(),
@@ -386,6 +408,7 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
     let heard = |addresses: &[(&str, u32)]| {
         Observation::heard(Heard {
             addresses: addresses.iter().map(|(address, port)| HeardAddress::on_port(*address, *port)).collect(),
+            box_address: None,
         })
     };
     let mock = MockHal::new();
@@ -405,9 +428,10 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
 }
 
 #[tokio::test]
-async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port() {
+async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port_and_the_boxs_own_address_with_it() {
     let heard = Observation::heard(Heard {
         addresses: vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_wifi("02:00:00:00:00:05")],
+        box_address: Some("02:00:00:00:00:fe".into()),
     });
     let mock = MockHal::new();
     mock.report(heard.clone());
@@ -422,7 +446,7 @@ async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port() {
         serde_json::json!({ "heard": { "addresses": [
             { "hardware_address": "02:00:00:00:00:01", "port": 2 },
             { "hardware_address": "02:00:00:00:00:05" },
-        ] } }),
+        ], "box_address": "02:00:00:00:00:fe" } }),
         "on the wire"
     );
 }
@@ -447,10 +471,14 @@ async fn a_core_that_connects_asks_whom_the_hal_heard_so_far_across_the_socket_n
     assert_eq!(served.client().heard_now().await.unwrap(), Heard::default(), "nobody before it listens");
 
     let addresses = vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_port("02:00:00:00:00:15", 3)];
-    mock.report(Observation::heard(Heard { addresses: addresses[..1].to_vec() }));
-    mock.report(Observation::heard(Heard { addresses: addresses.clone() }));
+    mock.report(Observation::heard(Heard { addresses: addresses[..1].to_vec(), ..Heard::default() }));
+    mock.report(Observation::heard(Heard { addresses: addresses.clone(), ..Heard::default() }));
 
-    assert_eq!(served.client().heard_now().await.unwrap(), Heard { addresses }, "the latest report");
+    assert_eq!(
+        served.client().heard_now().await.unwrap(),
+        Heard { addresses, ..Heard::default() },
+        "the latest report"
+    );
 }
 
 #[tokio::test]
@@ -1277,6 +1305,26 @@ async fn each_devices_byte_counts_cross_the_socket_with_its_group() {
 
     assert_eq!(served.client().device_counters().await.unwrap(), devices);
     assert_eq!(mock.calls(), vec![Call::DeviceCounters]);
+}
+
+#[tokio::test]
+async fn what_devices_carried_to_and_from_each_server_crosses_the_socket_once() {
+    let carried = |server: &str| ServerCounters {
+        hardware_address: "02:00:00:00:00:01".into(),
+        group: "home".into(),
+        server: server.into(),
+        sent_bytes: 1_000,
+        received_bytes: u64::from(u32::MAX) * 1_000,
+    };
+    let mock = MockHal::new();
+    let servers = [carried("www.example.com"), carried("192.0.2.1")];
+    servers.iter().for_each(|s| mock.carry(s.clone()));
+    let served = Served::start(mock.clone());
+    let client = served.client();
+
+    assert_eq!(client.server_counters().await.unwrap(), servers);
+    assert_eq!(client.server_counters().await.unwrap(), []);
+    assert_eq!(mock.calls(), vec![Call::ServerCounters, Call::ServerCounters]);
 }
 
 #[tokio::test]

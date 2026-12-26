@@ -142,9 +142,19 @@ pub fn infrastructure(
         .collect()
 }
 
+/// Whether the appliance adopted this access point and sets its Wi-Fi to put each device on its group's
+/// VLAN, as every unit of its model can (#434).
+fn wifi_by_group(state: &State, seen: &SeenInfrastructure, catalog: &Catalog) -> bool {
+    crate::adoption::adopted(state, &seen.id, &seen.hardware_address).is_some()
+        && catalog
+            .wifi_capabilities(seen.model.as_deref())
+            .is_some_and(|(_, wifi)| wifi.group_vlans == crate::adoption::FeatureSupport::Supported)
+}
+
 /// The plan for the wiring ([`plan::plan`]): for each switch and access point the owner trusted
-/// (reported), but those in the Black hole, whether it has asked the appliance's RADIUS server, and
-/// whether a device connected on it while it never had; every access group's group VLAN and the
+/// (reported), but those in the Black hole, whether it has asked the appliance's RADIUS server (or its
+/// Wi-Fi is set by group without, [`wifi_by_group`]), and whether a device connected on it while it
+/// never had; every access group's group VLAN and the
 /// Infrastructure network's, in order; the Infrastructure network; the appliance's address there
 /// (on the LAN until it is picked), where its RADIUS server answers, and the secret; and the anomalies
 /// the owner accepted.
@@ -173,7 +183,7 @@ pub fn plan(
         .map(|seen| Reported {
             id: seen.id.clone(),
             kind: seen.kind,
-            asked_radius: asked.contains_key(&seen.id),
+            places_devices: asked.contains_key(&seen.id) || wifi_by_group(state, seen, catalog),
             connected_unasked: seen.connected_unasked.is_some(),
             mac_authentication: from_mac_auth(catalog.mac_authentication(seen.model.as_deref())),
         })
@@ -378,6 +388,7 @@ pub fn wiring(
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),
         heard: &heard,
+        box_address: ports.box_address.as_deref(),
         speeds: &ports.speeds,
         online: &ports.answers_on.keys().cloned().collect(),
         devices,

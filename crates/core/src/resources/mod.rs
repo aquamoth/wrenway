@@ -12,10 +12,12 @@ mod icons;
 mod infrastructure;
 mod jobs;
 mod links;
+mod open_door;
 mod plugins;
 mod revisions;
 mod schedules;
 mod setup;
+mod sites;
 mod speed_tests;
 mod system;
 mod traffic;
@@ -37,17 +39,20 @@ pub use icons::{UploadedIcon, UploadedIconStatus};
 pub use infrastructure::{
     Adoption, AdoptionState, Check, CheckFailure, CheckReason, DeviceUpgrade, HandSetup, Infrastructure,
     InfrastructureStatus, MacAuthentication, NewerFirmware, Port, PortRole, PortsStatus, RadioStatus, Spec as ItemSpec,
-    UntestedAdoption, UntestedKind, WifiCapabilities, WifiFeatureSupport,
+    WifiCapabilities, WifiFeatureSupport,
 };
 pub use jobs::{InstallPhase, Job, JobId, JobKind, JobState, JobStatus, JobStep, Progress};
 pub use links::{ItemPort, Link, LinkSource, LinkStatus, Separation};
+pub use open_door::{OpenDoor, OpenDoorSpec, OpenDoorStatus};
 pub use plugins::{
-    Plugin, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays, PluginSetting, PluginSettingKind,
-    PluginSpec, PluginStage, PluginStatus, PluginStep, PluginSuccessor, PluginUndone, PluginUndoneWhy, PluginWait,
+    Plugin, PluginFilter, PluginFilterStage, PluginHealth, PluginLink, PluginOffers, PluginOption, PluginSays,
+    PluginSetting, PluginSettingKind, PluginSpec, PluginStage, PluginStatus, PluginStep, PluginSuccessor, PluginUndone,
+    PluginUndoneWhy, PluginWait,
 };
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};
+pub use sites::{DomainUsed, SiteDevice, SiteUsed, SitesPeriod, SitesUsed};
 pub use speed_tests::{
     INTERNET, SPEED_SERVER, SpeedResult, SpeedRun, SpeedTest, SpeedTestCannot, SpeedTestPhase, SpeedTestStatus,
 };

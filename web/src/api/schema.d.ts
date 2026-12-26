@@ -328,6 +328,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{id}/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read which sites a device used in a day, a week or a month, and for how long. Counted while it is in
+         *     an access group with `count_sites` on, and kept for a year: minutes and bytes by the day, never a page
+         *     or a time of day. Only the root account may.
+         */
+        get: operations["device_sites"];
+        put?: never;
+        post?: never;
+        /** Erase everything kept of which sites a device used, in whichever group. Only the root account may. */
+        delete: operations["erase_device_sites"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/devices/{id}/split": {
         parameters: {
             query?: never;
@@ -478,7 +500,8 @@ export interface paths {
          * Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in
          *     the order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked
          *     as for any group, unless the request gives them. Its devices reach each other and the internet,
-         *     with no throttle, and the appliance's management only once its management access is turned on.
+         *     with no throttle, and other groups and the appliance's management only as its spec allows. Home may
+         *     connect to it (`reaches`) from the start.
          *     It applies at once, and every live subscriber hears it.
          */
         post: operations["create_group"];
@@ -509,13 +532,38 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change what people set for an access group, such as its name, or its subnet and VLAN ID. It
-         *     applies at once, and every live subscriber hears the group as it is now. Visitors and Untrusted
+         * Change what people set for an access group, such as its name, what it may connect to, or its subnet
+         *     and VLAN ID. It applies at once, and every live subscriber hears the group as it is now. What it may no
+         *     longer connect to is cut off at once, open connections included. Visitors and Untrusted
          *     keep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves
          *     the group's devices to it: a device alone on one of the box's ports at once, any other at its next
          *     renewal.
          */
         patch: operations["update_group"];
+        trace?: never;
+    };
+    "/api/v1/groups/{id}/sites": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read which sites an access group's devices used, while they were in it, in a day, a week or a month,
+         *     and for how long. Counted while the group's `count_sites` is on. Only the root account may.
+         */
+        get: operations["group_sites"];
+        put?: never;
+        post?: never;
+        /**
+         * Erase everything kept of which sites an access group's devices used while they were in it. Only the
+         *     root account may.
+         */
+        delete: operations["erase_group_sites"];
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/groups/{id}/traffic": {
@@ -678,8 +726,6 @@ export interface paths {
          * Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by
          *     hand. Offered for a trusted device reached by cable whose model has a registered driver and is
          *     at its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).
-         *     Models or firmware not yet tested carry `status.adoption.untested` and require
-         *     `{ "confirm_untested": true }`.
          * @description It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step
          *     (`status.steps`, `status.step`, `status.step_label`), committing only once the device answers
          *     on the management network. A step that fails stops it with why (`status.error`) and recovers
@@ -687,8 +733,8 @@ export interface paths {
          *     (`GET /infrastructure/{id}/admin-password`), and checks it.
          *
          *     **Try again** (#258): where the last adoption failed after it changed the device
-         *     (`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label
-         *     password needed: a step `resume` ("Sign in again") signs in with the admin password that
+         *     (`status.adoption.retry`), the same request picks it up where it failed, no label password
+         *     needed: a step `resume` ("Sign in again") signs in with the admin password that
          *     adoption set, wherever the router knew the device, and the steps it finds done on the device are
          *     skipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't
          *     recognise, or a step that may have run be neither readable nor safe to repeat, it stops there and
@@ -891,6 +937,52 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/open-door": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the open door, while one is open: which access group it is open to, how long is left, and who
+         *     it let in. The live topic `open_door` follows it.
+         */
+        get: operations["get_open_door"];
+        put?: never;
+        /**
+         * Open the door to an access group for five minutes: each device nobody has seen before that joins the
+         *     network meanwhile goes straight into that group, as a revision by whoever opened the door. Show the
+         *     household's Wi-Fi code once this answers. One open already closes, to the same group too. Anyone
+         *     who may move a device may open it.
+         */
+        post: operations["open_the_door"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/open-door/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Close a door: a new device lands in Untrusted again. The devices it let in stay. It answers the
+         *     same when that door is closed already; one opened after it stays open.
+         */
+        delete: operations["close_the_door"];
         options?: never;
         head?: never;
         patch?: never;
@@ -1831,8 +1923,6 @@ export interface components {
         };
         /** @description Optional body for `POST /infrastructure/{id}/adopt`. */
         AdoptRequest: {
-            /** @description Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set). */
-            confirm_untested?: boolean;
             /**
              * @description The password on the device's label, for a model whose adoption asks for it
              *     (`status.adoption.asks_label_password`). Used once, to sign in; never kept.
@@ -1887,7 +1977,6 @@ export interface components {
              */
             sets_poe?: boolean;
             state: components["schemas"]["AdoptionState"];
-            untested?: components["schemas"]["UntestedAdoption"] | null;
             upgrade?: components["schemas"]["DeviceUpgrade"] | null;
             /**
              * @description The user the admin password the router gives it signs in as, on its own settings page:
@@ -2341,6 +2430,41 @@ export interface components {
                  */
                 id: string;
                 status: components["schemas"]["LinkStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
+        CollectionEvent_OpenDoor: {
+            items: {
+                /**
+                 * @description Which door it is. Closing it names it, so a client never closes one opened after its own.
+                 * @example 1
+                 */
+                id: string;
+                spec: components["schemas"]["OpenDoorSpec"];
+                status: components["schemas"]["OpenDoorStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /**
+             * @description The open door: while it is open, a device nobody has seen before that joins the network goes
+             *     straight into the access group it is open to, instead of Untrusted. A client opens it while it
+             *     shows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after
+             *     five minutes, and only one is open at a time.
+             *
+             *     A device the appliance knew before stays in its group. So does one the door let in, once the door
+             *     is closed: it is a device in that group like any other.
+             */
+            item: {
+                /**
+                 * @description Which door it is. Closing it names it, so a client never closes one opened after its own.
+                 * @example 1
+                 */
+                id: string;
+                spec: components["schemas"]["OpenDoorSpec"];
+                status: components["schemas"]["OpenDoorStatus"];
             };
             /** @enum {string} */
             kind: "changed";
@@ -2957,6 +3081,15 @@ export interface components {
             /** @enum {string} */
             resource: "firmware";
         };
+        /** @description One of a service's domains, and its part of what the service carried. */
+        DomainUsed: {
+            /** @example googlevideo.com */
+            domain: string;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+        };
         /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
         Download: {
             /** @example otter-maple-canyon-ember-417 */
@@ -3133,6 +3266,11 @@ export interface components {
         /** @description What people set for an access group. */
         GroupSpec: {
             /**
+             * @description Whether the appliance counts which sites its devices use, and for how long (`GET
+             *     /groups/{id}/sites`). Off until someone turns it on.
+             */
+            count_sites: boolean;
+            /**
              * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
              *     as `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,
              *     the web UI shows its built-in look.
@@ -3140,8 +3278,14 @@ export interface components {
              */
             icon?: string | null;
             /**
+             * @description Whether its devices may reach the internet. Every group's may from the start but the Black
+             *     hole's, which never do.
+             */
+            internet: boolean;
+            /**
              * @description Management access: whether its devices may reach the appliance's management (the web UI,
-             *     the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
+             *     the API), and the switches and access points. Only Home has it from the start; the Black hole
+             *     never does, and some group always does.
              */
             management: boolean;
             /**
@@ -3155,6 +3299,18 @@ export interface components {
              *     in it.
              */
             paused: boolean;
+            /**
+             * @description The other access groups whose devices its devices may open connections to, by id. It works one
+             *     way: answers always come back, but a group named here opens connections to this one only when
+             *     its own `reaches` names it. Its own id is never here, nor the Black hole's, which nobody
+             *     reaches. From the start Home may connect to every group, one made later included, and no other
+             *     group to any.
+             * @example [
+             *       "visitors",
+             *       "untrusted"
+             *     ]
+             */
+            reaches: string[];
             /**
              * @description Its group subnet, technical: the subnet the appliance's DHCP server hands its devices
              *     addresses from, by their hardware address, from Activate on, with the appliance on its first
@@ -3177,6 +3333,12 @@ export interface components {
         /** @description A change to an access group's spec, as a client writes it. A field left out stays as it is. */
         GroupSpecPatch: {
             /**
+             * @description `true` has the appliance count which sites the group's devices use, `false` stops it: what was
+             *     counted stays until it is a year old, or erased. Every group's but the Black hole's, which
+             *     reaches nothing.
+             */
+            count_sites?: boolean | null;
+            /**
              * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
              *     letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
              *     at most; or `upload:` and the hash `POST /icons` answered for an image uploaded (refused with
@@ -3188,11 +3350,15 @@ export interface components {
              */
             icon?: string | null;
             /**
-             * @description `false` turns the group's management access off, `true` on: Home's, and that of a group an
-             *     owner created, which has none when it is created. Visitors and Untrusted keep their rules, and
-             *     the Black hole reaches nothing; for them only the value they have is taken. After Activate
-             *     this is a risky change: it reverts in 90 seconds unless it is confirmed
-             *     (`/changesets/pending`).
+             * @description `false` keeps the group's devices off the internet, `true` lets them on it again. For the Black
+             *     hole only `false` is taken (`black_hole`).
+             */
+            internet?: boolean | null;
+            /**
+             * @description `false` turns the group's management access off, `true` on. The Black hole reaches nothing, so
+             *     for it only `false` is taken (`black_hole`), and the last group that has it keeps it
+             *     (`last_management`). After Activate this is a risky change: it reverts in 90 seconds unless it
+             *     is confirmed (`/changesets/pending`).
              */
             management?: boolean | null;
             /**
@@ -3205,6 +3371,17 @@ export interface components {
              *     Untrusted included.
              */
             paused?: boolean | null;
+            /**
+             * @description The other access groups its devices may open connections to, all of them, by id: one left out
+             *     loses what was open too. The group's own id is taken and left out, since that isn't anyone's to
+             *     change. An id that names no group is refused (`no_such_group`), and so is the Black hole's, and
+             *     any for the Black hole itself (`black_hole`).
+             * @example [
+             *       "visitors",
+             *       "untrusted"
+             *     ]
+             */
+            reaches?: string[] | null;
             /**
              * @description A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in
              *     `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, from `/8` to `/30`) that overlaps neither
@@ -3844,12 +4021,16 @@ export interface components {
         };
         /**
          * @description A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a
-         *     change to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out
-         *     is a household group's: no management access, not paused, and a subnet and VLAN ID the appliance
-         *     picks.
+         *     change to a group may (what it may connect to, its subnet and VLAN ID, a pause, its icon). What it leaves
+         *     out: it may connect to the internet but to no other group nor to the management, it isn't paused, and the
+         *     appliance picks its subnet and VLAN ID.
          */
         NewGroup: {
             spec: components["schemas"]["GroupSpecPatch"];
+        };
+        /** @description Which access group to open the door to. */
+        NewOpenDoor: {
+            spec: components["schemas"]["OpenDoorSpec"];
         };
         /** @description An override of one block of a schedule: what to do to which block. */
         NewOverride: {
@@ -3903,6 +4084,50 @@ export interface components {
              * @example 342
              */
             stops_in_seconds?: number | null;
+        };
+        /**
+         * @description The open door: while it is open, a device nobody has seen before that joins the network goes
+         *     straight into the access group it is open to, instead of Untrusted. A client opens it while it
+         *     shows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after
+         *     five minutes, and only one is open at a time.
+         *
+         *     A device the appliance knew before stays in its group. So does one the door let in, once the door
+         *     is closed: it is a device in that group like any other.
+         */
+        OpenDoor: {
+            /**
+             * @description Which door it is. Closing it names it, so a client never closes one opened after its own.
+             * @example 1
+             */
+            id: string;
+            spec: components["schemas"]["OpenDoorSpec"];
+            status: components["schemas"]["OpenDoorStatus"];
+        };
+        /** @description What the door opens to. */
+        OpenDoorSpec: {
+            /**
+             * @description The access group a new device goes into, by its id: any but `untrusted` and `black_hole`.
+             * @example visitors
+             */
+            group: string;
+        };
+        OpenDoorStatus: {
+            /**
+             * @description The devices it let in, by their ids, oldest first. One of them may be in another access group by
+             *     now, or forgotten.
+             * @example [
+             *       "7"
+             *     ]
+             */
+            let_in: string[];
+            /** @description Who opened it, and so who let each device in, as History says. */
+            opened_by: components["schemas"]["Author"];
+            /**
+             * Format: int64
+             * @description How many seconds are left until it closes by itself, as this is sent.
+             * @example 300
+             */
+            seconds_left: number;
         };
         /**
          * @description One change in a changeset: what one single write does, with what it names (the path's id) and
@@ -4085,6 +4310,30 @@ export interface components {
             spec: components["schemas"]["PluginSpec"];
             status: components["schemas"]["PluginStatus"];
         };
+        /** @description The names a plugin has the router refuse some access groups. */
+        PluginFilter: {
+            /**
+             * Format: date-time
+             * @description When the oldest of those lists was fetched; null while the router has none.
+             * @example 2030-01-07T03:00:00Z
+             */
+            fetched: string | null;
+            /**
+             * @description The ids of the access groups whose devices are refused them.
+             * @example [
+             *       "children"
+             *     ]
+             */
+            groups: string[];
+            /**
+             * @description How many names are on the lists that hold now.
+             * @example 316000
+             */
+            names: number;
+            stage: components["schemas"]["PluginFilterStage"];
+        };
+        /** @enum {string} */
+        PluginFilterStage: "off" | "fetching" | "not_fetched" | "taking_effect" | "on" | "not_taken";
         /** @enum {string} */
         PluginHealth: "well" | "attention" | "problem";
         /** @description A link a plugin gives, always `https`. Show `host` beside it: where it leads is the plugin's word. */
@@ -4183,6 +4432,7 @@ export interface components {
         PluginStatus: {
             /** @description The version whose update didn't work, so that `version` runs again: until a newer one has. */
             failed: string | null;
+            filter: components["schemas"]["PluginFilter"] | null;
             /**
              * @description Its name, as people read it: its id while the router knows no other.
              * @example Example
@@ -4784,6 +5034,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_SpeedTest"] & {
             /** @enum {string} */
             topic: "speed_tests";
+        }) | (components["schemas"]["CollectionEvent_OpenDoor"] & {
+            /** @enum {string} */
+            topic: "open_door";
         }) | {
             /**
              * Format: int64
@@ -4853,6 +5106,87 @@ export interface components {
             handoff?: string | null;
             /** @example otter-maple-canyon-ember-417 */
             password?: string | null;
+        };
+        /** @description How much one device used a site. */
+        SiteDevice: {
+            device: components["schemas"]["DeviceId"];
+            /** Format: int32 */
+            minutes: number;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+        };
+        /** @description How much one site was used. */
+        SiteUsed: {
+            /**
+             * @description For an access group, each device that used it, the longest first; one forgotten since is left
+             *     out. Empty for a device.
+             */
+            devices: components["schemas"]["SiteDevice"][];
+            /** @description The service's domains that were used, what carried the most first. Empty for a domain. */
+            domains: components["schemas"]["DomainUsed"][];
+            /**
+             * Format: int32
+             * @description How many minutes it was used; for an access group, each device's together.
+             */
+            minutes: number;
+            /**
+             * @description What it is called: a service's name, or the domain itself.
+             * @example YouTube
+             */
+            name: string;
+            /** Format: int64 */
+            received_bytes: number;
+            /** Format: int64 */
+            sent_bytes: number;
+            /**
+             * @description A well-known service's id, such as `youtube`, or a domain, such as `example.com`: only a domain has
+             *     a dot.
+             * @example youtube
+             */
+            site: string;
+        };
+        /**
+         * @description How long a [`SitesUsed`] covers.
+         * @enum {string}
+         */
+        SitesPeriod: "day" | "week" | "month";
+        /**
+         * @description Which sites a device, or an access group's devices, used in a day, a week or a month, in the
+         *     appliance's time zone, and for how long.
+         */
+        SitesUsed: {
+            /**
+             * Format: date
+             * @description The period's first day.
+             * @example 2030-01-07
+             */
+            from: string;
+            /**
+             * Format: date
+             * @description The first day anything is kept of, of any period: a year ago at most. Null while there is
+             *     nothing.
+             * @example 2029-11-20
+             */
+            kept_since?: string | null;
+            /** @description Everything else together: adverts, servers without a name, and sites used for less. */
+            other: components["schemas"]["Amount"];
+            period: components["schemas"]["SitesPeriod"];
+            /** @description Each site that was used for a minute at least on one of its days, the longest used first. */
+            sites: components["schemas"]["SiteUsed"][];
+            /**
+             * Format: date
+             * @description The appliance's day as it answered.
+             * @example 2030-01-10
+             */
+            today: string;
+            /**
+             * Format: date
+             * @description The day after its last.
+             * @example 2030-01-14
+             */
+            until: string;
         };
         /** @description What a test measured. */
         SpeedResult: {
@@ -5024,7 +5358,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans" | "speed_tests";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans" | "speed_tests" | "open_door";
         /**
          * @description Traffic over time, for a live chart: how much was sent and received in each slice of time, from
          *     the first the appliance counted until `now`. Slices are short lately and longer the older they
@@ -5064,20 +5398,6 @@ export interface components {
             /** @description Bytes sent to the internet; on a port, bytes the port sent. */
             sent_bytes: number[];
         };
-        /** @description Warning for an untested model or firmware offered with an explicit go-ahead. */
-        UntestedAdoption: {
-            kind: components["schemas"]["UntestedKind"];
-            /**
-             * @description Plain one-line warning for the owner.
-             * @example Untested firmware (V2.80): adopt anyway, or set it up by hand.
-             */
-            warning: string;
-        };
-        /**
-         * @description Why an offered adoption is untested and needs an explicit go-ahead.
-         * @enum {string}
-         */
-        UntestedKind: "untested_model" | "untested_firmware";
         /** @description Which upgrade file to upgrade from. */
         Upgrade: {
             /**
@@ -6234,6 +6554,127 @@ export interface operations {
             };
         };
     };
+    device_sites: {
+        parameters: {
+            query: {
+                /** @description A day, a week from Monday, or a calendar month. */
+                period: "day" | "week" | "month";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitesUsed"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    erase_device_sites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is erased */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
     split_device: {
         parameters: {
             query?: never;
@@ -6606,7 +7047,7 @@ export interface operations {
                     "application/json": components["schemas"]["Group"];
                 };
             };
-            /** @description It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`) */
+            /** @description It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole (`black_hole`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -6724,8 +7165,129 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
+            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
             422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    group_sites: {
+        parameters: {
+            query: {
+                /** @description A day, a week from Monday, or a calendar month. */
+                period: "day" | "week" | "month";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The group's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SitesUsed"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    erase_group_sites: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The group's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is erased */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -7060,7 +7622,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Optional confirmation for an untested model or firmware, and the password on its label where it asks for one */
+        /** @description The password on its label, where it asks for one */
         requestBody?: {
             content: {
                 "application/json": components["schemas"]["AdoptRequest"] | null;
@@ -7093,7 +7655,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
+            /** @description It isn't offered for adoption (`not_adoptable`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7387,6 +7949,115 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_open_door: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenDoor"];
+                };
+            };
+            /** @description None is open (`no_open_door`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    open_the_door: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewOpenDoor"];
+            };
+        };
+        responses: {
+            /** @description It is open */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpenDoor"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router isn't set up yet (`not_activated`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no such group (`no_such_group`), it is Untrusted or the Black hole (`no_door_there`), or the appliance can't reach its hardware right now (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    close_the_door: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The door's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description It is closed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -5,8 +5,8 @@ use std::{collections::BTreeMap, net::Ipv4Addr, time::Duration};
 use serde_json::json;
 use tokio::net::TcpListener;
 use wrenway_adoption::{
-    AdoptionPlan, Catalog, Credentials, Driver, DriverCheckReason, MacAuthSupport, ModelSupport, PortVlans, Reach,
-    ReadAuth, ReadPort, Resumed, Timing, WebPorts,
+    AdoptionPlan, Catalog, Credentials, Driver, DriverCheckReason, MacAuthSupport, MovedStation, PlacedStation,
+    PortVlans, RadiusServer, Reach, ReadAuth, ReadPort, Resumed, Timing, WebPorts,
 };
 use wrenway_fakes::openwrt::{Fault, OpenWrt as Fake, REVISION, VERSION};
 
@@ -113,15 +113,15 @@ fn manifest_declares_switch_and_ap_profiles_with_wifi_capabilities() {
     let catalog = Catalog::from_manifests(vec![driver.manifest()]);
     let (manifest, switch) = catalog.lookup_for_kind(DeviceKind::Switch, Some(MODEL_SWITCH)).unwrap();
     assert_eq!(manifest.admin_user.as_deref(), Some("root"));
-    assert_eq!(switch.support(Some("25.12.6 (r33311-981c978eff)"), false), ModelSupport::Confirmed);
-    assert_eq!(switch.support(Some("24.10.4 (r28959-29397011cc)"), false), ModelSupport::UntestedFirmware);
+    assert!(switch.tested_with("25.12.6 (r33311-981c978eff)"));
+    assert!(!switch.tested_with("24.10.4 (r28959-29397011cc)"));
     assert_eq!(switch.steps.len(), 6);
     assert!(!switch.steps.iter().any(|s| s.id == "snmp"), "OpenWrt declares no SNMP step");
     assert_eq!(catalog.mac_authentication(Some(MODEL_SWITCH)), MacAuthSupport::Unsupported);
     assert_eq!(catalog.mac_authentication(Some(MODEL_AP)), MacAuthSupport::Unknown);
     assert!(catalog.wifi_capabilities(Some(MODEL_SWITCH)).is_none());
     let (_, wifi) = catalog.wifi_capabilities(Some(MODEL_AP)).unwrap();
-    assert_eq!(wifi.group_vlans, FeatureSupport::DependsOnDevice);
+    assert_eq!(wifi.group_vlans, FeatureSupport::Supported);
     assert_eq!(wifi.fast_handover, FeatureSupport::DependsOnDevice);
     assert!(wifi.restores_hand_edits);
     assert!(wifi.reads_clients);
@@ -825,6 +825,151 @@ async fn router_socket_joins_the_lan_and_only_the_observed_uplink_is_trusted() {
         assert!(reading.vlans.unwrap()[&5].tagged.contains(&10));
         assert_eq!(device.running("network", "wrenway_vlan10", "ports"), Some(json!(["lan4:t", "wan:t"])));
     }
+}
+
+// --- The shared Wi-Fi, by group (#434) -----------------------------------------------------------
+
+const PHONE: &str = "02:00:00:00:00:51";
+const TABLET: &str = "02:00:00:00:00:52";
+
+/// The shared Wi-Fi with the groups' VLANs 10, 20 and 30, Untrusted's 30, and each of `placed` on its.
+fn house(placed: &[(&str, u16)]) -> HouseholdWifi {
+    let stations = placed.iter().map(|(mac, vlan)| PlacedStation { hardware_address: mac.to_string(), vlan: *vlan });
+    HouseholdWifi {
+        name: "Example Home".into(),
+        password: "an-example-password".into(),
+        active: true,
+        group_vlans: vec![10, 20, 30],
+        radius: Some(RadiusServer { address: Ipv4Addr::new(192, 0, 2, 1), secret: "an-example-secret".into() }),
+        stations: stations.collect(),
+        default_vlan: Some(30),
+        moved_stations: vec![],
+    }
+}
+
+/// An adopted access point whose Wi-Fi isn't set yet, and how it is reached.
+async fn an_access_point() -> (Bench, Reach) {
+    let bench = bench().await;
+    bench.device.lay_out_as_an_access_point();
+    bench.device.set_root_password(PASSWORD);
+    let reach = pinned(&bench.device);
+    (bench, reach)
+}
+
+async fn set(bench: &Bench, reach: &Reach, house: &HouseholdWifi) -> WifiApplied {
+    bench.driver.configure_wifi(reach, PASSWORD, house).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn with_the_factory_wpad_each_station_is_put_on_its_groups_vlan_by_wifi_station_and_any_other_on_untrusteds() {
+    let (bench, reach) = an_access_point().await;
+    let network = |option: &str| bench.device.running("wireless", "default_radio0", option);
+
+    let applied = set(&bench, &reach, &house(&[(TABLET, 20), (PHONE, 10)])).await;
+
+    assert_eq!(applied, WifiApplied { changed: true, group_vlans: true, fast_handover: true });
+    assert_eq!(bench.device.names("wireless", "wifi-station"), ["ww_s10", "ww_s20"]);
+    assert_eq!(bench.device.running("wireless", "ww_s10", "mac"), Some(json!([PHONE])));
+    assert_eq!(bench.device.running("wireless", "ww_s10", "vid"), Some(json!("10")));
+    assert_eq!(bench.device.running("wireless", "ww_s10", "key"), Some(json!("an-example-password")));
+    assert_eq!(bench.device.running("wireless", "ww_s20", "mac"), Some(json!([TABLET])));
+    assert_eq!([network("macfilter"), network("maclist"), network("hostapd_bss_options")], [None, None, None]);
+    assert_eq!((network("network"), network("dynamic_vlan")), (Some(json!("ww30")), Some(json!("1"))));
+    assert_eq!(network("auth_server"), None, "it has no RADIUS client");
+    assert_eq!(bench.device.names("wireless", "wifi-vlan"), ["ww0_10", "ww0_20"]);
+    assert_eq!(bench.device.running("wireless", "ww0_10", "network"), Some(json!(["ww10"])));
+    assert_eq!(bench.device.running("network", "ww_bridge30", "ports"), Some(json!(["br-lan.30"])));
+    assert!(bench.driver.read(&reach, &adopted_creds(PASSWORD)).await.reading.unwrap().wifi_by_group);
+}
+
+#[tokio::test]
+async fn the_station_sections_change_only_as_a_device_moves_and_take_off_only_the_moved_station_without_a_ban() {
+    let (bench, reach) = an_access_point().await;
+    set(&bench, &reach, &house(&[(PHONE, 10), (TABLET, 20)])).await;
+
+    assert!(!set(&bench, &reach, &house(&[(TABLET, 20), (PHONE, 10)])).await.changed, "the same devices");
+    let untrusted_too = house(&[(PHONE, 10), (TABLET, 20), ("02:00:00:00:00:53", 30), ("02:00:00:00:00:54", 99)]);
+    assert!(!set(&bench, &reach, &untrusted_too).await.changed, "a new one in Untrusted changes nothing");
+
+    let mut moved = house(&[(PHONE, 20), (TABLET, 20)]);
+    moved.moved_stations = vec![MovedStation { hardware_address: PHONE.into(), ban_ms: 30_000 }];
+    assert!(set(&bench, &reach, &moved).await.changed);
+    assert_eq!(bench.device.names("wireless", "wifi-station"), ["ww_s20"], "empty group section removed");
+    assert_eq!(bench.device.running("wireless", "ww_s20", "mac"), Some(json!([PHONE, TABLET])));
+    assert!(
+        bench.device.log().contains(&format!("hostapd.radio0-ap0 del_client {PHONE} ban 0")),
+        "only the moved station is deauthenticated, with no ban: {:?}",
+        bench.device.log()
+    );
+
+    set(&bench, &reach, &house(&[])).await;
+    assert!(bench.device.names("wireless", "wifi-station").is_empty(), "UCI takes no empty list");
+}
+
+#[tokio::test]
+async fn an_access_point_migrating_from_maclist_cleans_up_the_old_options() {
+    let (bench, reach) = an_access_point().await;
+    let network = |option: &str| bench.device.running("wireless", "default_radio0", option);
+    bench.device.set_running("wireless", "default_radio0", "macfilter", json!("allow"));
+    bench.device.set_running("wireless", "default_radio0", "maclist", json!([format!("{PHONE} 10")]));
+    bench.device.set_running("wireless", "default_radio0", "hostapd_bss_options", json!(["macaddr_acl=0"]));
+
+    assert!(set(&bench, &reach, &house(&[(PHONE, 10)])).await.changed);
+    assert_eq!([network("macfilter"), network("maclist"), network("hostapd_bss_options")], [None, None, None]);
+    assert_eq!(bench.device.names("wireless", "wifi-station"), ["ww_s10"]);
+}
+
+#[tokio::test]
+async fn an_access_point_that_kept_everyone_on_the_lan_is_set_by_group_and_a_group_that_goes_takes_its_vlan() {
+    let (bench, reach) = an_access_point().await;
+    // As the router set it before it could do without RADIUS.
+    for (option, value) in [("network", "ww1"), ("ssid", "Example Home"), ("key", "an-example-password")] {
+        bench.device.set_running("wireless", "default_radio0", option, json!(value));
+    }
+    bench.device.set_running("wireless", "radio0", "disabled", json!("0"));
+    let creds = adopted_creds(PASSWORD);
+    assert!(!bench.driver.read(&reach, &creds).await.reading.unwrap().wifi_by_group);
+
+    assert!(set(&bench, &reach, &house(&[(PHONE, 10)])).await.changed);
+    assert!(bench.driver.read(&reach, &creds).await.reading.unwrap().wifi_by_group);
+
+    let mut fewer = house(&[(PHONE, 10)]);
+    fewer.group_vlans = vec![10, 30];
+    set(&bench, &reach, &fewer).await;
+    assert_eq!(bench.device.names("wireless", "wifi-vlan"), ["ww0_10"]);
+}
+
+#[tokio::test]
+async fn without_untrusteds_vlan_nothing_is_set() {
+    let (bench, reach) = an_access_point().await;
+    let waiting = HouseholdWifi { default_vlan: None, ..house(&[(PHONE, 10)]) };
+
+    let why = bench.driver.configure_wifi(&reach, PASSWORD, &waiting).await.unwrap_err();
+
+    assert_eq!(why.to_string(), "waiting for group VLANs");
+    assert!(changes(&bench.device).is_empty());
+}
+
+#[tokio::test]
+async fn the_full_wpad_asks_radius_instead_and_takes_a_moved_station_off() {
+    let (bench, reach) = an_access_point().await;
+    let network = |option: &str| bench.device.running("wireless", "default_radio0", option);
+    set(&bench, &reach, &house(&[(PHONE, 10)])).await;
+    assert_eq!(bench.device.names("wireless", "wifi-station"), ["ww_s10"]);
+
+    // Installed by hand meanwhile.
+    bench.device.install(&["wpad-openssl"]);
+    let mut moved = house(&[(PHONE, 10)]);
+    moved.moved_stations = vec![MovedStation { hardware_address: PHONE.into(), ban_ms: 30_000 }];
+    set(&bench, &reach, &moved).await;
+
+    assert_eq!((network("auth_server"), network("dynamic_vlan")), (Some(json!("192.0.2.1")), Some(json!("2"))));
+    assert_eq!([network("macfilter"), network("maclist"), network("hostapd_bss_options")], [None, None, None]);
+    assert!(bench.device.names("wireless", "wifi-station").is_empty(), "wifi-station sections removed");
+    assert_eq!(network("network"), Some(json!("ww_discard")));
+    assert_eq!(bench.device.names("wireless", "wifi-vlan"), ["ww0_10", "ww0_20", "ww0_30"]);
+    assert!(bench.device.log().contains(&format!("hostapd.radio0-ap0 del_client {PHONE} ban 30000")));
+    assert!(!set(&bench, &reach, &house(&[(PHONE, 20)])).await.changed, "RADIUS knows where it is");
 }
 
 // --- Newer firmware (#416) ----------------------------------------------------------------------

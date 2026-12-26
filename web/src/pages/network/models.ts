@@ -1,7 +1,7 @@
 // How each hub's disc is drawn on the network map, and its front panel on its sheet (`faceOf`), by
 // its model: a known model in its own colours, anything else plainly. A model is known by the start of
 // what it says it is (`status.model`, such as "Example GS-8 8-port switch"), so one entry covers a
-// model's variants. The router is always the Wrenway logotype, whatever it says, and its panel purple.
+// model's variants. The router is always the Wrenway logo, whatever it says, and its panel purple.
 //
 // A new model is one entry in `MODELS`, and its front panel one in `FACES`. The example switches and
 // access point are the made-up models the hardware simulator answers as
@@ -12,16 +12,18 @@ export type Disc = {
   /** The disc's fill and outline. */
   fill: string
   stroke: string
-  /** A switch's arrows and its box's outline, its box, and its ports. */
+  /** A switch's arrows and its box's outline (the router's wren too), its box, and its ports. */
   ink: string
   box: string
   dots: string
+  /** The outline's width, 1 unless given. */
+  ring?: number
   /** An access point drawn as a puck: a ring round its waves. */
   puck?: boolean
 }
 
-/** The router: the logotype's purple (web/public/icon.svg), with a white W on it. */
-export const LOGO: Disc = { fill: '#9333ea', stroke: '#7e22ce', ink: '#ffffff', box: '#ffffff', dots: '#ffffff' }
+/** The router: the logo (web/public/icon.svg), a purple wren on its pale ground, in a purple ring. */
+export const LOGO: Disc = { fill: '#fbf4e6', stroke: '#9333ea', ink: '#9333ea', box: '#fbf4e6', dots: '#9333ea', ring: 2 }
 
 /** Anything the map knows no drawing of. */
 export const PLAIN: Disc = { fill: '#f1f5f9', stroke: '#94a3b8', ink: '#64748b', box: '#ffffff', dots: '#64748b' }
@@ -33,7 +35,7 @@ export const MODELS: Record<string, Disc> = {
   'Example AP': { ...PLAIN, fill: '#ffffff', puck: true },
 }
 
-/** How a hub's disc is drawn: the logotype for the router, its model's where it is known, else plainly. */
+/** How a hub's disc is drawn: the logo for the router, its model's where it is known, else plainly. */
 export function discOf(node: Pick<Node, 'kind' | 'model'>): Disc {
   if (node.kind === 'appliance') return LOGO
   const known = node.model && knownModel(node.model, MODELS)
@@ -43,7 +45,7 @@ export function discOf(node: Pick<Node, 'kind' | 'model'>): Disc {
 /** A hub's front panel, on its sheet: the body, its outline, a free port, and a free port's number. */
 export type Face = { body: string; stroke: string; port: string; label: string }
 
-/** The router's: a purple box, as the logotype. */
+/** The router's: a purple box, the logo's purple darkened. */
 export const ROUTER_FACE: Face = { body: '#4c1d95', stroke: '#2e1065', port: '#1e1b4b', label: '#ede9fe' }
 
 /** Anything the map knows no front panel of. */

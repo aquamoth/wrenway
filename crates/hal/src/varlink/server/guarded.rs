@@ -8,8 +8,8 @@ use futures_util::{FutureExt, StreamExt, stream::BoxStream};
 
 use crate::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
-    InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
-    SpeedProgress, UpgradeProgress,
+    InstallPhase, InternetOff, NameFilters, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
+    Reachability, Relay, ServerCounters, SpeedProgress, UpgradeProgress,
 };
 
 /// `Arc<dyn Hal>`, each call of which fails when the HAL panics in it. The observation stream ends
@@ -112,8 +112,16 @@ impl Hal for Guarded {
         guarded("the device counters", self.0.device_counters()).await
     }
 
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        guarded("the server counters", self.0.server_counters()).await
+    }
+
     async fn apply_internet_off(&self, desired: InternetOff) -> Result<(), HalError> {
         guarded("the internet off area", self.0.apply_internet_off(desired)).await
+    }
+
+    async fn apply_name_filters(&self, desired: NameFilters) -> Result<(), HalError> {
+        guarded("the name filters area", self.0.apply_name_filters(desired)).await
     }
 
     async fn apply_radius(&self, desired: Radius) -> Result<(), HalError> {

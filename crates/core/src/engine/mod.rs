@@ -22,7 +22,9 @@
 //! notice), `setup` (first boot and Activate), `accounts` (sessions and passwords), `system`
 //! (restart, the factory reset, the recovery, install, and the configuration file), `jobs` (the
 //! install's), `firmware` (upgrades), `releases` (the versions online, and the router updating itself
-//! at night), `device_firmware` (the adopted devices' newer firmware), `speed` (the speed tests),
+//! at night), `plugins`, `name_filters` (what plugins have some access groups refused),
+//! `device_firmware` (the adopted devices' newer firmware), `speed` (the speed tests),
+//! `door` (the open door, by which a new device goes straight into an access group),
 //! `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
 //! `readings` (reading the switches and access points over SNMP), `counting` (what everything sent and
 //! received) and `hal` (the HAL
@@ -63,7 +65,10 @@
 //!   running), held only to read or change them, never with another;
 //! - `plugins` holds two plain locks (what is known of the plugins, and what clients last heard of them),
 //!   held only to read or change them, never with another but `store`, which is taken first;
-//! - `speed` (a plain lock) guards the speed tests, held only to read or change them, never with another.
+//! - `name_filtering` holds a plain lock on the name filters made last, held while they are made again
+//!   from the lists on the disk, never with another;
+//! - `speed` (a plain lock) guards the speed tests, held only to read or change them, never with another;
+//! - `doors` (a plain lock) guards the open door, held only to read or change it, never with another.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
 //! off) is worked out from the last reading of the HAL's clock. The engine asks the HAL to wake it
@@ -91,6 +96,7 @@ mod adopting;
 mod changesets;
 mod counting;
 mod device_firmware;
+mod door;
 mod factory;
 mod firmware;
 mod floor_plans;
@@ -101,11 +107,13 @@ mod icons;
 mod jobs;
 mod locating;
 mod log;
+mod name_filters;
 mod plugins;
 mod readings;
 mod releases;
 mod resources;
 mod setup;
+mod sites;
 mod speed;
 mod system;
 #[cfg(test)]
@@ -121,6 +129,7 @@ pub use device_firmware::Timing as DeviceFirmwareTiming;
 pub use floor_plans::floor_plan_too_large;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
+pub use sites::COUNT_SITES_EVERY;
 pub use system::{Brought, Restored};
 pub use watching::{WATCH_EVERY, WATCH_LASTS};
 pub use wifi::WIFI_EVERY;
@@ -147,9 +156,9 @@ use crate::{
     resources::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, BuiltInRadio, ChangesetSpec,
         ConfirmWindow, Device, Firmware, FirmwareStatus, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId,
-        JobKind, JobState, JobStatus, Link, PortsReading, Preview, PreviewStatus, Progress, REVISIONS_PER_PAGE,
-        RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup, SpeedTest, System,
-        TrafficReading, Via, Wan, WanId, Wifi,
+        JobKind, JobState, JobStatus, Link, OpenDoor, PortsReading, Preview, PreviewStatus, Progress,
+        REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup,
+        SpeedTest, System, TrafficReading, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
@@ -230,6 +239,8 @@ pub enum Changed {
     FloorPlans(crate::resources::FloorPlans),
     /// Every speed test, as they are now: whenever any changed, as while one runs.
     SpeedTests(Vec<SpeedTest>),
+    /// The open door as it is now: it was opened, or let a device in, or `None` once it is closed.
+    OpenDoor(Option<OpenDoor>),
 }
 
 pub use crate::resources::{ACTIVATE_WITHIN, CONFIRM_WITHIN};
@@ -393,11 +404,20 @@ pub struct Engine {
     devices_changed: std::sync::atomic::AtomicUsize,
     /// The plugins (`plugins`).
     plugins: plugins::Plugins,
+    /// The names some access groups are refused ([`Engine::name_filters`]).
+    name_filtering: name_filters::NameFiltering,
     /// The floor plans (#419): kept in memory until the core says where
     /// ([`Engine::keeps_floor_plans_in`]).
     floor_plans: Mutex<crate::floor_plans::Kept>,
+    /// Which sites the devices used (#390): kept in memory until the core says where
+    /// ([`Engine::keeps_sites_in`]).
+    sites: Mutex<crate::sites::Kept>,
     /// The speed tests (`speed`).
     speed: Mutex<speed::Speed>,
+    /// The open door (`door`): in memory only, so a core that starts has none open.
+    doors: Mutex<door::Doors>,
+    /// Optional scrypt work factor override for exported configuration files (0 = production default).
+    configuration_work_factor: std::sync::atomic::AtomicU8,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -430,6 +450,9 @@ struct HalConnection {
     /// Where the HAL that went away last heard each hardware address, which the next one connects
     /// with ([`Ports::heard_before`]). In memory only.
     heard_before: Vec<wrenway_hal::HeardAddress>,
+    /// The box's own hardware address on the LAN, as the HAL that went away told it
+    /// ([`Ports::box_address`]). In memory only.
+    box_address: Option<String>,
 }
 
 impl Engine {
@@ -468,6 +491,7 @@ impl Engine {
                 placed: None,
                 why_moved: BTreeMap::new(),
                 heard_before: Vec::new(),
+                box_address: None,
             }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),
@@ -522,9 +546,19 @@ impl Engine {
             addresses: Mutex::new(None),
             devices_changed: std::sync::atomic::AtomicUsize::new(0),
             plugins: plugins::Plugins::default(),
+            name_filtering: name_filters::NameFiltering::default(),
             floor_plans: Mutex::default(),
+            sites: Mutex::default(),
             speed: Mutex::new(speed),
+            doors: Mutex::default(),
+            configuration_work_factor: std::sync::atomic::AtomicU8::new(0),
         })
+    }
+
+    /// Overrides the scrypt work factor used when exporting configuration files (tests use a
+    /// lower work factor so configuration exports take milliseconds).
+    pub fn set_configuration_work_factor(&self, work_factor: u8) {
+        self.configuration_work_factor.store(work_factor, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether the box runs live, from the install stick, as the HAL said at its last handshake.
@@ -642,9 +676,10 @@ impl Engine {
         self.note_over_wifi()?;
         self.hold_links()?;
         // Copied before the store is locked: the readings' lock is never held with another, nor is
-        // when each device was handed over.
+        // when each device was handed over, nor the door's.
         let readings = self.readings().clone();
         let handed = self.handed_over().clone();
+        let door = self.door();
         let store = self.store();
         let ports = self.ports().clone();
         let window = store.window()?;
@@ -659,8 +694,13 @@ impl Engine {
             self.since_boot(),
             window.as_ref(),
             &handed,
+            door.as_ref(),
         );
+        let kept = store.kept_plugins()?;
+        // Making them may read a list from the disk.
+        drop(store);
         desired.onboard = self.onboard();
+        desired.name_filters = self.name_filters(&state, &kept);
         let wiring = derive::wiring(&state, &devices, &infrastructure, ports.as_ref(), &readings, self.catalog());
         let radius = derive::doing_radius(&state, &infrastructure);
         let placed = (log::placed(&state, &devices), state.activated);
@@ -995,6 +1035,7 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
         wifi_on_screen,
         alarm,
         networks,
+        name_filters,
         reachability,
         rate_limits,
         internet_off,
@@ -1006,6 +1047,10 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     }
     if was.map(|was| &was.networks) != Some(networks) {
         hal.apply_networks(networks.clone()).await?;
+    }
+    // Before the reachability, which opens the box to its devices: none is ever answered without them.
+    if was.map(|was| &was.name_filters) != Some(name_filters) || engine.name_filters_due() {
+        engine.name_filters_taken(name_filters, hal.apply_name_filters(name_filters.filters.clone()).await)?;
     }
     if was.map(|was| &was.reachability) != Some(reachability) {
         hal.apply_reachability(reachability.clone()).await?;

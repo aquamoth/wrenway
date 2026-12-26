@@ -939,6 +939,163 @@
         }
       }
     },
+    "/api/v1/devices/{id}/sites": {
+      "get": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Read which sites a device used in a day, a week or a month, and for how long. Counted while it is in\nan access group with `count_sites` on, and kept for a year: minutes and bytes by the day, never a page\nor a time of day. Only the root account may.",
+        "operationId": "device_sites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "description": "A day, a week from Monday, or a calendar month.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How long a [`SitesUsed`] covers.",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ]
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Any day in it, in the appliance's time zone. Today when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "2030-01-07"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SitesUsed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such period or date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "devices"
+        ],
+        "summary": "Erase everything kept of which sites a device used, in whichever group. Only the root account may.",
+        "operationId": "erase_device_sites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "It is erased"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/devices/{id}/split": {
       "post": {
         "tags": [
@@ -1389,7 +1546,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in\nthe order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked\nas for any group, unless the request gives them. Its devices reach each other and the internet,\nwith no throttle, and the appliance's management only once its management access is turned on.\nIt applies at once, and every live subscriber hears it.",
+        "summary": "Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in\nthe order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked\nas for any group, unless the request gives them. Its devices reach each other and the internet,\nwith no throttle, and other groups and the appliance's management only as its spec allows. Home may\nconnect to it (`reaches`) from the start.\nIt applies at once, and every live subscriber hears it.",
         "operationId": "create_group",
         "requestBody": {
           "content": {
@@ -1413,7 +1570,7 @@
             }
           },
           "422": {
-            "description": "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)",
+            "description": "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole (`black_hole`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1520,7 +1677,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "Change what people set for an access group, such as its name, or its subnet and VLAN ID. It\napplies at once, and every live subscriber hears the group as it is now. Visitors and Untrusted\nkeep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves\nthe group's devices to it: a device alone on one of the box's ports at once, any other at its next\nrenewal.",
+        "summary": "Change what people set for an access group, such as its name, what it may connect to, or its subnet\nand VLAN ID. It applies at once, and every live subscriber hears the group as it is now. What it may no\nlonger connect to is cut off at once, open connections included. Visitors and Untrusted\nkeep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves\nthe group's devices to it: a device alone on one of the box's ports at once, any other at its next\nrenewal.",
         "operationId": "update_group",
         "parameters": [
           {
@@ -1564,7 +1721,164 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
+            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/groups/{id}/sites": {
+      "get": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Read which sites an access group's devices used, while they were in it, in a day, a week or a month,\nand for how long. Counted while the group's `count_sites` is on. Only the root account may.",
+        "operationId": "group_sites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The group's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "description": "A day, a week from Monday, or a calendar month.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How long a [`SitesUsed`] covers.",
+              "enum": [
+                "day",
+                "week",
+                "month"
+              ]
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Any day in it, in the appliance's time zone. Today when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "2030-01-07"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SitesUsed"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such period or date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Erase everything kept of which sites an access group's devices used while they were in it. Only the\nroot account may.",
+        "operationId": "erase_group_sites",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The group's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "It is erased"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -2001,8 +2315,8 @@
         "tags": [
           "infrastructure"
         ],
-        "summary": "Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by\nhand. Offered for a trusted device reached by cable whose model has a registered driver and is\nat its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).\nModels or firmware not yet tested carry `status.adoption.untested` and require\n`{ \"confirm_untested\": true }`.",
-        "description": "It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step\n(`status.steps`, `status.step`, `status.step_label`), committing only once the device answers\non the management network. A step that fails stops it with why (`status.error`) and recovers\nwhere the driver can. Once adopted, the router keeps the admin password it gave it\n(`GET /infrastructure/{id}/admin-password`), and checks it.\n\n**Try again** (#258): where the last adoption failed after it changed the device\n(`status.adoption.retry`), the same request picks it up where it failed, no go-ahead nor label\npassword needed: a step `resume` (\"Sign in again\") signs in with the admin password that\nadoption set, wherever the router knew the device, and the steps it finds done on the device are\nskipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't\nrecognise, or a step that may have run be neither readable nor safe to repeat, it stops there and\nisn't offered again: a factory reset is the way out.",
+        "summary": "Adopt a switch or access point (#205): the router sets it up itself, rather than the owner by\nhand. Offered for a trusted device reached by cable whose model has a registered driver and is\nat its factory settings: `status.adoption.state` is `offered` (and `status.adoptable` true).",
+        "description": "It runs on by itself as a job (`kind` `adopt`, followed on the `jobs` topic), step by step\n(`status.steps`, `status.step`, `status.step_label`), committing only once the device answers\non the management network. A step that fails stops it with why (`status.error`) and recovers\nwhere the driver can. Once adopted, the router keeps the admin password it gave it\n(`GET /infrastructure/{id}/admin-password`), and checks it.\n\n**Try again** (#258): where the last adoption failed after it changed the device\n(`status.adoption.retry`), the same request picks it up where it failed, no label password\nneeded: a step `resume` (\"Sign in again\") signs in with the admin password that\nadoption set, wherever the router knew the device, and the steps it finds done on the device are\nskipped (`found_done`). Should the device answer nowhere, or as something its driver doesn't\nrecognise, or a step that may have run be neither readable nor safe to repeat, it stops there and\nisn't offered again: a factory reset is the way out.",
         "operationId": "adopt",
         "parameters": [
           {
@@ -2016,7 +2330,7 @@
           }
         ],
         "requestBody": {
-          "description": "Optional confirmation for an untested model or firmware, and the password on its label where it asks for one",
+          "description": "The password on its label, where it asks for one",
           "content": {
             "application/json": {
               "schema": {
@@ -2063,7 +2377,7 @@
             }
           },
           "422": {
-            "description": "It isn't offered for adoption (`not_adoptable`), needs an explicit go-ahead for an untested model or firmware (`confirm_untested`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)",
+            "description": "It isn't offered for adoption (`not_adoptable`), needs the password on its label (`label_password`), waits while the appliance finds where it is cabled (`placing`), a device nearer the router must go first (`out_of_order`), or no HAL is connected (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -2443,6 +2757,130 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/open-door": {
+      "get": {
+        "tags": [
+          "open-door"
+        ],
+        "summary": "Read the open door, while one is open: which access group it is open to, how long is left, and who\nit let in. The live topic `open_door` follows it.",
+        "operationId": "get_open_door",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenDoor"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "None is open (`no_open_door`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "open-door"
+        ],
+        "summary": "Open the door to an access group for five minutes: each device nobody has seen before that joins the\nnetwork meanwhile goes straight into that group, as a revision by whoever opened the door. Show the\nhousehold's Wi-Fi code once this answers. One open already closes, to the same group too. Anyone\nwho may move a device may open it.",
+        "operationId": "open_the_door",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewOpenDoor"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "It is open",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpenDoor"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The router isn't set up yet (`not_activated`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "There is no such group (`no_such_group`), it is Untrusted or the Black hole (`no_door_there`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/open-door/{id}": {
+      "delete": {
+        "tags": [
+          "open-door"
+        ],
+        "summary": "Close a door: a new device lands in Untrusted again. The devices it let in stay. It answers the\nsame when that door is closed already; one opened after it stays open.",
+        "operationId": "close_the_door",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The door's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "It is closed"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4629,10 +5067,6 @@
         "type": "object",
         "description": "Optional body for `POST /infrastructure/{id}/adopt`.",
         "properties": {
-          "confirm_untested": {
-            "type": "boolean",
-            "description": "Explicit go-ahead for an untested model or firmware (`status.adoption.untested` is set)."
-          },
           "label_password": {
             "type": [
               "string",
@@ -4726,17 +5160,6 @@
           },
           "state": {
             "$ref": "#/components/schemas/AdoptionState"
-          },
-          "untested": {
-            "oneOf": [
-              {
-                "$ref": "#/components/schemas/UntestedAdoption",
-                "description": "Present when the model or firmware wasn't tested for adoption: the owner must confirm\nexplicitly (`confirm_untested: true`) to proceed."
-              },
-              {
-                "type": "null"
-              }
-            ]
           },
           "upgrade": {
             "oneOf": [
@@ -5854,6 +6277,90 @@
                   },
                   "status": {
                     "$ref": "#/components/schemas/LinkStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
+      "CollectionEvent_OpenDoor": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "The open door: while it is open, a device nobody has seen before that joins the network goes\nstraight into the access group it is open to, instead of Untrusted. A client opens it while it\nshows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after\nfive minutes, and only one is open at a time.\n\nA device the appliance knew before stays in its group. So does one the door let in, once the door\nis closed: it is a device in that group like any other.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "Which door it is. Closing it names it, so a client never closes one opened after its own.",
+                      "example": "1"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/OpenDoorSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/OpenDoorStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "The open door: while it is open, a device nobody has seen before that joins the network goes\nstraight into the access group it is open to, instead of Untrusted. A client opens it while it\nshows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after\nfive minutes, and only one is open at a time.\n\nA device the appliance knew before stays in its group. So does one the door let in, once the door\nis closed: it is a device in that group like any other.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "Which door it is. Closing it names it, so a client never closes one opened after its own.",
+                    "example": "1"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/OpenDoorSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/OpenDoorStatus"
                   }
                 }
               },
@@ -7614,6 +8121,31 @@
         ],
         "description": "One item a changeset would change, before and after."
       },
+      "DomainUsed": {
+        "type": "object",
+        "description": "One of a service's domains, and its part of what the service carried.",
+        "required": [
+          "domain",
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "domain": {
+            "type": "string",
+            "example": "googlevideo.com"
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "Download": {
         "type": "object",
         "description": "The admin password, typed again for the configuration file, which is encrypted with it.",
@@ -8036,9 +8568,16 @@
         "required": [
           "name",
           "paused",
-          "management"
+          "management",
+          "internet",
+          "reaches",
+          "count_sites"
         ],
         "properties": {
+          "count_sites": {
+            "type": "boolean",
+            "description": "Whether the appliance counts which sites its devices use, and for how long (`GET\n/groups/{id}/sites`). Off until someone turns it on."
+          },
           "icon": {
             "type": [
               "string",
@@ -8047,9 +8586,13 @@
             "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,\nthe web UI shows its built-in look.",
             "example": "tabler:luggage"
           },
+          "internet": {
+            "type": "boolean",
+            "description": "Whether its devices may reach the internet. Every group's may from the start but the Black\nhole's, which never do."
+          },
           "management": {
             "type": "boolean",
-            "description": "Management access: whether its devices may reach the appliance's management (the web UI,\nthe API). Home has it from the start; Visitors, Untrusted and the Black hole never do."
+            "description": "Management access: whether its devices may reach the appliance's management (the web UI,\nthe API), and the switches and access points. Only Home has it from the start; the Black hole\nnever does, and some group always does."
           },
           "name": {
             "type": "string",
@@ -8059,6 +8602,17 @@
           "paused": {
             "type": "boolean",
             "description": "Whether it is paused: all network access of its devices is stopped, the appliance's\nmanagement included, whatever its schedules say, until someone resumes it. Its devices stay\nin it."
+          },
+          "reaches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The other access groups whose devices its devices may open connections to, by id. It works one\nway: answers always come back, but a group named here opens connections to this one only when\nits own `reaches` names it. Its own id is never here, nor the Black hole's, which nobody\nreaches. From the start Home may connect to every group, one made later included, and no other\ngroup to any.",
+            "example": [
+              "visitors",
+              "untrusted"
+            ]
           },
           "subnet": {
             "type": [
@@ -8084,6 +8638,13 @@
         "type": "object",
         "description": "A change to an access group's spec, as a client writes it. A field left out stays as it is.",
         "properties": {
+          "count_sites": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` has the appliance count which sites the group's devices use, `false` stops it: what was\ncounted stays until it is a year old, or erased. Every group's but the Black hole's, which\nreaches nothing."
+          },
           "icon": {
             "type": [
               "string",
@@ -8094,12 +8655,19 @@
             "maxLength": 71,
             "pattern": "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$"
           },
+          "internet": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` keeps the group's devices off the internet, `true` lets them on it again. For the Black\nhole only `false` is taken (`black_hole`)."
+          },
           "management": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "`false` turns the group's management access off, `true` on: Home's, and that of a group an\nowner created, which has none when it is created. Visitors and Untrusted keep their rules, and\nthe Black hole reaches nothing; for them only the value they have is taken. After Activate\nthis is a risky change: it reverts in 90 seconds unless it is confirmed\n(`/changesets/pending`)."
+            "description": "`false` turns the group's management access off, `true` on. The Black hole reaches nothing, so\nfor it only `false` is taken (`black_hole`), and the last group that has it keeps it\n(`last_management`). After Activate this is a risky change: it reverts in 90 seconds unless it\nis confirmed (`/changesets/pending`)."
           },
           "name": {
             "type": [
@@ -8114,6 +8682,20 @@
               "null"
             ],
             "description": "`true` pauses the group, `false` resumes it. Every group can be paused, Visitors and\nUntrusted included."
+          },
+          "reaches": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The other access groups its devices may open connections to, all of them, by id: one left out\nloses what was open too. The group's own id is taken and left out, since that isn't anyone's to\nchange. An id that names no group is refused (`no_such_group`), and so is the Black hole's, and\nany for the Black hole itself (`black_hole`).",
+            "example": [
+              "visitors",
+              "untrusted"
+            ]
           },
           "subnet": {
             "type": [
@@ -9196,13 +9778,26 @@
       },
       "NewGroup": {
         "type": "object",
-        "description": "A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a\nchange to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out\nis a household group's: no management access, not paused, and a subnet and VLAN ID the appliance\npicks.",
+        "description": "A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a\nchange to a group may (what it may connect to, its subnet and VLAN ID, a pause, its icon). What it leaves\nout: it may connect to the internet but to no other group nor to the management, it isn't paused, and the\nappliance picks its subnet and VLAN ID.",
         "required": [
           "spec"
         ],
         "properties": {
           "spec": {
             "$ref": "#/components/schemas/GroupSpecPatch"
+          }
+        },
+        "additionalProperties": false
+      },
+      "NewOpenDoor": {
+        "type": "object",
+        "description": "Which access group to open the door to.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/OpenDoorSpec"
           }
         },
         "additionalProperties": false
@@ -9294,6 +9889,74 @@
             "format": "int64",
             "description": "Seconds until the appliance drops the address the request came to, when that is one it holds\nin another DHCP server's range (#318) and that server is silenced: the appliance serves its own\nrange again, so the device asking gets an address there once it reconnects, and this one stops\nworking when the appliance's own lease there would have ended. The appliance can't see the\ndevice's lease, so its own stands in. A request goes by the address it reached, whatever name\nit came by (`router.local` over mDNS reaches that address too). `null` for a request that\nreached any other address, and while that server still hands out addresses.",
             "example": 342,
+            "minimum": 0
+          }
+        }
+      },
+      "OpenDoor": {
+        "type": "object",
+        "description": "The open door: while it is open, a device nobody has seen before that joins the network goes\nstraight into the access group it is open to, instead of Untrusted. A client opens it while it\nshows that group's QR code, which is the household's ordinary Wi-Fi code. It closes by itself after\nfive minutes, and only one is open at a time.\n\nA device the appliance knew before stays in its group. So does one the door let in, once the door\nis closed: it is a device in that group like any other.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Which door it is. Closing it names it, so a client never closes one opened after its own.",
+            "example": "1"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/OpenDoorSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/OpenDoorStatus"
+          }
+        }
+      },
+      "OpenDoorSpec": {
+        "type": "object",
+        "description": "What the door opens to.",
+        "required": [
+          "group"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "description": "The access group a new device goes into, by its id: any but `untrusted` and `black_hole`.",
+            "example": "visitors"
+          }
+        },
+        "additionalProperties": false
+      },
+      "OpenDoorStatus": {
+        "type": "object",
+        "required": [
+          "seconds_left",
+          "opened_by",
+          "let_in"
+        ],
+        "properties": {
+          "let_in": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The devices it let in, by their ids, oldest first. One of them may be in another access group by\nnow, or forgotten.",
+            "example": [
+              "7"
+            ]
+          },
+          "opened_by": {
+            "$ref": "#/components/schemas/Author",
+            "description": "Who opened it, and so who let each device in, as History says."
+          },
+          "seconds_left": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many seconds are left until it closes by itself, as this is sent.",
+            "example": 300,
             "minimum": 0
           }
         }
@@ -9396,7 +10059,7 @@
           },
           {
             "type": "object",
-            "description": "Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and\nmay set anything else a change to a group may. It gets the next id of the appliance's own (a\nnumber never used before), and a group subnet and VLAN picked for it unless `spec` gives them.",
+            "description": "Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and\nmay set anything else a change to a group may. It gets the next id of the appliance's own (a\nnumber never used before), and a group subnet and VLAN picked for it unless `spec` gives them.\nHome may connect to it from the start.",
             "required": [
               "spec",
               "op"
@@ -9880,6 +10543,57 @@
           }
         }
       },
+      "PluginFilter": {
+        "type": "object",
+        "description": "The names a plugin has the router refuse some access groups.",
+        "required": [
+          "stage",
+          "groups",
+          "names",
+          "fetched"
+        ],
+        "properties": {
+          "fetched": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When the oldest of those lists was fetched; null while the router has none.",
+            "example": "2030-01-07T03:00:00Z"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The ids of the access groups whose devices are refused them.",
+            "example": [
+              "children"
+            ]
+          },
+          "names": {
+            "type": "integer",
+            "description": "How many names are on the lists that hold now.",
+            "example": 316000,
+            "minimum": 0
+          },
+          "stage": {
+            "$ref": "#/components/schemas/PluginFilterStage"
+          }
+        }
+      },
+      "PluginFilterStage": {
+        "type": "string",
+        "enum": [
+          "off",
+          "fetching",
+          "not_fetched",
+          "taking_effect",
+          "on",
+          "not_taken"
+        ]
+      },
       "PluginHealth": {
         "type": "string",
         "enum": [
@@ -10115,6 +10829,7 @@
           "undone",
           "ruled_out",
           "says",
+          "filter",
           "withdrawn",
           "version_withdrawn",
           "successor",
@@ -10127,6 +10842,17 @@
               "null"
             ],
             "description": "The version whose update didn't work, so that `version` runs again: until a newer one has."
+          },
+          "filter": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/PluginFilter",
+                "description": "What it has the router refuse some access groups; null for a plugin that filters no names. It holds\nat every stage of an installed plugin."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "name": {
             "type": "string",
@@ -11637,6 +12363,27 @@
             ]
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_OpenDoor"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "open_door"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
             "type": "object",
             "description": "The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,\nsubscribed or not. It is no topic: nobody subscribes to it.",
             "required": [
@@ -11789,6 +12536,155 @@
           }
         },
         "additionalProperties": false
+      },
+      "SiteDevice": {
+        "type": "object",
+        "description": "How much one device used a site.",
+        "required": [
+          "device",
+          "minutes",
+          "received_bytes",
+          "sent_bytes"
+        ],
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/DeviceId"
+          },
+          "minutes": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "SiteUsed": {
+        "type": "object",
+        "description": "How much one site was used.",
+        "required": [
+          "site",
+          "name",
+          "minutes",
+          "received_bytes",
+          "sent_bytes",
+          "domains",
+          "devices"
+        ],
+        "properties": {
+          "devices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SiteDevice"
+            },
+            "description": "For an access group, each device that used it, the longest first; one forgotten since is left\nout. Empty for a device."
+          },
+          "domains": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DomainUsed"
+            },
+            "description": "The service's domains that were used, what carried the most first. Empty for a domain."
+          },
+          "minutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many minutes it was used; for an access group, each device's together.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "What it is called: a service's name, or the domain itself.",
+            "example": "YouTube"
+          },
+          "received_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "sent_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "site": {
+            "type": "string",
+            "description": "A well-known service's id, such as `youtube`, or a domain, such as `example.com`: only a domain has\na dot.",
+            "example": "youtube"
+          }
+        }
+      },
+      "SitesPeriod": {
+        "type": "string",
+        "description": "How long a [`SitesUsed`] covers.",
+        "enum": [
+          "day",
+          "week",
+          "month"
+        ]
+      },
+      "SitesUsed": {
+        "type": "object",
+        "description": "Which sites a device, or an access group's devices, used in a day, a week or a month, in the\nappliance's time zone, and for how long.",
+        "required": [
+          "period",
+          "from",
+          "until",
+          "today",
+          "sites",
+          "other"
+        ],
+        "properties": {
+          "from": {
+            "type": "string",
+            "format": "date",
+            "description": "The period's first day.",
+            "example": "2030-01-07"
+          },
+          "kept_since": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date",
+            "description": "The first day anything is kept of, of any period: a year ago at most. Null while there is\nnothing.",
+            "example": "2029-11-20"
+          },
+          "other": {
+            "$ref": "#/components/schemas/Amount",
+            "description": "Everything else together: adverts, servers without a name, and sites used for less."
+          },
+          "period": {
+            "$ref": "#/components/schemas/SitesPeriod"
+          },
+          "sites": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SiteUsed"
+            },
+            "description": "Each site that was used for a minute at least on one of its days, the longest used first."
+          },
+          "today": {
+            "type": "string",
+            "format": "date",
+            "description": "The appliance's day as it answered.",
+            "example": "2030-01-10"
+          },
+          "until": {
+            "type": "string",
+            "format": "date",
+            "description": "The day after its last.",
+            "example": "2030-01-14"
+          }
+        }
       },
       "SpeedResult": {
         "type": "object",
@@ -12112,7 +13008,8 @@
           "plugins",
           "plugin_offers",
           "floor_plans",
-          "speed_tests"
+          "speed_tests",
+          "open_door"
         ]
       },
       "TrafficHistory": {
@@ -12213,32 +13110,6 @@
             "description": "Bytes sent to the internet; on a port, bytes the port sent."
           }
         }
-      },
-      "UntestedAdoption": {
-        "type": "object",
-        "description": "Warning for an untested model or firmware offered with an explicit go-ahead.",
-        "required": [
-          "kind",
-          "warning"
-        ],
-        "properties": {
-          "kind": {
-            "$ref": "#/components/schemas/UntestedKind"
-          },
-          "warning": {
-            "type": "string",
-            "description": "Plain one-line warning for the owner.",
-            "example": "Untested firmware (V2.80): adopt anyway, or set it up by hand."
-          }
-        }
-      },
-      "UntestedKind": {
-        "type": "string",
-        "description": "Why an offered adoption is untested and needs an explicit go-ahead.",
-        "enum": [
-          "untested_model",
-          "untested_firmware"
-        ]
       },
       "Upgrade": {
         "type": "object",

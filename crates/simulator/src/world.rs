@@ -8,16 +8,17 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wrenway_fakes::{makers::Makers, releases::Published as Releases};
+use wrenway_fakes::{makers::Makers, name_lists::NameLists, releases::Published as Releases};
 
 use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    Alarm, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans, FactoryAnswer,
-    FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease, LldpNeighbour,
-    LldpNeighbours, Networks, Observation, Plugins, PortCounters, PortSpeed, Presence, Radius, RadiusRequest,
-    RateLimits, Reachability, Relay, Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
+    AccessGroup, Alarm, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans,
+    FactoryAnswer, FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease,
+    LldpNeighbour, LldpNeighbours, NameAnswer, NameFilter, NameFilters, NameInstead, Networks, Observation, Plugins,
+    PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters, Time,
+    Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -53,6 +54,11 @@ pub const HEARD_ON: u32 = 1;
 /// The simulated box's own hardware address on the LAN: its switches learn it on their uplinks. Its
 /// HAL never hears it, as a real box never hears itself.
 pub const THE_BOX: &str = "02:00:00:00:ff:fe";
+
+/// What the box's HAL reports it heard: `heard`, and [`THE_BOX`] as its own address on the LAN.
+fn told(heard: &[HeardAddress]) -> Heard {
+    Heard { addresses: heard.to_vec(), box_address: Some(THE_BOX.into()) }
+}
 
 /// A device at a factory address: what a probe hears of it (its hardware address and port), and
 /// where it listens on this computer's loopback for each of its TCP ports, which a relay to it points
@@ -197,6 +203,8 @@ pub struct World {
     releases: std::sync::OnceLock<Releases>,
     /// What the makers of switches and access points publish (`run --device-firmware`).
     makers: std::sync::OnceLock<Makers>,
+    /// The lists of names a plugin has refused, as their makers publish them (`run --name-lists`).
+    name_lists: std::sync::OnceLock<NameLists>,
 }
 
 #[derive(Debug)]
@@ -224,6 +232,8 @@ struct Inner {
     offset: SignedDuration,
     /// The desired state the core last handed each area; `None` until it has.
     areas: Areas,
+    /// The name filters the core last handed, whole.
+    name_filters: NameFilters,
     /// The port of each device's browser that has one, by the device's hardware address: what
     /// `browse` opened for it.
     browsers: BTreeMap<String, u16>,
@@ -279,6 +289,9 @@ struct Inner {
     /// The bits per second each device receives from and sends to the internet, by its hardware
     /// address, as `device-traffic` set it (#386).
     device_traffic: BTreeMap<String, [u64; 2]>,
+    /// What each device carries to and from each server on the internet, by its hardware address and
+    /// the server's name, as `site-traffic` set it (#390), and how much of it the core was told.
+    site_traffic: BTreeMap<(String, String), (Carried, [u64; 2])>,
     /// What each device carried in each access group it was in, by its hardware address and the group.
     device_carried: BTreeMap<(String, String), Carried>,
     /// Whether the box runs live, from the install stick.
@@ -322,6 +335,7 @@ impl Default for Inner {
             held: Vec::new(),
             vlan_servers: Vec::new(),
             offset: SignedDuration::ZERO,
+            name_filters: NameFilters::default(),
             areas: Areas::default(),
             browsers: BTreeMap::new(),
             snmp: Vec::new(),
@@ -342,6 +356,7 @@ impl Default for Inner {
             speeds: BTreeMap::new(),
             carried: BTreeMap::new(),
             device_traffic: BTreeMap::new(),
+            site_traffic: BTreeMap::new(),
             device_carried: BTreeMap::new(),
             live: false,
             ports: DEFAULT_PORTS,
@@ -389,6 +404,8 @@ pub enum Power {
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize, zlink::introspect::Type)]
 pub struct Areas {
     pub networks: Option<Networks>,
+    // The name filters, with how many names each refuses.
+    pub name_filters: Option<HandedNameFilters>,
     pub reachability: Option<Reachability>,
     pub rate_limits: Option<RateLimits>,
     pub dhcp: Option<Dhcp>,
@@ -400,6 +417,37 @@ pub struct Areas {
     pub plugins: Option<Plugins>,
     // The alarm the core set last. Once it has gone off it is null again, until the core sets one.
     pub alarm: Option<Alarm>,
+}
+
+/// The name filters the core handed, without the names they refuse: there may be a million of those.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zlink::introspect::CustomType)]
+pub struct HandedNameFilters {
+    pub filters: Vec<HandedNameFilter>,
+}
+
+/// One of them.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, zlink::introspect::CustomType)]
+pub struct HandedNameFilter {
+    // The ids of the access groups it is for.
+    pub groups: Vec<String>,
+    // How many names it refuses.
+    pub refused: u32,
+    pub allowed: Vec<String>,
+    pub instead: Vec<NameInstead>,
+    pub unreachable: Vec<String>,
+}
+
+impl From<&NameFilters> for HandedNameFilters {
+    fn from(handed: &NameFilters) -> Self {
+        let filter = |filter: &NameFilter| HandedNameFilter {
+            groups: filter.groups.clone(),
+            refused: u32::try_from(filter.refused.lines().count()).unwrap_or(u32::MAX),
+            allowed: filter.allowed.clone(),
+            instead: filter.instead.clone(),
+            unreachable: filter.unreachable.clone(),
+        };
+        HandedNameFilters { filters: handed.filters.iter().map(filter).collect() }
+    }
 }
 
 /// The Wi-Fi the core handed the box's own radio.
@@ -443,6 +491,7 @@ impl World {
             plugins: std::sync::OnceLock::new(),
             releases: std::sync::OnceLock::new(),
             makers: std::sync::OnceLock::new(),
+            name_lists: std::sync::OnceLock::new(),
         }
     }
 
@@ -696,20 +745,22 @@ impl World {
     /// firmware, VLANs and `public` read-write as the factory leaves them, so the core offers to adopt
     /// it; and its web UI on the switch web ports (HTTPS and HTTP), which the core adopts it through.
     /// Its management moving to a VLAN by its web UI is heard there, as by `management`; a power cycle
-    /// ([`World::power_cycle`]) brings back what it last saved.
+    /// ([`World::power_cycle`]) brings back what it last saved. It tells it runs `firmware`, or the
+    /// version adoption was tested on.
     pub async fn answer_gs1900(
         self: &Arc<Self>,
         address: Ipv4Addr,
         answering: Answering,
         box_port: Option<u32>,
+        firmware: Option<&str>,
     ) -> std::io::Result<Answering> {
         use wrenway_fakes::gs1900::{Gs1900, TESTED_FIRMWARE};
         let hardware_address = bytes(&answering.hardware_address)
             .ok_or_else(|| std::io::Error::other("a hardware address of six bytes"))?;
         let ports = answering.ports.unwrap_or(10);
         // A real one's writes show 0.5 to 4 seconds later; the simulator's a little sooner.
-        let switch =
-            Gs1900::factory(hardware_address, &answering.model, TESTED_FIRMWARE, ports, Duration::from_millis(300));
+        let firmware = firmware.unwrap_or(TESTED_FIRMWARE);
+        let switch = Gs1900::factory(hardware_address, &answering.model, firmware, ports, Duration::from_millis(300));
         let (https, http) = self.switch_web;
         let https = tokio::net::TcpListener::bind((address, https)).await?;
         let http = tokio::net::TcpListener::bind((address, http)).await?;
@@ -1233,7 +1284,7 @@ impl World {
     /// Every hardware address the HAL has heard since the box booted, as a core that connects asks
     /// it before it hands any area.
     pub fn heard(&self) -> Heard {
-        Heard { addresses: self.lock().heard.clone() }
+        told(&self.lock().heard)
     }
 
     /// What a core that starts observing now hears first, and the live feed after it.
@@ -1258,7 +1309,7 @@ impl World {
             Observation::upstream(Upstream { port, lease: inner.upstreams.get(&port).cloned(), listened: true })
         });
         // It has listened from the start too, and says what it heard, nobody included.
-        let heard = Observation::heard(Heard { addresses: inner.heard.clone() });
+        let heard = Observation::heard(told(&inner.heard));
         let speeds = ports.map(|port| Observation::port_speed(speed_of(&inner, port)));
         let lldp = Observation::lldp(LldpNeighbours { neighbours: inner.lldp.clone() });
         let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
@@ -1346,6 +1397,35 @@ impl World {
         let mut inner = self.lock();
         inner.device_traffic.insert(hardware_address, [received_bps, sent_bps]);
         count_in_groups(&mut inner);
+    }
+
+    /// The device at `hardware_address` receives `received_bps` from `server` on the internet, by its
+    /// name, and sends `sent_bps` to it from now on (#390), on top of what
+    /// [`World::set_device_traffic`] has it carry.
+    pub fn set_site_traffic(&self, hardware_address: String, server: String, received_bps: u64, sent_bps: u64) {
+        let mut inner = self.lock();
+        let (carried, _) = inner.site_traffic.entry((hardware_address, server)).or_default();
+        carried.go_on_at([received_bps, sent_bps]);
+        count_in_groups(&mut inner);
+    }
+
+    /// What each device in a group whose sites are counted carried to and from each server since this
+    /// was last asked. `None` until the core handed the reachability area.
+    pub fn server_counters(&self) -> Option<Vec<ServerCounters>> {
+        let mut inner = self.lock();
+        inner.areas.reachability.as_ref()?;
+        let counted = with_sites_counted(&inner);
+        let mut servers = Vec::new();
+        for ((device, server), (carried, told)) in &mut inner.site_traffic {
+            let now = carried.now();
+            let [received_bytes, sent_bytes] = [now[0] - told[0], now[1] - told[1]];
+            *told = now;
+            if let Some(group) = counted.get(device).filter(|_| received_bytes > 0 || sent_bytes > 0) {
+                let (hardware_address, group, server) = (device.clone(), group.clone(), server.clone());
+                servers.push(ServerCounters { hardware_address, group, server, sent_bytes, received_bytes });
+            }
+        }
+        Some(servers)
     }
 
     /// Each device's byte counters now, by hardware address, then by access group: one that moved is
@@ -1440,9 +1520,35 @@ impl World {
         self.lock().areas.networks = Some(desired);
     }
 
+    /// The core handed the name filters: how many names each refuses, and the rest of them.
+    pub fn handed_name_filters(&self, desired: NameFilters) -> HandedNameFilters {
+        let handed = HandedNameFilters::from(&desired);
+        let mut inner = self.lock();
+        inner.areas.name_filters = Some(handed.clone());
+        inner.name_filters = desired;
+        handed
+    }
+
+    /// What the box's resolver answers the device `hardware_address` for `name`, by the group it is in as
+    /// the reachability area the core last handed has it. `None` for one that has no address yet.
+    pub fn answered(&self, hardware_address: &str, name: &str) -> Option<NameAnswer> {
+        let inner = self.lock();
+        inner.leases.iter().find(|lease| lease.hardware_address == hardware_address)?;
+        let Some(reachability) = &inner.areas.reachability else { return Some(NameAnswer::AsEver) };
+        let has = |group: &&AccessGroup| group.devices.iter().any(|device| device == hardware_address);
+        let group = reachability.groups.iter().find(has).map_or(&reachability.default_group, |group| &group.id);
+        Some(inner.name_filters.answer(group, name))
+    }
+
     pub fn handed_reachability(&self, desired: Reachability) {
         let mut inner = self.lock();
+        let counted = with_sites_counted(&inner);
         inner.areas.reachability = Some(desired);
+        // What a device carried before its group's sites were counted is never told.
+        let counts = with_sites_counted(&inner);
+        let new =
+            inner.site_traffic.iter_mut().filter(|((d, _), _)| counts.contains_key(d) && !counted.contains_key(d));
+        new.for_each(|(_, (carried, told))| *told = carried.now());
         count_in_groups(&mut inner);
     }
 
@@ -1764,6 +1870,19 @@ impl World {
         Ok(())
     }
 
+    /// The lists of names are in `folder` from now on, each of a few made-up ones at first.
+    pub fn publishes_name_lists(&self, folder: &std::path::Path) -> std::io::Result<()> {
+        let lists = NameLists::in_folder(folder)?;
+        lists.family_filter(0)?;
+        let _ = self.name_lists.set(lists);
+        Ok(())
+    }
+
+    /// The lists of names; `None` before it has a folder for them.
+    pub fn name_lists(&self) -> Option<&NameLists> {
+        self.name_lists.get()
+    }
+
     /// What the makers publish; `None` before it has a folder for it.
     pub fn makers(&self) -> Option<&Makers> {
         self.makers.get()
@@ -1979,7 +2098,7 @@ impl World {
             Some(heard) => heard.port = place,
             None => inner.heard.push(HeardAddress { hardware_address: hardware_address.to_string(), port: place }),
         }
-        let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
+        let _ = self.live.send(Observation::heard(told(&inner.heard)));
     }
 
     /// Plugs `hardware_address` in behind a switch or an access point (`on`), or into `box_port`, or
@@ -2016,7 +2135,7 @@ impl World {
     /// Called under the lock.
     fn settle(&self, inner: &mut Inner) {
         if rehear(inner) {
-            let _ = self.live.send(Observation::heard(Heard { addresses: inner.heard.clone() }));
+            let _ = self.live.send(Observation::heard(told(&inner.heard)));
         }
         for answer in &inner.snmp {
             if let Some(SimulatedSwitch::Netgear(switch, _)) = &answer.switch {
@@ -2154,12 +2273,25 @@ fn count_in_groups(inner: &mut Inner) {
     let groups = inner.areas.reachability.iter().flat_map(|r| &r.groups);
     let mut placed: BTreeMap<(String, String), [u64; 2]> = groups
         .flat_map(|g| g.devices.iter().map(|device| (device.to_ascii_lowercase(), g.id.clone())))
-        .filter_map(|at| inner.device_traffic.get(&at.0).map(|bps| (at.clone(), *bps)))
+        .filter_map(|at| carries(inner, &at.0).map(|bps| (at.clone(), bps)))
         .collect();
     for (at, carried) in &mut inner.device_carried {
         carried.go_on_at(placed.remove(at).unwrap_or_default());
     }
     inner.device_carried.extend(placed.into_iter().map(|(at, bps)| (at, Carried { bps, ..Carried::default() })));
+}
+
+/// The devices whose sites the core has counted, each with its access group.
+fn with_sites_counted(inner: &Inner) -> BTreeMap<String, String> {
+    let groups = inner.areas.reachability.iter().flat_map(|r| &r.groups).filter(|g| g.sites);
+    groups.flat_map(|g| g.devices.iter().map(|d| (d.to_ascii_lowercase(), g.id.clone()))).collect()
+}
+
+/// What `device` receives from and sends to the internet, in bits per second: what `device-traffic` set,
+/// and to each server `site-traffic` did. `None` for one nobody set any for.
+fn carries(inner: &Inner, device: &str) -> Option<[u64; 2]> {
+    let sites = inner.site_traffic.iter().filter(|((of, _), _)| of == device).map(|(_, (carried, _))| carried.bps);
+    inner.device_traffic.get(device).copied().into_iter().chain(sites).reduce(|a, b| [a[0] + b[0], a[1] + b[1]])
 }
 
 /// A name for a boot that no other has: when the simulated box started, by the OS's clock.
@@ -2515,6 +2647,7 @@ mod tests {
             internet: true,
             management: false,
             captive: false,
+            sites: false,
         };
         let groups = ["home", "iot", "infrastructure"].map(group).into();
         Reachability { groups, default_group: "iot".into(), ..Reachability::default() }
@@ -2554,6 +2687,44 @@ mod tests {
         world.set_device_traffic(TABLET.into(), 0, 0);
         a_while(&world);
         assert_eq!(counted(&world, TABLET, "home"), Some((1, 2)), "stopped, it keeps what it counted");
+    }
+
+    #[test]
+    fn what_a_device_carries_with_a_server_is_told_once_and_only_while_its_groups_sites_are_counted() {
+        let world = world();
+        let counting = |counting: bool| {
+            let mut placed = placed(&[(TABLET, "home"), (LAPTOP, "iot")]);
+            placed.groups[0].sites = counting;
+            world.handed_reachability(placed);
+        };
+        let on_for_a_while = || {
+            for (carried, _) in world.lock().site_traffic.values_mut() {
+                carried.at = [0, 1].map(|way| carried.at[way] + carried.bps[way] / 8 * 100);
+            }
+        };
+        let told = || {
+            let megabytes = |s: ServerCounters| (s.group, s.server, s.received_bytes / 1_000_000);
+            world.server_counters().expect("the core handed the groups").into_iter().map(megabytes).collect::<Vec<_>>()
+        };
+        assert!(world.server_counters().is_none(), "no groups yet");
+        world.set_site_traffic(TABLET.into(), "www.example.com".into(), 80_000, 0);
+        world.set_site_traffic(LAPTOP.into(), "www.example.com".into(), 80_000, 0);
+        counting(false);
+        on_for_a_while();
+        counting(true);
+        on_for_a_while();
+
+        assert_eq!(told(), [("home".into(), "www.example.com".into(), 1)], "only since its sites are counted");
+        on_for_a_while();
+        on_for_a_while();
+        assert_eq!(told(), [("home".into(), "www.example.com".into(), 2)]);
+        counting(false);
+        on_for_a_while();
+        assert_eq!(told(), []);
+
+        world.set_device_traffic(LAPTOP.into(), 80_000, 0);
+        a_while(&world);
+        assert_eq!(counted(&world, LAPTOP, "iot"), Some((2, 0)), "a device's own counters have both");
     }
 
     #[test]

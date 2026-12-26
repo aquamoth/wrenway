@@ -31,24 +31,24 @@ async function areas(testbed: Testbed) {
   return shown
 }
 
-/** The built-in groups that route, as the simulator is handed them, with these devices in each. Home, which has
+/** The built-in groups that route, as the simulator is handed them, with these devices in each. Home reaches them all and, as it has
  *  management access, reaches the Infrastructure network too. */
 function routed({ home = [], visitors = [], untrusted = [] }: { home?: string[]; visitors?: string[]; untrusted?: string[] }) {
   return [
-    { id: 'home', devices: home, reaches: ['home', 'infrastructure'], internet: true, management: true, captive: false },
-    { id: 'visitors', devices: visitors, reaches: [], internet: true, management: false, captive: false },
-    { id: 'untrusted', devices: untrusted, reaches: [], internet: true, management: false, captive: false },
+    { id: 'home', devices: home, reaches: ['home', 'untrusted', 'visitors', 'infrastructure'], internet: true, management: true, captive: false, sites: false },
+    { id: 'visitors', devices: visitors, reaches: [], internet: true, management: false, captive: false, sites: false },
+    { id: 'untrusted', devices: untrusted, reaches: [], internet: true, management: false, captive: false, sites: false },
   ]
 }
 
 /** The Infrastructure network, as the simulator is handed it: nobody trusted a switch or an access point here, and
  *  it has the internet from the start, so its switches can install their packages (#214). */
-const infrastructure = () => ({ id: 'infrastructure', devices: [], reaches: [], internet: true, management: false, captive: false })
+const infrastructure = () => ({ id: 'infrastructure', devices: [], reaches: [], internet: true, management: false, captive: false, sites: false })
 
 /** The reachability area before Activate, with nobody driving setup: every device in the setup group, which is
  *  captive, reaches the management and nothing else, and is the default group. Nobody is black-holed. */
 function inSetup(devices: string[]) {
-  const setup = { id: 'setup', devices, reaches: [], internet: false, management: true, captive: true }
+  const setup = { id: 'setup', devices, reaches: [], internet: false, management: true, captive: true, sites: false }
   return { groups: [...routed({}), infrastructure(), setup], default_group: 'setup', black_hole: [], black_hole_ports: [], paused: [] }
 }
 
@@ -237,6 +237,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     rate_limits: throttled(['02:00:00:00:00:01']),
     dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01'] }),
     internet_off: { groups: [] },
+    name_filters: { filters: [] },
     radius: radiusArea({ untrusted: ['02:00:00:00:00:01'] }),
     wifi: null,
     alarm: { wake_at: null },
@@ -265,6 +266,7 @@ test('after a restart of the core the appliance is still activated, and the simu
     rate_limits: throttled(['02:00:00:00:00:01', '02:00:00:00:00:02']),
     dhcp: dhcpArea([2, 3, 4], { untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
     internet_off: { groups: [] },
+    name_filters: { filters: [] },
     radius: radiusArea({ untrusted: ['02:00:00:00:00:01', '02:00:00:00:00:02'] }),
     wifi: null,
     alarm: { wake_at: null },

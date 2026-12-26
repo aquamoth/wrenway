@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 wrenway-hal.workspace = true
 wrenway-plugin.workspace = true
+wrenway-plugin-family-filter-hagezi.workspace = true
 wrenway-plugin-file.workspace = true
 wrenway-snmp = { workspace = true, features = ["agent"] }
 wrenway-upgrade-file.workspace = true

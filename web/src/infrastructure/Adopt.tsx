@@ -1,10 +1,9 @@
 // Adoption (#205) at the foot of a switch's or an access point's sheet: the router sets a
-// factory-fresh device up itself, rather than the owner by hand. The core supplies the state, the
-// steps and any warning. What the owner needs to know before the tap stands right above the button.
+// factory-fresh device up itself, rather than the owner by hand. The core supplies the state and the
+// steps. What the owner needs to know before the tap stands right above the button.
 //
-// - **Adopt**, or Adopt anyway after a warning for an untested model or firmware, under a field for
-//   the password on its label when the model asks for it (`adoption.asks_label_password`): used once,
-//   to sign in.
+// - **Adopt**, under a field for the password on its label when the model asks for it
+//   (`adoption.asks_label_password`): used once, to sign in.
 // - **Try again** (#258), in place of Adopt after a failure the router can pick up from
 //   (`adoption.retry`): it signs in with the password it set and goes on from where it failed. The
 //   label field stays, sent only when filled in. The sheet says what failed.
@@ -28,7 +27,7 @@ export function Adopt({ item }: { item: Infrastructure }) {
   const [label, setLabel] = useState('')
   const adoption = item.status.adoption
   if (!adoption) return null
-  const { untested, state } = adoption
+  const { state } = adoption
   const waiting = state === 'placing' || state === 'after_another'
   const waits = adoption.waits ?? (waiting ? adoption.why : undefined) ?? undefined
   const why = hint ?? waits
@@ -36,15 +35,11 @@ export function Adopt({ item }: { item: Infrastructure }) {
     write(
       api.POST('/api/v1/infrastructure/{id}/adopt', {
         params: { path: { id: item.id } },
-        body: {
-          ...(untested ? { confirm_untested: true } : {}),
-          ...(adoption.asks_label_password && (label || !adoption.retry) ? { label_password: label } : {}),
-        },
+        body: adoption.asks_label_password && (label || !adoption.retry) ? { label_password: label } : {},
       }),
     )
   return (
     <div className="space-y-3 text-sm">
-      {state === 'offered' && untested && <p className="font-medium text-amber-800">⚠ {untested.warning}</p>}
       {state === 'offered' && !adoption.retry && adoption.why && <p className="text-amber-900">{adoption.why}</p>}
       {state === 'offered' && !adoption.retry && adoption.last_seen && <p className="text-slate-600">{adoption.last_seen}</p>}
       {waits && (
@@ -66,7 +61,7 @@ export function Adopt({ item }: { item: Infrastructure }) {
         }}
         className={cx('min-h-14 w-full rounded-2xl px-2 text-lg font-bold', why ? 'cursor-not-allowed bg-slate-200 text-slate-500' : 'bg-blue-600 text-white active:bg-blue-700')}
       >
-        {adoption.retry ? 'Try again' : untested ? 'Adopt anyway' : 'Adopt'}
+        {adoption.retry ? 'Try again' : 'Adopt'}
         {pending === 'adopt' && <Spinner className="ml-2" />}
       </button>
     </div>

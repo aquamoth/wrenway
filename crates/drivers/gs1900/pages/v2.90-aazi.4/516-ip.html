@@ -1,0 +1,190 @@
+
+<!DOCTYPE html PUBLIC "-//W3C//DTD XHTML 1.0 Frameset//EN" "http://www.w3.org/TR/xhtml1/DTD/xhtml1-frameset.dtd">
+<html xmlns="http://www.w3.org/1999/xhtml" class="no-js">
+<head>
+<meta http-equiv="Content-Type" content="text/html; charset=UTF-8">
+<link rel="stylesheet" type="text/css" href="/css/zyxel.css">
+<script type="text/javascript" src="/js/baseJS.js"></script>
+<script type="text/javascript" src="/js/util.js"></script>
+<script type="text/javascript" src="/js/jquery.min.js"></script>
+<script type="text/javascript" src="/js/jquery.tablesorter.min.js"></script>
+<script type="text/javascript">
+</script>
+</head>
+
+<body onload="chkEnable()">
+<script language="JavaScript">
+function chkEnable() {
+    var dhcpEnable = document.getElementsByName('mode')
+    if (dhcpEnable[0].checked == true){
+        document.getElementById('ip').disabled = false;
+        document.getElementById('netmask').disabled = false;
+        document.getElementById('gateway').disabled = false;
+        document.getElementById('dns1').disabled = false;
+        document.getElementById('dns2').disabled = false;
+    } else {
+        document.getElementById('ip').disabled = true;
+        document.getElementById('netmask').disabled = true;
+        document.getElementById('gateway').disabled = true;
+        document.getElementById('dns1').disabled = true;
+        document.getElementById('dns2').disabled = true;
+    }
+}
+</script>
+
+<script language="JavaScript">
+function submitValidate() {
+var dhcpEn = document.getElementsByName('mode')
+    if (dhcpEn[0].checked == true){
+    if(!ipv4Check('ip')) {
+        alert('Invalid IP address');
+        return false;
+    }
+    if(!ipv4Check('netmask')) {
+        alert('Invalid subnet mask');
+        return false;
+    }
+if(!ipv4Check4gateway('gateway')) {
+    alert('Invalid gateway');
+    return false;
+}
+var ipval = document.getElementById('ip').value.split('.')
+var maskval = document.getElementById('netmask').value.split('.')
+if (((ipval[0] & maskval[0]) ||
+     (ipval[1] & maskval[1]) ||
+     (ipval[2] & maskval[2]) ||
+     (ipval[3] & maskval[3])) == 0) {
+    alert('Invalid IPv4 address');
+    return false;
+}
+var gatewaylen = document.getElementById('gateway').value;
+if (gatewaylen == null || gatewaylen.length == 0){return true;}
+else {
+var gatewayval = document.getElementById('gateway').value.split('.')
+if ((gatewayval[0] == 0) && (gatewayval[1] == 0) && (gatewayval[2] == 0) && (gatewayval[3] == 0)){
+    return true;
+}
+if (((ipval[0] & maskval[0]) != (gatewayval[0] & maskval[0])) ||
+    ((ipval[1] & maskval[1]) != (gatewayval[1] & maskval[1])) ||
+    ((ipval[2] & maskval[2]) != (gatewayval[2] & maskval[2])) ||
+    ((ipval[3] & maskval[3]) != (gatewayval[3] & maskval[3]))) {
+    alert('Invalid gateway');
+    return false;
+}
+if (((gatewayval[0] & maskval[0]) == (gatewayval[0])) &&
+    ((gatewayval[1] & maskval[1]) == (gatewayval[1])) &&
+    ((gatewayval[2] & maskval[2]) == (gatewayval[2])) &&
+    ((gatewayval[3] & maskval[3]) == (gatewayval[3]))) {
+    alert('Invalid gateway');
+    return false;
+}
+if (((gatewayval[0] & ~maskval[0]) == (~maskval[0])) &&
+    ((gatewayval[1] & ~maskval[1]) == (~maskval[1])) &&
+    ((gatewayval[2] & ~maskval[2]) == (~maskval[2])) &&
+    ((gatewayval[3] & ~maskval[3]) == (~maskval[3]))) {
+    alert('Invalid gateway');
+    return false;
+}
+}
+}
+    return true;
+}
+</script>
+
+<form method="post" action="/cgi-bin/dispatcher.cgi" onsubmit="return submitValidate();">
+<input type="hidden" name="XSSID" value="0123456789ABCDEF0123456789ABCDEF">
+<table width="560" border="0" cellspacing="0" cellpadding="0">
+<tr><td>
+<table border="0" cellspacing="0" cellpadding="0">
+<tr>
+  <td width="35"><img src="/image/tb_home.gif"></td>
+  <td width="120" class="FontTitle" background="/image/tb_home_02.gif" align="center">IPv4 Address</td>
+  <td width="35"><img src="/image/tb_home_01.gif"></td>
+  <td width="360" class="font-5"><div align=right>
+<a href="/cgi-bin/dispatcher.cgi?cmd=516">IPv4</a>
+&nbsp;&nbsp;
+<a href="/cgi-bin/dispatcher.cgi?cmd=518">IPv6</a>
+  </div></td>
+</tr>
+</table>
+</td></tr>
+<tr><td>
+<table width="560" border="0" cellspacing="0" cellpadding="0">
+<tr><td height="12" colspan="4" width="560"><img src="/image/title_bg6.gif" width="560" height="12"></td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Mode</td>
+<td class=font-4_pdding width="354">
+<input type="radio" name="mode" id="mode_0" value="0" onclick="chkEnable()"><label for="mode_0">Static</label>
+<input type="radio" name="mode" id="mode_1" value="1" checked onclick="chkEnable()"><label for="mode_1">DHCP</label>
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >IP Address</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="ip" id="ip" value="192.0.2.145" maxlength="15" size="16">
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Subnet Mask</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="netmask" id="netmask" value="255.255.255.0" maxlength="15" size="16">
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Gateway</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="gateway" id="gateway" value="192.0.2.1" maxlength="15" size="16">
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >DNS 1</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="dns1" id="dns1" value="192.0.2.1" maxlength="15" size="16">
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >DNS 2</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="dns2" id="dns2" value="0.0.0.0" maxlength="15" size="16">
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td background="/image/hline.gif" colspan="8" height="1" width="560"> </td></tr>
+<tr>
+<td background="/image/bg_5.gif" width="1"></td>
+<td class="font-title" width="200" >Management VLAN</td>
+<td class=font-4_pdding width="354">
+<input type="text" name="management_vlan" id="management_vlan" value="1" maxlength="6" size="8">
+(1 - 4094)
+</td>
+<td background="/image/bg_4.gif" width="5"></td>
+</tr>
+<tr><td height="12" colspan="4" width="560"><img src="/image/title_bg7.gif" width="560" height="12"></td></tr>
+</table>
+</td></tr>
+<tr><td><hr noshade size="1" ></td></tr>
+<tr><td><div align=center>
+<input type="hidden" name="cmd" value="517">
+<input name="sysSubmit" value="Apply" class="font-btn" type="submit"> 
+<input name="Cancel" value="Cancel" class="font-btn" type="reset" onclick="window.location.reload();">
+</div></td></tr>
+<tr><td><hr noshade size="1" style="visibility: hidden"></td></tr>
+</table>
+</form>
+</body></html>

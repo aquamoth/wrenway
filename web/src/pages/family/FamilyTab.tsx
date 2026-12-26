@@ -1,7 +1,9 @@
 // The Family tab, grown from variant A of prototype/daily-phone-ui: every access group but the Black
-// hole, each a card that opens the group, live, and "+ New group" right of the section's title. Each section is a component of its own, in the order
+// hole, each a card that opens the group, live, "+ New group" right of the section's title, and under them
+// Connections, which opens the grid of which group may connect to which (#454). Each section is a component of its own, in the order
 // the tab shows them; a section of its own (such as the schedules) goes in under the groups.
 import { useShownDevices } from '../../devices/shown'
+import { ConnectionsRow } from '../../groups/Connections'
 import { useGroups } from '../../groups/live'
 import { NewGroupSheet } from '../../groups/NewGroupSheet'
 import { Section } from '../../ui/Section'
@@ -37,6 +39,7 @@ function Groups() {
           <GroupCard key={g.id} group={g} devices={devices.filter((d) => d.spec.group === g.id).length} />
         ))}
       </div>
+      <ConnectionsRow />
     </Section>
   )
 }

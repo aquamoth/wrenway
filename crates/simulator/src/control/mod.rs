@@ -11,6 +11,7 @@ pub mod devices;
 pub mod firmware;
 pub mod install;
 pub mod makers;
+pub mod name_filters;
 pub mod plugins;
 pub mod ports;
 pub mod releases;
@@ -36,6 +37,7 @@ pub struct Control {
     plugins: plugins::PluginsInterface,
     releases: releases::ReleasesInterface,
     makers: makers::MakersInterface,
+    name_filters: name_filters::NameFiltersInterface,
     speed_tests: speed_tests::SpeedTestsInterface,
 }
 
@@ -52,6 +54,7 @@ impl Control {
             plugins: plugins::PluginsInterface(world.clone()),
             releases: releases::ReleasesInterface(world.clone()),
             makers: makers::MakersInterface(world.clone()),
+            name_filters: name_filters::NameFiltersInterface(world.clone()),
             speed_tests: speed_tests::SpeedTestsInterface(world),
         }
     }

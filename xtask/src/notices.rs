@@ -1,6 +1,7 @@
 //! The third-party notices of the Rust programs an image ships (#343): every crate compiled into the
 //! core, the HAL and its programs, and the drivers, by name and version, with its licence and the
-//! licence's text, and any `NOTICE` or `COPYRIGHT` file it carries. `cargo xtask image` and `lab
+//! licence's text, and any `NOTICE` or `COPYRIGHT` file it carries; and the list of Mozilla's the core
+//! carries ([`SUFFIXES`]). `cargo xtask image` and `lab
 //! deploy` add them to the web UI's own `third-party-notices.txt` (`web/notices.ts`), so the router
 //! serves both at `/third-party-notices.txt`. A plugin carries its own ([`of_plugin`]), a file of the
 //! same name: its program's crates, musl, and the third-party programs it brings.
@@ -45,6 +46,17 @@ const STANDARD: [(&str, &str); 2] =
 /// `COPYRIGHT`.
 const MUSL: &str = include_str!("../licences/musl.txt");
 
+/// The one list of someone else's that the core carries (`crates/core/src/sites/suffixes.txt`). Its licence
+/// asks that whoever gets the program is told where its source is.
+const SUFFIXES: &str = "The Public Suffix List (MPL-2.0)
+
+The names a domain can be registered under, by which the router tells which site a server belongs to, are \
+the ICANN part of the Public Suffix List, https://publicsuffix.org, by Mozilla and its contributors. The \
+list is at https://publicsuffix.org/list/public_suffix_list.dat.
+
+This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL \
+was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.";
+
 /// Words a licence file's name has after `LICENSE`, and the licences they name. A file whose name
 /// names none is the crate's licence whatever it is (`LICENSE`, `COPYING`), or a notice.
 const NAMED: [(&str, &[&str]); 9] = [
@@ -64,8 +76,8 @@ pub(crate) fn target(arm64: bool) -> &'static str {
     if arm64 { "aarch64-unknown-linux-gnu" } else { "x86_64-unknown-linux-gnu" }
 }
 
-/// Adds the notices of the Rust programs, built for `target`, to the web UI's notices file in `web`, a
-/// built web UI's folder.
+/// Adds the notices of the Rust programs, built for `target`, and of the list the core carries, to the
+/// web UI's notices file in `web`, a built web UI's folder.
 pub(crate) fn add_to(root: &Path, web: &Path, target: &str) -> Result<(), String> {
     let file = web.join(FILE);
     let ours = notices(root, target)?;
@@ -74,11 +86,12 @@ pub(crate) fn add_to(root: &Path, web: &Path, target: &str) -> Result<(), String
         .map_err(|e| format!("{}: {e}", file.display()))
 }
 
-/// The notices of every crate the image's programs are built from, for `target`, and of musl where it is
-/// linked into them.
+/// The notices of every crate the image's programs are built from, for `target`, of musl where it is
+/// linked into them, and of the list the core carries.
 fn notices(root: &Path, target: &str) -> Result<String, String> {
     let mut crates = crates(root, target, &crate::image::PACKAGES)?;
     crates.extend(target.ends_with("-musl").then(musl));
+    crates.push(SUFFIXES.into());
     Ok(document("Third-party software in the Wrenway router's programs, and its licences.", crates))
 }
 
@@ -436,6 +449,7 @@ mod tests {
                 assert!(notices.contains(&format!("\n{name} ")), "{name} is missing for {target}");
             }
             assert_eq!(notices.contains("\nmusl (MIT)\n"), target.ends_with("-musl"));
+            assert!(notices.contains("\nThe Public Suffix List (MPL-2.0)\n"));
             assert!(!notices.contains("wrenway-core"), "Wrenway's own crates aren't third-party");
         }
     }

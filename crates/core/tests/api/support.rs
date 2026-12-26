@@ -18,7 +18,10 @@
 use std::{
     net::{IpAddr, SocketAddr},
     path::Path,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -126,6 +129,44 @@ pub const DEVICES_SOON: DeviceFirmwareTiming = DeviceFirmwareTiming {
     check_within: Duration::from_secs(2),
 };
 
+thread_local! {
+    /// The clock of the test on this thread, for as long as its runtime runs: whether its time is virtual.
+    static VIRTUAL: std::cell::RefCell<std::sync::Weak<AtomicBool>> = const { std::cell::RefCell::new(std::sync::Weak::new()) };
+}
+
+/// From a test's first core on its time is virtual: once nothing is left to do, the clock moves on to
+/// whatever is waited for next, instead of the test sitting the wait out. Everything of a test runs on its
+/// own one thread, the core, the fakes and the browser alike, so nothing left to do means that all of them
+/// wait. What runs elsewhere needs [`in_real_time`].
+///
+/// The kernel hands a packet from one to the other in real time, though, and tokio looks for it only once
+/// before it moves the clock. So the clock moves by a millisecond at a time, and each takes some real time
+/// too: a second's timeout still leaves an answer some 60 real milliseconds to come.
+fn in_virtual_time() {
+    if VIRTUAL.with_borrow(std::sync::Weak::upgrade).is_some() {
+        return;
+    }
+    let is_virtual = Arc::new(AtomicBool::new(true));
+    VIRTUAL.set(Arc::downgrade(&is_virtual));
+    tokio::time::pause();
+    tokio::spawn(async move {
+        while is_virtual.load(Ordering::Relaxed) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            std::thread::sleep(Duration::from_micros(5));
+        }
+        // The test goes on in real time, and so does its next core.
+        std::future::pending::<()>().await;
+    });
+}
+
+/// From here on the test's time is real: for what other threads than its own do, and for what reads the
+/// computer's own clock.
+pub fn in_real_time() {
+    if VIRTUAL.with_borrow(std::sync::Weak::upgrade).is_some_and(|it| it.swap(false, Ordering::Relaxed)) {
+        tokio::time::resume();
+    }
+}
+
 /// A box's plugins, and where a core gets them from (`wrenway-fakes`). They outlive a core: another that
 /// [`TestCore::takes_plugins`] finds them as the last one left them.
 pub struct PluginBox {
@@ -170,6 +211,12 @@ impl wrenway_core::locating::Traffic for Bursts {
             switch.traffic_toward(port, wrenway_core::locating::POKES);
         }
     }
+}
+
+/// Where a core whose lists of names are kept in `folder` fetches them from: a folder beside it, in place of
+/// the web.
+pub fn lists_beside(folder: &Path) -> std::path::PathBuf {
+    folder.with_file_name("lists-on-the-web")
 }
 
 impl TestCore {
@@ -254,12 +301,16 @@ impl TestCore {
     }
 
     async fn with_box(store: SqliteStore, files: Option<Files>, the_box: impl FnOnce(&MockHal)) -> Self {
+        in_virtual_time();
         let snmp_port = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
         let snmp = SnmpReader::snmp(snmp_port.local_addr().unwrap().port());
         let engine = Engine::with_snmp(store, snmp);
+        engine.set_configuration_work_factor(10);
         if let Some(files) = files {
             engine.keeps_usage_in(&files.usage());
+            engine.keeps_sites_in(&files.sites());
             engine.keeps_floor_plans_in(&files.floor_plans());
+            engine.name_lists_in(&files.name_lists(), Some(&lists_beside(&files.name_lists()))).unwrap();
             engine.erases(files);
         }
         let mock = MockHal::new();
@@ -285,6 +336,8 @@ impl TestCore {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let app = api::router(engine.clone());
         let server = tokio::spawn(async move {
+            // Else the kernel holds a small message back until the one before is acknowledged, 40 real ms.
+            let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| tcp.set_nodelay(true).unwrap());
             axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>()).await.unwrap()
         });
         // reqwest is built with TLS for the web tests, and has to be told which cryptography to use.
@@ -308,6 +361,11 @@ impl TestCore {
         core
     }
 
+    /// It counts the sites as the program does, more often: a test moves the clock.
+    pub fn counts_sites(&mut self) {
+        self.tasks.push(tokio::spawn(self.engine.clone().keep_counting_sites(COUNT_AGAIN)));
+    }
+
     /// Plugins come from what `plugins` published, and run on its host, as a box's do: this core's mock
     /// HAL hands it the area and reports what it tells. Every plugin's loop runs as the program has it run,
     /// faster ([`PLUGINS_SOON`]).
@@ -317,6 +375,8 @@ impl TestCore {
 
     /// [`TestCore::takes_plugins`], as fast as `timing` says.
     pub async fn takes_plugins_as(&mut self, plugins: &PluginBox, timing: Timing) {
+        // Each plugin runs in threads of its own.
+        in_real_time();
         let from = plugins.published.folder().to_str().unwrap();
         let source = Source::named(from, wrenway_upgrade_file::Trust::default()).unwrap();
         self.engine.plugins_from(source, plugins.cache.clone(), timing);
@@ -814,14 +874,14 @@ impl TestCore {
 
     /// `GET path`, again and again until its answer passes `check`, and that answer.
     pub async fn get_until(&self, path: &str, check: impl Fn(&Value) -> bool) -> Value {
-        for _ in 0..500 {
+        let tries = Tries::new();
+        while tries.another().await {
             let (_, answer) = self.get(path).await;
             if check(&answer) {
                 return answer;
             }
-            tokio::time::sleep(Duration::from_millis(5)).await;
         }
-        panic!("{path} never answered as expected");
+        panic!("{path} never answered as expected: {}", self.get(path).await.1);
     }
 }
 
@@ -1053,13 +1113,13 @@ impl Live {
         self.0.send(Message::text(message)).await.unwrap();
     }
 
-    /// The next message from the server but a heartbeat, within a second.
+    /// The next message from the server but a heartbeat, within a few seconds.
     pub async fn next(&mut self) -> Value {
-        let within = tokio::time::Instant::now() + Duration::from_secs(1);
+        let within = tokio::time::Instant::now() + Duration::from_secs(5);
         loop {
             let message = tokio::time::timeout_at(within, self.0.next())
                 .await
-                .expect("a message within a second")
+                .expect("a message within five seconds")
                 .expect("the socket stays open")
                 .unwrap();
             if let Message::Text(text) = message
@@ -1127,13 +1187,37 @@ impl Live {
 }
 
 pub async fn eventually(what: &str, f: impl Fn() -> bool) {
-    for _ in 0..500 {
+    let tries = Tries::new();
+    while tries.another().await {
         if f() {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(5)).await;
     }
     panic!("timed out waiting for {what}");
+}
+
+/// Looking again and again for what is to come, for up to 30 seconds: often at first, then less so.
+struct Tries {
+    since: tokio::time::Instant,
+}
+
+impl Tries {
+    fn new() -> Tries {
+        Tries { since: tokio::time::Instant::now() }
+    }
+
+    /// Waits for the next try: whether there is one.
+    async fn another(&self) -> bool {
+        let often = self.since.elapsed() < Duration::from_secs(2);
+        tokio::time::sleep(Duration::from_millis(if often { 5 } else { 50 })).await;
+        self.since.elapsed() < Duration::from_secs(30)
+    }
+}
+
+/// Runs `life` until it ends in a power cut: nothing of it goes on, not even a job a core began.
+pub fn until_a_power_cut<T: Send>(life: impl AsyncFnOnce() -> T + Send) -> T {
+    let runs = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(life());
+    std::thread::scope(|scope| scope.spawn(runs).join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
 }
 
 /// What the store at `db` holds on the disk, as text: its file and its write-ahead log, where what it

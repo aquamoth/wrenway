@@ -42,7 +42,7 @@ pub use infrastructure::{
 };
 pub use internet_off::internet_off;
 pub use networks::networks;
-pub use plugins::{declared as declared_settings, declared_of, plugin, plugin_configuration, plugins};
+pub use plugins::{declared as declared_settings, declared_of, filtered_groups, plugin, plugin_configuration, plugins};
 pub use radius::{doing_radius, radius};
 pub use rate_limits::rate_limits;
 pub use reachability::{activating, admitting, reachability};
@@ -59,6 +59,7 @@ use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Radius, RateLimits, Reacha
 
 use crate::{
     observations::{PortLeases, Ports, Readings, SeenDevice, SeenInfrastructure},
+    open_door::Door,
     recovery,
     state::{DeviceId, State},
     wan_pick,
@@ -74,6 +75,9 @@ pub struct Desired {
     /// where the box's own radio serves it. The owner's setting, on until they turn it off.
     pub wifi_on_screen: bool,
     pub networks: Networks,
+    /// What the plugins have some access groups refused (#383). The engine keeps it, for it may be a
+    /// million names.
+    pub name_filters: std::sync::Arc<crate::name_lists::AllMade>,
     pub reachability: Reachability,
     pub rate_limits: RateLimits,
     pub dhcp: Dhcp,
@@ -88,7 +92,8 @@ pub struct Desired {
 /// before. `window` is the open confirm window: its deadline joins the alarm, as does the next moment
 /// the recovery may open or close ([`recovery::next_change`]), and the next moment a device is due to
 /// have followed to the subnet it is served from, by when it was handed over (`handed`); while it is
-/// Activate's, Untrusted reaches the management ([`activating`], #300).
+/// Activate's, Untrusted reaches the management ([`activating`], #300). `door` is the open door: when
+/// it closes joins the alarm too, and newcomers are served as its group's meanwhile ([`Door::serve`]).
 // Each argument is one thing the areas follow from: grouping them would only hide which.
 #[allow(clippy::too_many_arguments)]
 pub fn desired(
@@ -101,14 +106,20 @@ pub fn desired(
     since_boot: Option<SignedDuration>,
     window: Option<&crate::store::Window>,
     handed: &HandedOver,
+    door: Option<&Door>,
 ) -> Desired {
     let deadline = window.map(|w| w.deadline);
+    let closes = door.map(|door| door.closes_at);
     let admitted = recovery::alone(state, ports, since_boot);
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     // A device due to have taken its new address by then is told as followed or not (#197).
     let due = addresses::next_due(state, seen, handed, now);
-    let deadline = [deadline, recovery, due].into_iter().flatten().min();
-    let dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
+    let deadline = [deadline, recovery, due, closes].into_iter().flatten().min();
+    let mut dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
+    let mut radius = radius(state, &dhcp, infrastructure, admitted.as_deref());
+    if let Some(door) = door {
+        door.serve(&mut dhcp, &mut radius, state, seen, infrastructure);
+    }
     Desired {
         onboard: false,
         // The household's from Activate on, but while the setup Wi-Fi is back for the recovery.
@@ -121,6 +132,7 @@ pub fn desired(
             &ports.leases,
             &wiring(state, seen, infrastructure, Some(ports), &Readings::new(), &crate::adoption::Catalog::empty()),
         ),
+        name_filters: std::sync::Arc::default(),
         // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
         reachability: admitting(
             activating(
@@ -136,7 +148,7 @@ pub fn desired(
             admitted.as_deref(),
         ),
         rate_limits: rate_limits(state, seen, infrastructure),
-        radius: radius(state, &dhcp, infrastructure, admitted.as_deref()),
+        radius,
         dhcp,
         internet_off: internet_off(state, now),
         alarm: alarm(state, now, deadline),

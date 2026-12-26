@@ -171,6 +171,7 @@ async fn a_change_to_the_wan_or_to_a_groups_management_access_goes_through_the_w
         (200, &json!("Set the WAN to port 4"))
     );
     assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await.0, 204);
+    office_reaches_the_management(&core).await;
 
     let (status, home) = core.patch("/api/v1/groups/home", json!({ "spec": { "management": false } })).await;
 
@@ -188,13 +189,25 @@ async fn a_change_to_the_wan_or_to_a_groups_management_access_goes_through_the_w
     assert_eq!(core.get("/api/v1/wans/1").await.1["spec"]["port"], 4, "the confirmed WAN stays");
 }
 
+/// Gives a group of the owner's own, Office, management access and confirms it, so that Home's may be
+/// turned off: two revisions.
+async fn office_reaches_the_management(core: &TestCore) {
+    let office = json!({ "spec": { "name": "Office", "management": true } });
+    assert_eq!(core.post("/api/v1/groups", office).await.0, 201);
+    let (_, window) = core.get("/api/v1/changesets/pending").await;
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await.0, 204);
+}
+
 #[tokio::test]
-async fn a_fixed_groups_management_access_never_changes() {
+async fn the_last_group_that_reaches_the_management_keeps_it() {
     let core = TestCore::activated().await;
 
-    let (status, refused) = core.patch("/api/v1/groups/untrusted", json!({ "spec": { "management": true } })).await;
+    let (status, refused) = core.patch("/api/v1/groups/home", json!({ "spec": { "management": false } })).await;
 
-    assert_eq!((status, refused["code"].as_str()), (422, Some("fixed_group")));
+    assert_eq!(
+        (status, refused),
+        (422, json!({ "code": "last_management", "message": "One access group has to reach the router." }))
+    );
     assert_eq!(core.get("/api/v1/changesets/pending").await.0, 404);
 }
 
@@ -495,6 +508,7 @@ async fn on_the_tablet_at_home(core: &TestCore) -> Client {
 #[tokio::test]
 async fn a_changeset_that_cuts_the_callers_own_management_access_says_so_to_that_caller_alone() {
     let core = TestCore::activated().await;
+    office_reaches_the_management(&core).await;
     let on_the_tablet = on_the_tablet_at_home(&core).await;
     let off = changeset(json!([{ "op": "update_group", "id": "home", "spec": { "management": false } }]));
 
@@ -509,7 +523,7 @@ async fn a_changeset_that_cuts_the_callers_own_management_access_says_so_to_that
     assert_eq!(codes(&from_elsewhere), ["management_access"]);
 
     let (status, applied) = on_the_tablet.post("/api/v1/changesets", json!({ "spec": from_the_tablet["spec"] })).await;
-    assert_eq!((status, &applied["status"]["pending"]["id"]), (201, &json!("3")), "it opens the window");
+    assert_eq!((status, &applied["status"]["pending"]["id"]), (201, &json!("4")), "it opens the window");
 }
 
 #[tokio::test]
@@ -568,6 +582,7 @@ async fn a_preview_from_a_device_marks_it_in_the_diff() {
 #[tokio::test]
 async fn a_changeset_that_may_cut_management_access_is_risky_in_its_preview_and_opens_the_window_when_applied() {
     let core = TestCore::activated().await;
+    office_reaches_the_management(&core).await;
     let off = changeset(json!([
         { "op": "update_group", "id": "home", "spec": { "name": "Family", "management": false } },
     ]));
@@ -591,10 +606,10 @@ async fn a_changeset_that_may_cut_management_access_is_risky_in_its_preview_and_
 
     let summary = "Renamed access group \"Home\" to \"Family\" and turned off its management access";
     let window = json!({
-        "id": "2",
+        "id": "3",
         "status": {
-            "revisions": [by_root("2", "2030-01-01T00:00:00Z", summary, true)],
-            "reverts_to": "1",
+            "revisions": [by_root("3", "2030-01-01T00:00:00Z", summary, true)],
+            "reverts_to": "2",
             "confirm_seconds": 90,
             "deadline": "2030-01-01T00:01:30+00:00"
         }
@@ -602,7 +617,7 @@ async fn a_changeset_that_may_cut_management_access_is_risky_in_its_preview_and_
     assert_eq!((status, &applied["status"]["pending"]), (201, &window));
     assert!(!core.mock.reachability().unwrap().groups[0].management, "applied at once");
     assert_eq!(live.next().await, json!({ "topic": "confirm_window", "kind": "changed", "item": window }));
-    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "2" })).await.0, 204);
+    assert_eq!(core.post("/api/v1/changesets/pending/confirm", json!({ "id": "3" })).await.0, 204);
     core.mock.jump_to("2030-01-01T00:05:00Z".parse().unwrap());
     assert_eq!(core.get("/api/v1/groups/home").await.1["spec"]["management"], false, "confirmed: it stays");
 }

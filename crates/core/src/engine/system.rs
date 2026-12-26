@@ -332,7 +332,13 @@ impl Engine {
         let day = self.clock().as_ref().map(|reading| reading.now.date());
         let from = self.this_box();
         let password = password.to_owned();
-        let file = self.with_scrypt(move || configuration::export(&image, from.as_ref(), &password)).await;
+        let work_factor = self.configuration_work_factor.load(std::sync::atomic::Ordering::Relaxed);
+        let file = self
+            .with_scrypt(move || match work_factor {
+                0 => configuration::export(&image, from.as_ref(), &password),
+                n => configuration::export_with_work_factor(&image, from.as_ref(), &password, n),
+            })
+            .await;
         tracing::info!("the configuration was downloaded");
         Ok((configuration::file_name(day), file))
     }

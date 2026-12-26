@@ -28,6 +28,7 @@ async fn a_write_that_arrives_after_its_deadline_is_refused_and_does_nothing() {
     let core = TestCore::signed_in().await;
     let path = tablet(&core).await;
     // The core's clock only moves on: by the time the write arrives it reads more than this.
+    crate::support::in_real_time();
     let deadline = core.live().await.clock().await;
     tokio::time::sleep(std::time::Duration::from_millis(5)).await;
 

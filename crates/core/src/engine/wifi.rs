@@ -6,7 +6,8 @@ use std::time::Duration;
 use super::*;
 use crate::{
     adoption::{
-        FeatureSupport, MovedStation, Reach, WifiApplied, WifiCapabilities, from_wifi_capabilities, household_wifi,
+        FeatureSupport, HouseholdWifi, MovedStation, Reach, WifiApplied, WifiCapabilities, from_wifi_capabilities,
+        household_wifi,
     },
     resources::RadioStatus,
     state::WifiSpec,
@@ -23,11 +24,13 @@ pub const WIFI_EVERY: Duration = Duration::from_secs(15);
 
 /// What an access point's radios show after an attempt to set the shared Wi-Fi `spec` on it, with
 /// its model's `caps`: `applied` when it answered, why not otherwise; `previous` is what they showed
-/// before, for the same Wi-Fi or another.
+/// before, for the same Wi-Fi or another. `again`: it is what the access point was last set to, so one
+/// that had to change was changed by hand; else a device may have moved to another group.
 pub(super) fn radio_status(
     caps: &WifiCapabilities,
     previous: Option<&(WifiSpec, RadioStatus)>,
     spec: &WifiSpec,
+    again: bool,
     applied: Result<&WifiApplied, &str>,
 ) -> RadioStatus {
     let current = previous.is_some_and(|(was, _)| was == spec);
@@ -56,7 +59,7 @@ pub(super) fn radio_status(
         if caps.fast_handover != FeatureSupport::Unsupported {
             status.fast_handover = Some(result.fast_handover);
         }
-        if caps.restores_hand_edits && result.changed && current && before.is_some_and(|s| s.current) {
+        if caps.restores_hand_edits && result.changed && again && current && before.is_some_and(|s| s.current) {
             status.restored = true;
         }
     }
@@ -71,6 +74,19 @@ impl Engine {
             wifi.status.built_in = Some(built_in);
         }
         Some(wifi)
+    }
+
+    /// The shared Wi-Fi as an access point is set to it, with each device's place
+    /// ([`crate::adoption::household_wifi`]).
+    pub(super) fn household_wifi(&self, state: &state::State) -> Result<Option<HouseholdWifi>, Error> {
+        let (devices, infrastructure) = {
+            let store = self.store();
+            (store.seen_devices()?, store.seen_infrastructure()?)
+        };
+        let ports = self.ports().clone().unwrap_or_default();
+        // The recovery admits a device on a cable alone, never one behind an access point.
+        let dhcp = derive::dhcp(state, &ports, &devices, &infrastructure, None);
+        Ok(household_wifi(state, &derive::radius(state, &dhcp, &infrastructure, None)))
     }
 
     pub(super) fn wifi_still_applying(&self) -> Result<bool, Error> {
@@ -109,15 +125,25 @@ impl Engine {
             let group = derive::device_spec(state, device).group;
             derive::group(state, &group, None).and_then(|g| g.spec.vlan)
         };
-        let until = tokio::time::Instant::now() + Duration::from_secs(31);
-        let moved: BTreeMap<_, _> = devices
-            .iter()
-            .filter(|d| placement(before, d) != placement(after, d))
-            .flat_map(|d| d.hardware_addresses.iter().map(|mac| (mac.clone(), until)))
-            .collect();
-        if moved.is_empty() {
+        let placed_anew: Vec<&SeenDevice> =
+            devices.iter().filter(|device| placement(before, device) != placement(after, device)).collect();
+        if placed_anew.is_empty() {
             return Ok(());
         }
+        // One the open door lets in joined on the group's VLAN already, where its access point asked
+        // RADIUS: its address shows it (#451). Taking it off would only keep it off the Wi-Fi a while.
+        let door = self.door();
+        let is_there = |device: &SeenDevice| {
+            let Some(door) = door.as_ref().filter(|door| door.lets_in(before, device)) else { return false };
+            let address = device.ip_address.as_deref().and_then(|address| address.parse().ok());
+            derive::group_subnet(after, &door.group).zip(address).is_some_and(|(subnet, at)| subnet.contains(at))
+        };
+        let until = tokio::time::Instant::now() + Duration::from_secs(31);
+        let moved: BTreeMap<_, _> = placed_anew
+            .into_iter()
+            .filter(|device| !is_there(device))
+            .flat_map(|d| d.hardware_addresses.iter().map(|mac| (mac.clone(), until)))
+            .collect();
         let catalog = self.catalog();
         let mut live = self.adoptions();
         for ap in aps.iter().filter(|ap| {
@@ -145,7 +171,8 @@ impl Engine {
         }
     }
 
-    async fn sync_wifi(&self) -> Result<(), Error> {
+    /// Sets the shared Wi-Fi on every adopted access point once ([`Engine::keep_wifi`]).
+    pub(super) async fn sync_wifi(&self) -> Result<(), Error> {
         let Some(registry) = self.drivers.get() else { return Ok(()) };
         let _one_round = self.setting_wifi.lock().await;
         let (state, seen) = {
@@ -153,7 +180,7 @@ impl Engine {
             (store.state()?, store.seen_infrastructure()?)
         };
         let Some(wifi_spec) = state.wifi.as_ref().map(WifiSpec::for_access_points) else { return Ok(()) };
-        let Some(base_house) = household_wifi(&state, Vec::new()) else { return Ok(()) };
+        let Some(base_house) = self.household_wifi(&state)? else { return Ok(()) };
         let trusted = derive::wifi_access_points(&state, &seen);
         let now = tokio::time::Instant::now();
         // One offline is left until it is back (#260): what it showed is forgotten, so that it shows
@@ -251,8 +278,13 @@ impl Engine {
                         Err(e.to_string())
                     }
                 };
+                let again = live.wifi_set.get(id) == Some(&base_house);
+                if applied.is_ok() {
+                    live.wifi_set.insert(id.clone(), base_house.clone());
+                }
                 let previous = live.radios.get(id);
-                let mut status = radio_status(caps, previous, &wifi_spec, applied.as_ref().map_err(String::as_str));
+                let mut status =
+                    radio_status(caps, previous, &wifi_spec, again, applied.as_ref().map_err(String::as_str));
                 // One that fails once is tried again before its failure shows (#297): it shows what
                 // it showed of this Wi-Fi, or this Wi-Fi under way.
                 if applied.is_ok() {

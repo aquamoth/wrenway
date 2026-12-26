@@ -45,6 +45,9 @@
 //!   and what it answered.
 //! - [`drift`]: the parts the HAL converges and reads back, when the drift loop reads which back, and
 //!   the process behind a change to the ruleset.
+//! - [`netlink`]: netlink's own form, its messages and their attributes.
+//! - [`servers`]: what each device carries with each server on the internet, by the server's name: read
+//!   from the openings of its connections, the answers to its lookups and the kernel's byte counts (#390).
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
 //! - [`mdns`]: what the mDNS responder (`wrenway-mdns`) answers: `router.local` and `wrenway.local`
 //!   to each device from the box's address in the device's own subnet.
@@ -125,6 +128,7 @@ pub mod lldp;
 pub mod mdns;
 #[cfg(target_os = "linux")]
 pub mod neighbours;
+pub mod netlink;
 pub mod observations;
 pub mod openwrt;
 #[cfg(target_os = "linux")]
@@ -146,6 +150,7 @@ pub mod render;
 pub mod renewal;
 #[cfg(unix)]
 pub mod screen;
+pub mod servers;
 pub mod services;
 #[cfg(unix)]
 pub mod speed;

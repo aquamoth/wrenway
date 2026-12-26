@@ -28,12 +28,14 @@ pub const MARKER: &str = "factory-reset";
 
 /// The core's files a factory reset erases: the store, with the files SQLite keeps beside it, and
 /// the certificate and its private key, which are kept next to it too, the revert notice
-/// ([`crate::revert_notice`]), the usage ([`crate::usage`]), the floor plans ([`crate::floor_plans`]), and the admin password a debug image keeps
-/// readable ([`crate::kept_password`]). Anything else in the directory (a log, say) is left alone.
+/// ([`crate::revert_notice`]), the usage ([`crate::usage`]), the sites ([`crate::sites`]), the floor plans
+/// ([`crate::floor_plans`]), the lists of names ([`crate::name_lists`]), and the admin password a debug
+/// image keeps readable ([`crate::kept_password`]). Anything else in the directory (a log, say) is left
+/// alone.
 #[derive(Debug, Clone)]
 pub struct Files {
     store: PathBuf,
-    /// The directory the usage is kept in, where that isn't the store's.
+    /// The directory the usage and the sites are kept in, where that isn't the store's.
     usage: Option<PathBuf>,
 }
 
@@ -43,7 +45,7 @@ impl Files {
         Files { store: store.to_path_buf(), usage: None }
     }
 
-    /// With the usage kept in the directory `usage`.
+    /// With the usage and the sites kept in the directory `usage`.
     pub fn with_usage_in(self, usage: PathBuf) -> Self {
         Files { usage: Some(usage), ..self }
     }
@@ -63,9 +65,19 @@ impl Files {
         self.usage_dir().join(crate::usage::FILE)
     }
 
+    /// The sites' own file ([`crate::sites`]).
+    pub fn sites(&self) -> PathBuf {
+        self.usage_dir().join(crate::sites::FILE)
+    }
+
     /// The floor plans' own file ([`crate::floor_plans`]).
     pub fn floor_plans(&self) -> PathBuf {
         self.dir().join(crate::floor_plans::FILE)
+    }
+
+    /// The folder of the lists of names ([`crate::name_lists`]).
+    pub fn name_lists(&self) -> PathBuf {
+        self.dir().join(crate::name_lists::DIR)
     }
 
     fn usage_dir(&self) -> &Path {
@@ -99,17 +111,21 @@ impl Files {
         let plans: Vec<String> = crate::floor_plans::files().collect();
         let names = sqlite.iter().chain(&plans).map(String::as_str).chain(others);
         let beside = names.map(|name| self.dir().join(name));
-        for file in beside.chain(crate::usage::files().map(|name| self.usage_dir().join(name))) {
+        let used = crate::usage::files().chain(crate::sites::files()).map(|name| self.usage_dir().join(name));
+        for file in beside.chain(used) {
             match std::fs::remove_file(&file) {
                 Ok(()) => {}
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
                 Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", file.display()))),
             }
         }
-        // A restore's snapshot that wasn't put in place yet holds the old owner's setup too.
-        match std::fs::remove_dir_all(self.dir().join(crate::snapshot::DIR)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
+        // A restore's snapshot that wasn't put in place yet holds the old owner's setup too, and which
+        // lists are here tells what they had refused.
+        for folder in [self.dir().join(crate::snapshot::DIR), self.name_lists()] {
+            match std::fs::remove_dir_all(folder) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
         }
         self.sync_dir()
     }
@@ -186,7 +202,7 @@ mod tests {
     use super::*;
 
     /// A store's directory with a store, SQLite's files, the certificate and its key, the usage
-    /// and one set aside, the floor plans, a revert notice, and a log.
+    /// and one set aside, the floor plans, a list of names, a revert notice, and a log.
     fn place() -> (tempfile::TempDir, Files) {
         let dir = tempfile::tempdir().unwrap();
         let files = ["store.sqlite", "store.sqlite-wal", "store.sqlite-shm", "certificate.pem", "private-key.pem"];
@@ -196,6 +212,8 @@ mod tests {
         for name in files.into_iter().chain(usage).chain(plans).chain([crate::revert_notice::FILE]) {
             std::fs::write(dir.path().join(name), "of the old owner").unwrap();
         }
+        std::fs::create_dir(dir.path().join("name-lists")).unwrap();
+        std::fs::write(dir.path().join("name-lists/a"), "of the old owner").unwrap();
         std::fs::write(dir.path().join("core.log"), "a log").unwrap();
         let files = Files::beside(&dir.path().join("store.sqlite"));
         (dir, files)
@@ -238,10 +256,12 @@ mod tests {
         let usage = tempfile::tempdir().unwrap();
         let files = files.with_usage_in(usage.path().to_path_buf());
         std::fs::write(files.usage(), "of the old owner").unwrap();
+        std::fs::write(files.sites(), "of the old owner's children").unwrap();
 
         files.erase().unwrap();
 
         assert_eq!(files.usage(), usage.path().join("traffic.sqlite"));
+        assert_eq!(files.sites(), usage.path().join("sites.sqlite"));
         assert_eq!(left(&usage), Vec::<String>::new());
         assert!(!left(&dir).contains(&"store.sqlite".to_string()));
     }

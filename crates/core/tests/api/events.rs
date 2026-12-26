@@ -5,7 +5,7 @@ use serde_json::json;
 use wrenway_core::api::events::HEARTBEAT;
 use wrenway_hal::{Observation, Presence};
 
-use crate::support::TestCore;
+use crate::support::{TestCore, in_real_time};
 
 #[tokio::test]
 async fn a_subscription_sends_the_current_state_first() {
@@ -100,6 +100,8 @@ async fn a_subscription_from_a_device_marks_that_device_in_the_snapshot_and_in_e
 #[tokio::test]
 async fn every_socket_hears_a_heartbeat_as_it_opens_and_every_two_seconds_whether_or_not_it_is_subscribed() {
     let core = TestCore::start().await;
+    // The core's clock is the computer's own.
+    in_real_time();
     let mut quiet = core.live().await;
     let first = quiet.next_message(Duration::from_millis(500)).await.expect("a heartbeat as the socket opens");
     assert_eq!(first["topic"], "heartbeat");

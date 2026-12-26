@@ -14,12 +14,16 @@ use std::{
 
 use tokio::sync::oneshot;
 use wrenway_hal::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates, Plugins};
-use wrenway_plugin::Info;
+use wrenway_plugin::{Info, Plugin};
+use wrenway_plugin_family_filter_hagezi::FamilyFilter;
 use wrenway_plugin_file::{Manifest, PROGRAM, PluginId, ROOT, Refusal, Version, open, settings::to_json};
 use wrenway_upgrade_file::Trust;
 use wrenway_varlink::Endpoint;
 
-use super::{Program, program::Running};
+use super::{
+    Program,
+    program::{FilterElsewhere, Running},
+};
 
 /// How much is free on the plugins' disk until a test says otherwise: 1 GiB.
 pub const FREE: u64 = 1 << 30;
@@ -392,8 +396,17 @@ impl Work {
         plugin.starts += 1;
         runs.again = None;
         let served = (program != Program::Stops).then(|| {
+            // The family filter needs nothing of a box, so it runs itself.
+            if id.as_str() == wrenway_plugin_family_filter_hagezi::ID {
+                let filter = FamilyFilter::new(runs.version.as_str());
+                match program {
+                    Program::Works => return serve(Arc::new(filter)),
+                    Program::Elsewhere => return serve(Arc::new(FilterElsewhere(filter))),
+                    _ => {}
+                }
+            }
             let info = Info { id: id.to_string(), version: runs.version.to_string() };
-            serve(Running { info, program, starts: plugin.starts, configuration: Mutex::default() })
+            serve(Arc::new(Running { info, program, starts: plugin.starts, configuration: Mutex::default() }))
         });
         match served {
             Some(Ok(served)) => runs.served = Some(served),
@@ -413,7 +426,7 @@ impl Work {
 }
 
 /// Serves `plugin` in a thread of its own, on a free port of the loopback, until its sender is dropped.
-fn serve(plugin: Running) -> Result<(Endpoint, oneshot::Sender<()>), String> {
+fn serve(plugin: Arc<dyn Plugin>) -> Result<(Endpoint, oneshot::Sender<()>), String> {
     let (stop, stopped) = oneshot::channel();
     let (say, listens) = channel();
     let serve = move || {
@@ -428,7 +441,7 @@ fn serve(plugin: Running) -> Result<(Endpoint, oneshot::Sender<()>), String> {
             // Not as what it serves until: that waits for the call in progress, which one that hangs
             // never ends.
             tokio::select! {
-                _ = wrenway_plugin::serve(Arc::new(plugin), listener, std::future::pending()) => {}
+                _ = wrenway_plugin::serve(plugin, listener, std::future::pending()) => {}
                 _ = stopped => {}
             }
         });

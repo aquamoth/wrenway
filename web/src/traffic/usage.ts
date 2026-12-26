@@ -2,7 +2,7 @@
 // no React: the appliance counts and compares; this only picks and words it.
 import type { Schemas } from '../api/client'
 import { speedIn, type TrafficUnit } from '../ui/trafficUnit'
-import { addDays, addMonths, dayOfMonth, hourName, monthShort, periodName, two, usualWeekOf, WEEKDAYS } from './format'
+import { addDays, addMonths, dayOfMonth, hourName, mondayOf, monthShort, periodName, two, usualWeekOf, WEEKDAYS, type Period as AnyPeriod } from './format'
 import { partIn, type Part } from './groups'
 
 export type Usage = Schemas['Usage']
@@ -18,11 +18,14 @@ export function bytesOf(way: Way, amount: { received_bytes: number; sent_bytes: 
 }
 
 /** What is asked for: which period, and a day in it; today's without one. */
-export type Asked = { period: Period; date?: string }
+export type Asked<P extends AnyPeriod = Period> = { period: P; date?: string }
 
 /** The first day of the period `date` is in, and of the one after it. */
-const firstDay = (period: Period, date: string) => (period === 'day' ? date : period === 'month' ? addMonths(date, 0) : `${date.slice(0, 4)}-01-01`)
-const nextFirst = (period: Period, date: string) => (period === 'day' ? addDays(date, 1) : addMonths(firstDay(period, date), period === 'month' ? 1 : 12))
+const firstDay = (period: AnyPeriod, date: string) => ({ day: () => date, week: () => mondayOf(date), month: () => addMonths(date, 0), year: () => `${date.slice(0, 4)}-01-01` })[period]()
+const nextFirst = (period: AnyPeriod, date: string) => {
+  const from = firstDay(period, date)
+  return { day: () => addDays(from, 1), week: () => addDays(from, 7), month: () => addMonths(from, 1), year: () => addMonths(from, 12) }[period]()
+}
 
 /** The latest day an answer tells has begun: while its period goes on, today, or of a year this month's first; else the day after it. */
 export const latestDay = (usage: Usage): string => (usage.so_far ? (usage.bars.at(-1)?.from.slice(0, 10) ?? usage.from) : usage.until)
@@ -32,7 +35,7 @@ export const latestDay = (usage: Usage): string => (usage.so_far ? (usage.bars.a
  * appliance may not have answered yet; none before the counting started, nor after `today`, the latest
  * day known to have begun. And whether what was asked for still goes on.
  */
-export function steps(asked: Asked, today: string, countedSince?: string | null): { earlier?: string; later?: string; now: boolean } {
+export function steps(asked: Asked<AnyPeriod>, today: string, countedSince?: string | null): { earlier?: string; later?: string; now: boolean } {
   const from = firstDay(asked.period, asked.date ?? today)
   const next = nextFirst(asked.period, from)
   return { earlier: countedSince && countedSince < from ? firstDay(asked.period, addDays(from, -1)) : undefined, later: countedSince && next <= today ? next : undefined, now: from <= today && today < next }

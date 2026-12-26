@@ -108,7 +108,7 @@ async fn a_plugin_is_installed_set_up_updated_and_removed() {
             "summary": "Says hello, and counts how many times it has started.",
             "stage": "on_offer",
             "waits_for": null, "version": null, "to": "1.0.0", "percent": null, "update": null, "failed": null,
-            "undone": null, "ruled_out": null, "says": null, "withdrawn": false, "version_withdrawn": false, "successor": null, "settings": []
+            "undone": null, "ruled_out": null, "says": null, "filter": null, "withdrawn": false, "version_withdrawn": false, "successor": null, "settings": []
         }
     });
     assert_eq!(list, json!({ "items": [on_offer], "offers": "known" }));
@@ -664,8 +664,12 @@ async fn a_hal_that_goes_away_and_comes_back_finds_the_plugins_running() {
     let core = installed(&plugins).await;
     let before = plugins.host.states().serial;
 
+    // It is starting for no longer than it takes a HAL to come back.
+    let mut live = core.live().await;
+    live.subscribe("plugins").await;
+    live.next().await;
     core.mock.end_observations();
-    at(&core, "starting").await;
+    live.next_where(|heard| heard["item"]["status"]["stage"] == "starting").await;
     core.mock.report(Observation::plugins(plugins.host.states()));
     let back = runs(&core, "1.0.0").await;
 

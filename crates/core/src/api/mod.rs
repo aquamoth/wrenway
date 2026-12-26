@@ -36,12 +36,14 @@ mod icons;
 mod infrastructure;
 mod jobs;
 mod links;
+mod open_door;
 mod plugins;
 mod revisions;
 mod schedules;
 mod session;
 mod setup;
 mod sign_ins;
+mod sites;
 mod speed_tests;
 mod system;
 mod traffic;
@@ -127,8 +129,10 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(plugins::routes())
         .merge(wifi::routes())
         .merge(traffic::routes())
+        .merge(sites::routes())
         .merge(floor_plans::routes())
         .merge(speed_tests::routes())
+        .merge(open_door::routes())
         .merge(events::routes())
         // One count for all that takes the admin password.
         .layer(axum::Extension(Arc::new(sign_ins::SignIns::default())))

@@ -169,7 +169,9 @@ struct Piece {
 /// Makes the image `raw` the upgrade file too: puts its signed manifest in it, at
 /// [`upgrade::MANIFEST_AT`], then writes it compressed `to` (`.img.zst`) and checks that as a box
 /// reads it. `partitions` are the image's, and mkosi wrote its root hash in `roothash`; the
-/// manifest is signed with `key`, and carries the signers file `signers` (empty for none).
+/// manifest is signed with `key`, and carries the signers file `signers` (empty for none). An
+/// `official` build compresses at [`LEVEL_OFFICIAL`]; a development build uses [`LEVEL_DEV`].
+#[allow(clippy::too_many_arguments)]
 pub fn write(
     raw: &Path,
     partitions: &[Partition],
@@ -177,6 +179,7 @@ pub fn write(
     about: &About,
     key: &[u8],
     signers: &[u8],
+    official: bool,
     to: &Path,
 ) -> Result<(), String> {
     let failed = |e: io::Error| format!("{}: {e}", raw.display());
@@ -275,7 +278,8 @@ pub fn write(
     drop(image);
 
     let partial = to.with_extension("partial");
-    compress(raw, &partial).map_err(|e| format!("{}: {e}", partial.display()))?;
+    let level = if official { LEVEL_OFFICIAL } else { LEVEL_DEV };
+    compress(raw, &partial, level).map_err(|e| format!("{}: {e}", partial.display()))?;
     check(&partial, &manifest, key)?;
     fs::rename(&partial, to).map_err(|e| format!("{}: {e}", to.display()))?;
     for payload in &manifest.payloads {
@@ -286,16 +290,20 @@ pub fn write(
     Ok(())
 }
 
-/// How hard the image is compressed: Zstandard's level 19, as small as xz makes it, and far faster
-/// to unpack, on a box too.
-const LEVEL: i32 = 19;
+/// How hard an official image is compressed: Zstandard's level 19, as small as xz makes it, and far
+/// faster to unpack, on a box too.
+const LEVEL_OFFICIAL: i32 = 19;
+
+/// How hard a development image is compressed: fast to write locally and on pull requests, as
+/// `xtask/src/plugin.rs` does with `FAST`.
+const LEVEL_DEV: i32 = 3;
 
 /// Writes the image `raw` compressed `to`, in one frame that says its size (which flashing tools
 /// show progress by) and carries its checksum, on every processor.
-fn compress(raw: &Path, to: &Path) -> io::Result<()> {
+fn compress(raw: &Path, to: &Path, level: i32) -> io::Result<()> {
     let mut from = File::open(raw)?;
     let size = from.metadata()?.len();
-    let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(File::create(to)?), LEVEL)?;
+    let mut encoder = zstd::stream::write::Encoder::new(BufWriter::new(File::create(to)?), level)?;
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u32);
     encoder.multithread(threads)?;
     encoder.include_checksum(true)?;
@@ -453,9 +461,9 @@ mod tests {
         let about = About { platform: upgrade::RPI5, profile: upgrade::DEBUG, version: "0.2.0" };
         let to = dir.join(upgrade::file_name("0.2.0", upgrade::RPI5, upgrade::DEBUG));
 
-        let wrong_hash = write(&raw, &parts, &"ab".repeat(32), &about, &key, b"", &dir.join("wrong.img.zst"));
-        let written = write(&raw, &parts, roothash, &about, &key, &signers, &to);
-        let again = write(&raw, &parts, roothash, &about, &key, &signers, &dir.join("again.img.zst"));
+        let wrong_hash = write(&raw, &parts, &"ab".repeat(32), &about, &key, b"", false, &dir.join("wrong.img.zst"));
+        let written = write(&raw, &parts, roothash, &about, &key, &signers, false, &to);
+        let again = write(&raw, &parts, roothash, &about, &key, &signers, false, &dir.join("again.img.zst"));
 
         let (file, raw_now) = (fs::read(&to), fs::read(&raw).unwrap());
         let _ = fs::remove_dir_all(&dir);
@@ -534,8 +542,16 @@ mod tests {
         let about = About { platform: upgrade::X86_64, profile: upgrade::SHIPPED, version: "0.2.0" };
         let to = dir.join(upgrade::file_name("0.2.0", upgrade::X86_64, upgrade::SHIPPED));
 
-        let written =
-            write(&raw, &parts, &format!("{}{}", usr_uuid, verity_uuid).replace('-', ""), &about, &key, b"", &to);
+        let written = write(
+            &raw,
+            &parts,
+            &format!("{}{}", usr_uuid, verity_uuid).replace('-', ""),
+            &about,
+            &key,
+            b"",
+            false,
+            &to,
+        );
         let file = fs::read(&to);
         let _ = fs::remove_dir_all(&dir);
         written.unwrap();

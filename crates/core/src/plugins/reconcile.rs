@@ -162,7 +162,7 @@ mod tests {
     }
 
     fn kept(version_: Option<&str>, failed: Option<&str>, erase: bool) -> BTreeMap<PluginId, KeptPlugin> {
-        let kept = KeptPlugin { version: version_.map(version), failed: failed.map(version), erase };
+        let kept = KeptPlugin { version: version_.map(version), failed: failed.map(version), erase, filter: None };
         BTreeMap::from([(id("example"), kept)])
     }
 

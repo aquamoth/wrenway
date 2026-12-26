@@ -15,14 +15,14 @@ mkdir -p "$XDG_RUNTIME_DIR"
 assets=$PWD/target/lab/wifi
 # The guests' assets, built again when the station's recipe is newer than its image.
 prepared() {
-    [[ -s $assets/station.img && -s $assets/vwifi-client && $assets/station.img -nt $here/station ]] || XDG_RUNTIME_DIR=$outer "$here/prepare"
+    [[ -s $assets/station.img && -s $assets/vwifi-client && -d $assets/out-basic && $assets/station.img -nt $here/station ]] || XDG_RUNTIME_DIR=$outer "$here/prepare"
 }
 case "${1:-}" in
     up)
         prepared
         cargo xtask lab up
         cargo xtask lab chain
-        (cd "$assets" && "$here/run" up)
+        (cd "$assets" && "$here/run" "$@")
         cargo xtask lab wifi cable up;;
     box)
         prepared
@@ -39,5 +39,5 @@ case "${1:-}" in
         nsenter --preserve-credentials -t "$(cat "$XDG_RUNTIME_DIR/wrenway-lab/switch.pid")" -U -n ip link set "$1" "$2";;
     join|activate) exec cargo xtask lab wifi "$@";;
     desktop|password|deploy|reset|cable) exec cargo xtask lab "$@";;
-    *) echo "usage: $0 up|box|radio|down|desktop|password|deploy|reset|cable|join|activate|ap1 up|ap1 down|ap2 up|ap2 down" >&2; exit 1;;
+    *) echo "usage: $0 up [--basic]|box|radio|down|desktop|password|deploy|reset|cable|join|activate|ap1 up|ap1 down|ap2 up|ap2 down" >&2; exit 1;;
 esac

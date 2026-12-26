@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use futures_util::{StreamExt, stream::BoxStream};
 use wrenway_hal::{
     Alarm, ClockReading, DeviceCounters, Dhcp, Disk, FactoryAnswer, Firmware, Hal, HalError, Handshake, Heard,
-    InstallPhase, InternetOff, Networks, Observation, Plugins, PortCounters, Radius, RateLimits, Reachability, Relay,
-    SpeedPhase, SpeedProgress, UpgradeProgress,
+    InstallPhase, InternetOff, NameFilters, Networks, Observation, Plugins, PortCounters, Radius, RateLimits,
+    Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress, UpgradeProgress,
 };
 
 use crate::world::{Power, Radio, World};
@@ -89,6 +89,13 @@ impl Hal for SimHal {
         Ok(())
     }
 
+    /// Only how many names it refuses is printed: they may be a million.
+    async fn apply_name_filters(&self, desired: NameFilters) -> Result<(), HalError> {
+        let handed = self.world.handed_name_filters(desired);
+        println!("core handed name filters: {}", serde_json::to_string(&handed).unwrap_or_default());
+        Ok(())
+    }
+
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
         println!("core handed reachability: {}", serde_json::to_string(&desired).unwrap_or_default());
         self.world.handed_reachability(desired);
@@ -123,6 +130,11 @@ impl Hal for SimHal {
 
     async fn device_counters(&self) -> Result<Vec<DeviceCounters>, HalError> {
         let counters = self.world.device_counters();
+        counters.ok_or_else(|| HalError::Failed("the reachability area hasn't been handed yet".into()))
+    }
+
+    async fn server_counters(&self) -> Result<Vec<ServerCounters>, HalError> {
+        let counters = self.world.server_counters();
         counters.ok_or_else(|| HalError::Failed("the reachability area hasn't been handed yet".into()))
     }
 
