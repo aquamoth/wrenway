@@ -40,6 +40,7 @@ test('the grid starts with Home let in everywhere, and each cell lets one group 
   await expect(cell(page, 'Home', 'Router'), 'the last group that reaches the router keeps it').toBeDisabled()
   await expect(cell(page, 'Home', 'Router')).toHaveAttribute('title', 'One access group has to reach the router.')
   await expect(grid(page).getByText('Black hole')).toHaveCount(0)
+  for (const icon of ['world', 'router']) await expect(grid(page).locator(`[data-icon="tabler:${icon}"] path`).first()).toBeAttached()
 
   // Quick taps in one column all count.
   await cell(page, 'Visitors', 'Things').click()

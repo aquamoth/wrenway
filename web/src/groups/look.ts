@@ -49,7 +49,7 @@ export const lookOf = (id: string): Look => LOOKS[id] ?? PLAIN
 export const LOOK_ICONS = [...Object.values(LOOKS), PLAIN].map((look) => look.icon)
 
 /** What the grid of connections shows beside the groups: the internet and the router (./Connections.tsx). */
-export const CONNECTION_ICONS = { internet: 'world', router: 'router' }
+export const CONNECTION_ICONS = { internet: 'tabler:world', router: 'tabler:router' }
 
 /** The icons the picker offers first for an access group, before anything is searched. */
 export const LIKELY_GROUP_ICONS = [
