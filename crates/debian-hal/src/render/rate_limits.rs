@@ -6,15 +6,19 @@
 //!
 //! - **Download** is shaped on the LAN bridge, as the bridge sends it on: the `netdev` table's
 //!   `throttle_down` chain, on the bridge's egress hook, sets the packet's `meta priority` to the
-//!   device's class by its destination hardware address (`ether daddr map @throttled_down`).
+//!   device's class by its destination hardware address (`ether daddr map @throttled_down`), when it
+//!   came in from the WAN port, as its mark says ([`FROM_THE_WAN`]): what the box itself or another
+//!   group's device sends the device is no download from the internet.
 //!   Neither the `inet` table's forward nor postrouting hook can: the hardware address isn't known
 //!   there yet. Only what the bridge itself sends passes there, so traffic between served ports is
 //!   never shaped.
 //! - **Upload** is shaped on the WAN port: the `inet` table's `throttle_up` chain marks each packet
 //!   from the LAN with the device's mark by its source hardware address (`meta mark set ether saddr
 //!   map @throttled_up`), and an `fw` filter per device sends that mark to its class. The mark
-//!   survives NAT. The bare acknowledgements of a TCP download pass it by ([`up_rules`]): held to the
-//!   upload's limit, they would slow the download too.
+//!   survives NAT.
+//!
+//! The bare acknowledgements of a TCP download pass the upload's limit by, and an upload's the download's
+//! ([`bare_ack`]): held to a low limit, they would slow the other direction too.
 //!
 //! A device in no map is in no class: HTB sends its packets straight on, unshaped. Who is
 //! throttled is map elements and tc classes, so a promotion out of Untrusted deletes one element
@@ -30,7 +34,10 @@ use wrenway_hal::RateLimits;
 
 use super::{
     BRIDGE,
-    nftables::{Chain, Data, Element, Family, HARDWARE_ADDRESS, Hook, LanSide, Ruleset, Set, Table, hardware_address},
+    counters::FROM_THE_WAN,
+    nftables::{
+        Chain, Data, Element, Family, HARDWARE_ADDRESS, Hook, LanSide, Ruleset, Set, Table, hardware_address, is,
+    },
 };
 use crate::drift::Area;
 
@@ -178,7 +185,7 @@ pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled, lan: &LanSide) {
     netdev.chains.push(Chain {
         name: DOWN_CHAIN.into(),
         hook: Some(Hook { kind: "filter", hook: "egress", priority: 0, policy: "accept", device: Some(BRIDGE.into()) }),
-        rules: vec![vec![by_hardware_address("priority", "daddr", DOWN_MAP)]],
+        rules: down_rules(),
     });
 }
 
@@ -186,23 +193,34 @@ pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled, lan: &LanSide) {
 /// TCP options.
 const BARE_ACK: u32 = 80;
 
-/// What marks each limited device's upload: a packet from the LAN gets its device's mark, but a bare
-/// TCP acknowledgement, one with no other flag and no room for more than a few bytes of data. A
-/// download is acknowledged with a packet for every few it brings, so a low upload limit would hold
-/// the download to some forty times itself.
-fn up_rules(lan: &LanSide) -> Vec<Vec<serde_json::Value>> {
+/// The Ethernet header, which a packet's length counts on the bridge's egress, but not in the `inet` table.
+const ETHERNET_HEADER: u32 = 14;
+
+/// Passes a bare TCP acknowledgement by, one with no other flag and no room for more than a few bytes
+/// of data, where a packet's length counts `header` bytes before the IP packet. What is sent one way is
+/// acknowledged with a packet for every few it brings, so a low limit the other way would hold it to
+/// some forty times that limit.
+fn bare_ack(header: u32) -> Vec<serde_json::Value> {
     let flags = json!({"&": [
         {"payload": {"protocol": "tcp", "field": "flags"}},
         {"|": ["fin", "syn", "rst", "psh", "ack"]},
     ]});
     vec![
-        vec![
-            json!({"match": {"op": "<=", "left": {"meta": {"key": "length"}}, "right": BARE_ACK}}),
-            json!({"match": {"op": "==", "left": flags, "right": "ack"}}),
-            json!({"accept": null}),
-        ],
-        vec![lan.matches("iifname"), by_hardware_address("mark", "saddr", UP_MAP)],
+        json!({"match": {"op": "<=", "left": {"meta": {"key": "length"}}, "right": BARE_ACK + header}}),
+        json!({"match": {"op": "==", "left": flags, "right": "ack"}}),
+        json!({"accept": null}),
     ]
+}
+
+/// What marks each limited device's upload: a packet from the LAN gets its device's mark.
+fn up_rules(lan: &LanSide) -> Vec<Vec<serde_json::Value>> {
+    vec![bare_ack(0), vec![lan.matches("iifname"), by_hardware_address("mark", "saddr", UP_MAP)]]
+}
+
+/// What sorts each limited device's download into its class: a packet that came in from the WAN port.
+fn down_rules() -> Vec<Vec<serde_json::Value>> {
+    let from_the_wan = is(json!({"meta": {"key": "mark"}}), json!(FROM_THE_WAN));
+    vec![bare_ack(ETHERNET_HEADER), vec![from_the_wan, by_hardware_address("priority", "daddr", DOWN_MAP)]]
 }
 
 /// The statement that sets a packet's `key` to what `map` has for the hardware address in `field`.

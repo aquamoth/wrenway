@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Area: rate limits. How fast the devices of each limited access group may use the internet:
-/// Untrusted's throttle, and the upload limit the owner gave a group (#454). A device in none of
+/// Untrusted's throttle, and the download and upload limits the owner gave a group (#472, #454). A device in none of
 /// `groups` is not limited.
 ///
 /// A limited group is listed even while it has no devices, so that a device moving between groups
@@ -20,7 +20,8 @@ pub struct GroupRateLimit {
     // The hardware addresses of its devices.
     pub devices: Vec<String>,
     // The most each of its devices may receive from the internet, in kilobits per second: 1 or
-    // more, or none when that isn't limited.
+    // more, or none when that isn't limited. What limits it never slows what the device sends: the bare
+    // acknowledgements of an upload aren't held to it.
     pub download_kbps: Option<u32>,
     // The most each of its devices may send to the internet, in kilobits per second: 1 or
     // more, or none when that isn't limited. What limits it never slows what the device receives: the

@@ -3318,6 +3318,14 @@ export interface components {
              */
             count_sites: boolean;
             /**
+             * Format: int32
+             * @description The most each of its devices may receive from the internet, in kilobits per second. Left out
+             *     while that isn't limited, as it is until someone limits it. It limits neither what a device sends
+             *     nor what it receives from other devices at home.
+             * @example 20000
+             */
+            download_limit_kbps?: number | null;
+            /**
              * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
              *     as `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,
              *     the web UI shows its built-in look.
@@ -3393,6 +3401,15 @@ export interface components {
              *     reaches nothing.
              */
             count_sites?: boolean | null;
+            /**
+             * Format: int64
+             * @description A new limit on what each of the group's devices may receive from the internet, in kilobits per
+             *     second, from 100 to 10000000 (refused with `invalid_download_limit` otherwise); `null` takes the
+             *     limit away. Neither Untrusted, which has the appliance's own limit (`fixed_group`), nor the Black
+             *     hole, which reaches nothing (`black_hole`), takes one.
+             * @example 20000
+             */
+            download_limit_kbps?: number | null;
             /**
              * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
              *     letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
