@@ -219,9 +219,10 @@ test('an access point adopted after Activate is adopted once the Wi-Fi runs on i
 
   // Renamed, it is updated on the access point: under way, in no warning's colour, until it runs.
   expect((await testbed.request('PATCH', '/api/v1/wifi', { spec: { name: 'Attic Loft' } })).status).toBe(200)
-  await expect(wifiOf).toContainText('Wi-FiOn', { timeout: 60_000 })
+  const current = async () => ((await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item).status.adoption.radio.current
+  await expect.poll(current, { timeout: 60_000 }).toBe(true)
+  await expect(wifiOf).toContainText('Wi-FiOn')
   await expect(apSheet.getByText(/Couldn't update the Wi-Fi/)).toHaveCount(0)
-  expect(((await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item).status.adoption.radio.current).toBe(true)
 
   // Unplugged, it says Offline and nothing of its Wi-Fi (#260).
   await testbed.sim('leave', '02:00:00:00:00:61')
