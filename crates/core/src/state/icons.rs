@@ -271,7 +271,7 @@ mod tests {
 
         let home = GroupId::home().default_spec().unwrap();
         let house = crate::state::GroupSpec { icon: Some("tabler:home-2".into()), ..home.clone() };
-        assert_eq!(house.summary_since(&home), "Changed the icon of access group \"Home\"");
-        assert_eq!(home.summary_since(&house), "Gave access group \"Home\" its default icon");
+        assert_eq!(house.summary_since(&home, |_| unreachable!()), "Changed the icon of access group \"Home\"");
+        assert_eq!(home.summary_since(&house, |_| unreachable!()), "Gave access group \"Home\" its default icon");
     }
 }

@@ -9,6 +9,7 @@ mod captive;
 mod chain;
 mod clock;
 mod confirm;
+mod connections;
 mod contract;
 mod counters;
 mod dhcp;

@@ -31,11 +31,11 @@ async function areas(testbed: Testbed) {
   return shown
 }
 
-/** The built-in groups that route, as the simulator is handed them, with these devices in each. Home, which has
+/** The built-in groups that route, as the simulator is handed them, with these devices in each. Home reaches them all and, as it has
  *  management access, reaches the Infrastructure network too. */
 function routed({ home = [], visitors = [], untrusted = [] }: { home?: string[]; visitors?: string[]; untrusted?: string[] }) {
   return [
-    { id: 'home', devices: home, reaches: ['home', 'infrastructure'], internet: true, management: true, captive: false, sites: false },
+    { id: 'home', devices: home, reaches: ['home', 'untrusted', 'visitors', 'infrastructure'], internet: true, management: true, captive: false, sites: false },
     { id: 'visitors', devices: visitors, reaches: [], internet: true, management: false, captive: false, sites: false },
     { id: 'untrusted', devices: untrusted, reaches: [], internet: true, management: false, captive: false, sites: false },
   ]

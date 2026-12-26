@@ -16,7 +16,7 @@ test('a device reported from the command line is in Home before Activate, and th
     networks: networksArea(null),
     reachability: {
       groups: [
-        { id: 'home', devices: [], reaches: ['home', 'infrastructure'], internet: true, management: true, captive: false, sites: false },
+        { id: 'home', devices: [], reaches: ['home', 'untrusted', 'visitors', 'infrastructure'], internet: true, management: true, captive: false, sites: false },
         { id: 'visitors', devices: [], reaches: [], internet: true, management: false, captive: false, sites: false },
         { id: 'untrusted', devices: [], reaches: [], internet: true, management: false, captive: false, sites: false },
         { id: 'infrastructure', devices: [], reaches: [], internet: true, management: false, captive: false, sites: false },

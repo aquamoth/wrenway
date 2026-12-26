@@ -29,7 +29,7 @@ use crate::{
     refusal::Refusal,
     resources::{AnomalySpecPatch, Difference, RevisionId, Wan, WanId},
     state::{
-        AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, FirmwareSpecPatch, GroupId, GroupSpecPatch,
+        AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, FirmwareSpecPatch, GroupId, GroupSpec, GroupSpecPatch,
         InfrastructureId, InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, Plugin,
         PluginId, PluginSpecPatch, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec,
         WifiSpecPatch, no_plugin,
@@ -75,6 +75,7 @@ pub enum Operation {
     /// Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and
     /// may set anything else a change to a group may. It gets the next id of the appliance's own (a
     /// number never used before), and a group subnet and VLAN picked for it unless `spec` gives them.
+    /// Home may connect to it from the start.
     CreateGroup { spec: GroupSpecPatch },
     /// Change an access group, as `PATCH /groups/{id}` does.
     UpdateGroup {
@@ -243,12 +244,18 @@ impl Operation {
                 let id = GroupId::own(state.next_own_group(context.last_own_group));
                 let spec = patch.created(&id)?;
                 name_free(state, &id, &spec.name)?;
+                known_reach(state, &spec)?;
                 let leases = context.ports.map(|ports| ports.leases.clone()).unwrap_or_default();
                 if let Some(refusal) = group_addressing::clash(state, &id, &spec, &leases) {
                     return Err(refusal);
                 }
                 let summary = format!("Created access group \"{}\"", spec.name);
                 after.groups.insert(id.clone(), spec);
+                // Home may connect to every group until the owner says otherwise (#454).
+                if let Some(home) = derive::group(state, &GroupId::home(), None) {
+                    let home = after.groups.entry(home.id).or_insert(home.spec);
+                    home.reaches.insert(id.clone());
+                }
                 // Its subnet and VLAN, unless it was given them, are picked as for any group, here, so
                 // that they are in its revision.
                 let picked = group_addressing::pick(&after, &leases, crate::random::below);
@@ -280,6 +287,9 @@ impl Operation {
                     }
                 };
                 after.groups.remove(id);
+                for spec in after.groups.values_mut() {
+                    spec.reaches.remove(id);
+                }
                 let mut moved = 0;
                 for spec in after.devices.values_mut().filter(|spec| spec.group == *id) {
                     spec.group = devices_to.clone();
@@ -319,7 +329,8 @@ impl Operation {
                 if let Some(refusal) = group_addressing::clash(state, id, &spec, &leases) {
                     return Err(refusal);
                 }
-                let summary = spec.summary_since(&current.spec);
+                known_reach(state, &spec)?;
+                let summary = spec.summary_since(&current.spec, |group| group_name(state, group));
                 // Before Activate, Home's subnet is the LAN subnet, and takes it along (#203).
                 if spec.subnet != current.spec.subnet && group_addressing::moves_the_lan(state, id) {
                     after.lan = spec.subnet;
@@ -830,6 +841,20 @@ fn listed(parts: &[String]) -> String {
         None => String::new(),
         Some((last, [])) => last.clone(),
         Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
+/// Why `spec` can't name the groups it may connect to: each must be a group of `state`'s, and not the
+/// Black hole, which nobody reaches.
+fn known_reach(state: &State, spec: &GroupSpec) -> Result<(), Refusal> {
+    if spec.reaches.contains(&GroupId::black_hole()) {
+        let name = group_name(state, &GroupId::black_hole());
+        return Err(Refusal::invalid("black_hole", format!("Nothing reaches {name}: no group can connect to it.")));
+    }
+    let groups = state.group_ids();
+    match spec.reaches.iter().find(|group| !groups.contains(group)) {
+        Some(group) => Err(Refusal::invalid("no_such_group", format!("There is no access group {group}."))),
+        None => Ok(()),
     }
 }
 

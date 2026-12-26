@@ -355,7 +355,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         Some(reachability) => {
             let mut ruleset = nftables::ruleset(wan_name, &lan_side, reachability)?;
             if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
-                internet_off::add(inet, &desired.internet_off);
+                internet_off::add(inet, &lan_side, &desired.internet_off);
                 let captive = reachability.groups.iter().filter(|g| g.captive).map(|g| g.id.as_str()).collect();
                 name_filters::add(inet, &lan_side, &desired.name_filters, &group_addresses(networks)?, &captive);
             }

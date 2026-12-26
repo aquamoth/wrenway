@@ -8,8 +8,8 @@ use crate::{
 };
 
 /// The reachability area: every access group that routes (all but the Black hole), the groups owners
-/// created included, with its rules (see [`GroupId::reach`]) and the management access its spec
-/// says, and who is in it; and until Activate the setup group too.
+/// created included, with what its spec says its devices may reach (its own too, [`GroupId::reaches_itself`]),
+/// and who is in it; and until Activate the setup group too.
 ///
 /// **Until Activate** the box is closed but usable: every device the appliance has seen, and every
 /// switch and access point, is in the setup group ([`GroupId::setup`]), whatever its own group
@@ -54,12 +54,15 @@ pub fn reachability(
     let mut groups: Vec<AccessGroup> = access_groups
         .iter()
         .filter_map(|group| {
-            let reach = group.id.reach()?;
+            // The Black hole's devices are in no group: all they send is dropped.
+            if group.id == GroupId::black_hole() {
+                return None;
+            }
+            let itself = group.id.reaches_itself().then_some(&group.id);
             Some(AccessGroup {
                 devices: vec![],
-                reaches: reach.groups.into_iter().map(|g| g.0).collect(),
-                internet: reach.internet,
-                // Its management access is in its spec: Home's can be turned off.
+                reaches: itself.into_iter().chain(&group.spec.reaches).map(|g| g.0.clone()).collect(),
+                internet: group.spec.internet,
                 management: group.spec.management,
                 captive: false,
                 // Nothing is counted of a household that is still setting up.
@@ -231,7 +234,7 @@ mod tests {
     /// reaches the Infrastructure network too.
     fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
         vec![
-            group("home", home, &["home", "infrastructure"], true),
+            group("home", home, &["home", "untrusted", "visitors", "infrastructure"], true),
             group("visitors", visitors, &[], false),
             group("untrusted", untrusted, &[], false),
         ]
@@ -484,8 +487,34 @@ mod tests {
 
         let mut expected = groups(&["02:00:00:00:00:01"], &[], &[]);
         expected[0].management = false;
-        expected[0].reaches = strings(&["home"]);
+        expected[0].reaches = strings(&["home", "untrusted", "visitors"]);
         assert_eq!(reach.groups, expected);
+    }
+
+    #[test]
+    fn each_group_reaches_the_groups_and_the_internet_its_spec_says_and_nobody_the_black_hole() {
+        let mut state = State { activated: true, ..State::default() };
+        let spec = |reaches: &[&str], internet| GroupSpec {
+            reaches: reaches.iter().map(|id| GroupId(id.to_string())).collect(),
+            internet,
+            ..GroupId::visitors().default_spec().unwrap()
+        };
+        state.groups.insert(GroupId::own(1), spec(&["home"], false));
+        state.groups.insert(GroupId::visitors(), spec(&["1"], true));
+
+        let groups = reachability(&state, &[], &[], &Wiring::default()).groups;
+
+        let rules: Vec<_> = groups.iter().map(|g| (g.id.as_str(), g.reaches.join(" "), g.internet)).collect();
+        assert_eq!(
+            rules,
+            [
+                ("home", "home untrusted visitors infrastructure".into(), true),
+                ("1", "1 home".into(), false),
+                ("visitors", "1".into(), true),
+                ("untrusted", String::new(), true),
+                ("infrastructure", String::new(), true),
+            ]
+        );
     }
 
     // ---- pauses ----

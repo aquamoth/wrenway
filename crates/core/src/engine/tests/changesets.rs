@@ -238,6 +238,11 @@ pub(super) fn home_manages(mock: &MockHal) -> bool {
 pub(super) async fn a_changeset_that_cuts_the_callers_own_management_access_is_risky_in_its_preview_and_goes_through_the_window()
  {
     let (engine, mock, tablet) = with_three_revisions().await;
+    // Another group has it, so Home's may be turned off.
+    let on = GroupSpecPatch { management: Some(true), ..Default::default() };
+    engine.update_group(&GroupId::visitors(), &on, root_on_the_web(), None).await.unwrap();
+    let window = engine.confirm_window().unwrap().unwrap();
+    engine.confirm(window.id, window.id, root_on_the_web()).await.unwrap();
     let off = changeset(serde_json::json!([
         { "op": "update_group", "id": "home", "spec": { "management": false } },
     ]));

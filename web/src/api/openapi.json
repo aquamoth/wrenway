@@ -1546,7 +1546,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in\nthe order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked\nas for any group, unless the request gives them. Its devices reach each other and the internet,\nwith no throttle, and the appliance's management only once its management access is turned on.\nIt applies at once, and every live subscriber hears it.",
+        "summary": "Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in\nthe order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked\nas for any group, unless the request gives them. Its devices reach each other and the internet,\nwith no throttle, and other groups and the appliance's management only as its spec allows. Home may\nconnect to it (`reaches`) from the start.\nIt applies at once, and every live subscriber hears it.",
         "operationId": "create_group",
         "requestBody": {
           "content": {
@@ -1570,7 +1570,7 @@
             }
           },
           "422": {
-            "description": "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)",
+            "description": "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole (`black_hole`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -1677,7 +1677,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "Change what people set for an access group, such as its name, or its subnet and VLAN ID. It\napplies at once, and every live subscriber hears the group as it is now. Visitors and Untrusted\nkeep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves\nthe group's devices to it: a device alone on one of the box's ports at once, any other at its next\nrenewal.",
+        "summary": "Change what people set for an access group, such as its name, what it may connect to, or its subnet\nand VLAN ID. It applies at once, and every live subscriber hears the group as it is now. What it may no\nlonger connect to is cut off at once, open connections included. Visitors and Untrusted\nkeep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves\nthe group's devices to it: a device alone on one of the box's ports at once, any other at its next\nrenewal.",
         "operationId": "update_group",
         "parameters": [
           {
@@ -1721,7 +1721,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
+            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8569,6 +8569,8 @@
           "name",
           "paused",
           "management",
+          "internet",
+          "reaches",
           "count_sites"
         ],
         "properties": {
@@ -8584,9 +8586,13 @@
             "description": "The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such\nas `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,\nthe web UI shows its built-in look.",
             "example": "tabler:luggage"
           },
+          "internet": {
+            "type": "boolean",
+            "description": "Whether its devices may reach the internet. Every group's may from the start but the Black\nhole's, which never do."
+          },
           "management": {
             "type": "boolean",
-            "description": "Management access: whether its devices may reach the appliance's management (the web UI,\nthe API). Home has it from the start; Visitors, Untrusted and the Black hole never do."
+            "description": "Management access: whether its devices may reach the appliance's management (the web UI,\nthe API), and the switches and access points. Only Home has it from the start; the Black hole\nnever does, and some group always does."
           },
           "name": {
             "type": "string",
@@ -8596,6 +8602,17 @@
           "paused": {
             "type": "boolean",
             "description": "Whether it is paused: all network access of its devices is stopped, the appliance's\nmanagement included, whatever its schedules say, until someone resumes it. Its devices stay\nin it."
+          },
+          "reaches": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The other access groups whose devices its devices may open connections to, by id. It works one\nway: answers always come back, but a group named here opens connections to this one only when\nits own `reaches` names it. Its own id is never here, nor the Black hole's, which nobody\nreaches. From the start Home may connect to every group, one made later included, and no other\ngroup to any.",
+            "example": [
+              "visitors",
+              "untrusted"
+            ]
           },
           "subnet": {
             "type": [
@@ -8638,12 +8655,19 @@
             "maxLength": 71,
             "pattern": "^(tabler:[a-z0-9]+(-[a-z0-9]+)*|upload:[0-9a-f]{64})$"
           },
+          "internet": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`false` keeps the group's devices off the internet, `true` lets them on it again. For the Black\nhole only `false` is taken (`black_hole`)."
+          },
           "management": {
             "type": [
               "boolean",
               "null"
             ],
-            "description": "`false` turns the group's management access off, `true` on: Home's, and that of a group an\nowner created, which has none when it is created. Visitors and Untrusted keep their rules, and\nthe Black hole reaches nothing; for them only the value they have is taken. After Activate\nthis is a risky change: it reverts in 90 seconds unless it is confirmed\n(`/changesets/pending`)."
+            "description": "`false` turns the group's management access off, `true` on. The Black hole reaches nothing, so\nfor it only `false` is taken (`black_hole`), and the last group that has it keeps it\n(`last_management`). After Activate this is a risky change: it reverts in 90 seconds unless it\nis confirmed (`/changesets/pending`)."
           },
           "name": {
             "type": [
@@ -8658,6 +8682,20 @@
               "null"
             ],
             "description": "`true` pauses the group, `false` resumes it. Every group can be paused, Visitors and\nUntrusted included."
+          },
+          "reaches": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The other access groups its devices may open connections to, all of them, by id: one left out\nloses what was open too. The group's own id is taken and left out, since that isn't anyone's to\nchange. An id that names no group is refused (`no_such_group`), and so is the Black hole's, and\nany for the Black hole itself (`black_hole`).",
+            "example": [
+              "visitors",
+              "untrusted"
+            ]
           },
           "subnet": {
             "type": [
@@ -9740,7 +9778,7 @@
       },
       "NewGroup": {
         "type": "object",
-        "description": "A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a\nchange to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out\nis a household group's: no management access, not paused, and a subnet and VLAN ID the appliance\npicks.",
+        "description": "A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a\nchange to a group may (what it may connect to, its subnet and VLAN ID, a pause, its icon). What it leaves\nout: it may connect to the internet but to no other group nor to the management, it isn't paused, and the\nappliance picks its subnet and VLAN ID.",
         "required": [
           "spec"
         ],
@@ -10021,7 +10059,7 @@
           },
           {
             "type": "object",
-            "description": "Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and\nmay set anything else a change to a group may. It gets the next id of the appliance's own (a\nnumber never used before), and a group subnet and VLAN picked for it unless `spec` gives them.",
+            "description": "Create an access group of the owner's own, as `POST /groups` does: `spec` needs a name, and\nmay set anything else a change to a group may. It gets the next id of the appliance's own (a\nnumber never used before), and a group subnet and VLAN picked for it unless `spec` gives them.\nHome may connect to it from the start.",
             "required": [
               "spec",
               "op"

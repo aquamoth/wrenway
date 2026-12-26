@@ -21,14 +21,14 @@ const LOOKS: Record<string, Look> = {
   visitors: {
     icon: 'tabler:luggage',
     pill: 'bg-blue-100 text-blue-800',
-    about: "For guests' devices: internet, but cut off from everything at home.",
+    about: "For guests' devices.",
   },
   untrusted: {
     icon: 'tabler:shield-question',
     pill: 'bg-amber-100 text-amber-900',
-    about: "Where devices the appliance doesn't recognise land. They have slow internet and can't reach anything at home.",
+    about: "Where devices the appliance doesn't recognise land. Their internet is slow.",
     forDevice: {
-      text: "The appliance doesn't recognise this device. It has slow internet and can't reach anything at home while you decide.",
+      text: "The appliance doesn't recognise this device. It has slow internet while you decide.",
       note: 'border border-amber-200 bg-amber-50',
     },
   },
@@ -47,6 +47,9 @@ export const lookOf = (id: string): Look => LOOKS[id] ?? PLAIN
 
 /** Every icon a group shows while its spec names none. */
 export const LOOK_ICONS = [...Object.values(LOOKS), PLAIN].map((look) => look.icon)
+
+/** What the grid of connections shows beside the groups: the internet and the router (./Connections.tsx). */
+export const CONNECTION_ICONS = { internet: 'tabler:world', router: 'tabler:router' }
 
 /** The icons the picker offers first for an access group, before anything is searched. */
 export const LIKELY_GROUP_ICONS = [

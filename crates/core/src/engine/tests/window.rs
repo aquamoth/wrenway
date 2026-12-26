@@ -378,16 +378,16 @@ pub(super) async fn after_activate_the_wan_set_by_hand_and_a_groups_management_a
     clock_at(&engine, &mock, "2030-01-07T12:01:30Z").await;
     assert_eq!(wan_port(&mock), None, "reverted: activated with no WAN");
 
-    let off = GroupSpecPatch { management: Some(false), ..Default::default() };
-    engine.update_group(&GroupId::home(), &off, root_on_the_web(), None).await.unwrap();
+    let on = GroupSpecPatch { management: Some(true), ..Default::default() };
+    engine.update_group(&GroupId::visitors(), &on, root_on_the_web(), None).await.unwrap();
 
-    assert!(!mock.reachability().unwrap().groups[0].management, "applied at once");
+    assert!(mock.reachability().unwrap().groups[1].management, "applied at once");
     let window = engine.confirm_window().unwrap().expect("pending");
-    assert_eq!(window.status.revisions[0].status.summary, "Turned off management access for access group \"Family\"");
+    assert_eq!(window.status.revisions[0].status.summary, "Turned on management access for access group \"Visitors\"");
     assert_eq!(window.status.deadline.0.timestamp(), utc("2030-01-07T12:03:00Z"));
     clock_at(&engine, &mock, "2030-01-07T12:03:00Z").await;
-    assert!(mock.reachability().unwrap().groups[0].management, "reverted");
-    assert!(engine.group(&GroupId::home()).unwrap().spec.management);
+    assert!(!mock.reachability().unwrap().groups[1].management, "reverted");
+    assert!(!engine.group(&GroupId::visitors()).unwrap().spec.management);
 }
 
 #[tokio::test]
