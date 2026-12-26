@@ -79,7 +79,7 @@ Moving a device from Untrusted into another access group, done by a person from 
 _Avoid_: validation, approval
 
 **Open door**:
-The few minutes in which a new device goes straight into one access group instead of Untrusted, because someone who may move devices shows that group's code ([ADR 0023](docs/adr/0023-a-groups-code-opens-the-door-for-new-devices.md)). The code is the household's ordinary Wi-Fi code; what makes it the group's is that the door is open. It lets in only devices the appliance has never seen, each as a change by whoever opened it, and it closes when the page that shows the code does, after five minutes at most. There is one at a time.
+The few minutes in which a new device goes straight into one access group instead of Untrusted, because someone who may move devices shows that group's code ([ADR 0023](docs/adr/0023-a-groups-code-opens-the-door-for-new-devices.md)). The code is the household's ordinary Wi-Fi code; what makes it the group's is that the door is open. It lets in only devices new to the appliance, which one the owner has forgotten is again, each as a change by whoever opened it, and it closes when the page that shows the code does, after five minutes at most. There is one at a time.
 _Avoid_: group code or group password (the code has nothing of the group in it), pairing, invitation
 
 **Icon**:

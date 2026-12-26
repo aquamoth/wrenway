@@ -166,6 +166,7 @@ mod tests {
             ip_address: Some(format!("192.0.2.1{id}")),
             hostname: (!hostname.is_empty()).then(|| hostname.into()),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            first_leased: None,
             last_seen: "2030-01-02T00:00:00Z".parse().unwrap(),
             generation: 0,
             told: Default::default(),

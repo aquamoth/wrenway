@@ -119,6 +119,7 @@ fn a_lease_for_a_new_hardware_address_is_a_new_device_first_seen_then() {
             ip_address: Some("192.0.2.10".into()),
             hostname: Some("tablet".into()),
             first_seen: at("2030-01-01T10:00:00Z"),
+            first_leased: Some(at("2030-01-01T10:00:00Z")),
             last_seen: at("2030-01-01T10:00:00Z"),
             generation: 0,
             told: Default::default(),
@@ -222,6 +223,7 @@ fn a_device_that_answered_over_snmp_is_a_new_device_at_the_address_it_answered_a
             ip_address: Some("192.0.2.31".into()),
             hostname: Some("printer".into()),
             first_seen: at("2030-01-01T10:00:00Z"),
+            first_leased: None,
             last_seen: at("2030-01-01T10:00:00Z"),
             generation: 0,
             told: Default::default(),
@@ -357,6 +359,7 @@ fn a_device_recorded_anew_is_its_next_generation_under_its_id_with_its_hardware_
         new,
         SeenDevice {
             first_seen: at("2030-01-02T10:00:00Z"),
+            first_leased: None,
             last_seen: at("2030-01-02T10:00:00Z"),
             generation: 1,
             ..old.clone()
@@ -364,9 +367,13 @@ fn a_device_recorded_anew_is_its_next_generation_under_its_id_with_its_hardware_
     );
     assert_eq!(store.seen_devices().unwrap(), vec![new.clone(), laptop], "one device for its hardware address");
     // Its next lease is the same generation's.
-    let again = store.record_lease(&lease("02:00:00:00:00:01", "192.0.2.12", None), at("2030-01-02T11:00:00Z"));
-    let again = again.unwrap();
+    let told = lease("02:00:00:00:00:01", "192.0.2.12", None);
+    let again = store.record_lease(&told, at("2030-01-02T11:00:00Z")).unwrap();
     assert_eq!((again.id, again.generation), (old.id.clone(), 1));
+    assert_eq!(again.first_leased, None, "one only told again may be from before it was forgotten");
+    let granted = Lease { granted: Some(at("2030-01-02T12:00:00Z").into()), ..told };
+    let again = store.record_lease(&granted, at("2030-01-02T12:00:00Z")).unwrap();
+    assert_eq!(again.first_leased, Some(at("2030-01-02T12:00:00Z")));
     assert_eq!(store.record_device_anew(&old.id, at("2030-01-03T10:00:00Z")).unwrap().generation, 2);
     assert!(store.record_device_anew(&DeviceId("9".into()), at("2030-01-03T10:00:00Z")).is_err());
 }

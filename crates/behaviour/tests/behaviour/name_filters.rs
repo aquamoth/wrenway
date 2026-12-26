@@ -134,6 +134,16 @@ async fn a_filtered_group_is_refused_its_names_whichever_resolver_it_asks_and_ev
     assert!(asked.contains(&"safe.example.com".to_string()), "{asked:?}");
     assert!(!asked.contains(&"search.example.com".to_string()), "{asked:?}");
 
+    // What a VPN's plugin hands on from a device that asks through its tunnel is the box's own (#470).
+    for tcp in [false, true] {
+        let ask = async |at, name| bed.look_up_from_the_box(at, name, tcp).await;
+        let ever = Ok(vec![EXAMPLE_AT[0].parse().unwrap()]);
+        assert_eq!(ask(HOME, "bad.example.com").await, Err("NXDOMAIN".into()), "TCP: {tcp}");
+        assert_eq!(ask(HOME, "www.example.com").await, ever, "TCP: {tcp}");
+        assert_eq!(ask(VISITORS, "bad.example.com").await, ever, "TCP: {tcp}");
+        assert_eq!(ask("127.0.0.1", "bad.example.com").await, ever, "the box's own, TCP: {tcp}");
+    }
+
     // Chosen for the other group instead, and then for none.
     core.apply_name_filters(filter(&["visitors"])).await.unwrap();
     let bad =

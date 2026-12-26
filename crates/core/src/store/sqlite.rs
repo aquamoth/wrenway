@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0018_plugins.sql"),
     include_str!("migrations/0019_speed_results.sql"),
     include_str!("migrations/0020_plugin_filters.sql"),
+    include_str!("migrations/0021_first_leased.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -140,7 +141,7 @@ impl SqliteStore {
     /// or an access point's too.
     fn recorded_device(&self, id: i64) -> Result<SeenDevice, StoreError> {
         let sql = "SELECT id, ip_address, hostname, first_seen, last_seen, generation, vendor_class,
-                   parameter_request_list, user_agent FROM seen_devices WHERE id = ?1";
+                   parameter_request_list, user_agent, first_leased FROM seen_devices WHERE id = ?1";
         let row = self.db.query_row(sql, [id], seen_device_row)?;
         self.seen_device_from(row)
     }
@@ -151,7 +152,7 @@ impl SqliteStore {
     fn select_seen_devices(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
         let sql = format!(
             "SELECT id, ip_address, hostname, first_seen, last_seen, generation, vendor_class, parameter_request_list,
-                    user_agent FROM seen_devices
+                    user_agent, first_leased FROM seen_devices
              WHERE id NOT IN (
                  SELECT device_id FROM seen_hardware_addresses
                  WHERE hardware_address IN (SELECT hardware_address FROM seen_infrastructure)
@@ -267,7 +268,7 @@ impl SqliteStore {
 
     fn seen_device_from(
         &self,
-        (id, ip_address, hostname, first_seen, last_seen, generation, told): SeenDeviceRow,
+        (id, ip_address, hostname, first_seen, last_seen, generation, told, first_leased): SeenDeviceRow,
     ) -> Result<SeenDevice, StoreError> {
         let mut addresses = self.db.prepare_cached(
             "SELECT hardware_address FROM seen_hardware_addresses WHERE device_id = ?1 ORDER BY rowid",
@@ -279,6 +280,7 @@ impl SqliteStore {
             ip_address,
             hostname,
             first_seen: timestamp(&first_seen)?,
+            first_leased: first_leased.as_deref().map(timestamp).transpose()?,
             last_seen: self.seen.get(&id).map_or_else(|| timestamp(&last_seen), |at| Ok(*at))?,
             generation,
             told,
@@ -295,6 +297,7 @@ impl SqliteStore {
                 "SELECT last_seen FROM seen_devices
                  WHERE id = ?1 AND ip_address IS ?2 AND (?3 IS NULL OR hostname IS ?3)
                  AND (NOT ?4 OR (vendor_class IS ?5 AND parameter_request_list IS ?6))
+                 AND (NOT ?8 OR first_leased IS NOT NULL)
                  AND NOT EXISTS (
                      SELECT 1 FROM seen_infrastructure WHERE hardware_address = ?7 AND ip_address IS NOT ?2
                  )",
@@ -307,7 +310,8 @@ impl SqliteStore {
                     client.is_some(),
                     client.and_then(|c| c.vendor_class.as_ref()),
                     client.map(|c| requested(&c.parameter_request_list)),
-                    address
+                    address,
+                    lease.granted.is_some()
                 ],
                 |r| r.get(0),
             )
@@ -324,10 +328,10 @@ fn requested(options: &[u8]) -> String {
 }
 
 /// A row of `seen_devices`, as [`seen_device_row`] reads it.
-type SeenDeviceRow = (i64, Option<String>, Option<String>, String, String, u32, Told);
+type SeenDeviceRow = (i64, Option<String>, Option<String>, String, String, u32, Told, Option<String>);
 
 /// A row of `seen_devices`, selected as its id, `ip_address`, `hostname`, `first_seen`, `last_seen`,
-/// `generation`, `vendor_class`, `parameter_request_list` and `user_agent`.
+/// `generation`, `vendor_class`, `parameter_request_list`, `user_agent` and `first_leased`.
 fn seen_device_row(r: &rusqlite::Row) -> rusqlite::Result<SeenDeviceRow> {
     let list: Option<String> = r.get(7)?;
     let told = Told {
@@ -335,7 +339,7 @@ fn seen_device_row(r: &rusqlite::Row) -> rusqlite::Result<SeenDeviceRow> {
         parameter_request_list: list.iter().flat_map(|l| l.split(',')).filter_map(|code| code.parse().ok()).collect(),
         user_agent: r.get(8)?,
     };
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, told))
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, told, r.get(9)?))
 }
 
 /// Makes `document` the current state.
@@ -683,7 +687,9 @@ impl Store for SqliteStore {
         self.unsynced(|store| {
             let at = at.to_string();
             let tx = store.db.transaction()?;
-            let id = match device_with(&tx, &address)? {
+            let known = device_with(&tx, &address)?;
+            let new = known.is_none();
+            let id = match known {
                 Some(id) => {
                     tx.execute(
                         "UPDATE seen_devices
@@ -701,6 +707,14 @@ impl Store for SqliteStore {
                 tx.execute(
                     "UPDATE seen_devices SET vendor_class = ?2, parameter_request_list = ?3 WHERE id = ?1",
                     params![id, client.vendor_class, requested(&client.parameter_request_list)],
+                )?;
+            }
+            // One only told again may be from before a device was forgotten; of a device nobody had seen, it says
+            // that it has an address.
+            if lease.granted.is_some() || new {
+                tx.execute(
+                    "UPDATE seen_devices SET first_leased = coalesce(first_leased, ?2) WHERE id = ?1",
+                    params![id, at],
                 )?;
             }
             // A switch or an access point that asks for an address is where its lease is now.
@@ -763,7 +777,8 @@ impl Store for SqliteStore {
     fn record_device_anew(&mut self, id: &DeviceId, at: jiff::Timestamp) -> Result<SeenDevice, StoreError> {
         let row = id.0.parse::<i64>().map_err(|_| StoreError(format!("no device {id} to record anew")))?;
         let changed = self.db.execute(
-            "UPDATE seen_devices SET generation = generation + 1, first_seen = ?2, last_seen = ?2 WHERE id = ?1",
+            "UPDATE seen_devices SET generation = generation + 1, first_seen = ?2, last_seen = ?2, first_leased = NULL
+             WHERE id = ?1",
             params![row, at.to_string()],
         )?;
         if changed == 0 {
