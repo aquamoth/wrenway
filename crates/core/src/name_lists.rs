@@ -145,6 +145,14 @@ pub struct AllMade {
     pub filters: NameFilters,
 }
 
+impl AllMade {
+    /// Whether it is the same as `other`, but for how new the lists are.
+    pub fn is_as(&self, other: &AllMade) -> bool {
+        self.of.len() == other.of.len()
+            && self.of.iter().all(|(id, made)| other.of.get(id).is_some_and(|other| made.is_as(other)))
+    }
+}
+
 /// The folder the lists are kept in.
 #[derive(Debug, Clone)]
 pub struct Folder(PathBuf);

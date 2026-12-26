@@ -155,7 +155,11 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.kept_plugins()?)
         };
-        if self.name_filters_due() || self.name_filters(&state, &kept) != handed {
+        let made = self.name_filters(&state, &kept);
+        // The newer lists of a night are handed over together: each time the resolver starts again, and the
+        // household waits a second.
+        let more_come = self.live_plugins().lists_renewing && made.is_as(&handed);
+        if self.name_filters_due() || (made != handed && !more_come) {
             hand_over_saved(&mut conn, self.handing()?).await;
         }
         Ok(())
@@ -165,7 +169,6 @@ impl Engine {
     pub(super) async fn keep_fetching_name_lists(&self, timing: &Timing) {
         let Some(setup) = self.name_filtering.setup.get() else { return std::future::pending().await };
         let mut changed = self.plugins.changed.subscribe();
-        let mut untold = false;
         loop {
             changed.borrow_and_update();
             // Without the time nobody can tell how old a list is.
@@ -175,18 +178,19 @@ impl Engine {
             };
             match self.next_name_list(setup, &home) {
                 Ok(Ok(wanted)) => {
-                    let first = !self.live_plugins().lists.contains_key(&wanted.id);
                     let came = self.fetch_name_list(setup, &wanted, timing, &mut changed).await;
-                    self.note_name_list(&wanted.id, came, timing);
-                    // One the router never had is waited for. The newer ones of a night are handed over
-                    // together: each time the resolver starts again, and the household waits a second.
-                    match first {
-                        true => self.plugins_changed(),
-                        false => untold = true,
+                    // One the router never had is waited for.
+                    if self.note_name_list(&wanted.id, came, timing) {
+                        self.plugins_changed();
                     }
                 }
-                Ok(Err(_)) if std::mem::take(&mut untold) => self.plugins_changed(),
-                Ok(Err(next)) => until(&mut changed, next).await,
+                Ok(Err(next)) => {
+                    let renewed = std::mem::take(&mut self.live_plugins().lists_renewing);
+                    match renewed {
+                        true => self.plugins_changed(),
+                        false => until(&mut changed, next).await,
+                    }
+                }
                 Err(e) => {
                     tracing::warn!("which list of names to fetch can't be told: {e}");
                     until(&mut changed, Instant::now() + timing.again.0).await;
@@ -293,9 +297,12 @@ impl Engine {
         kept.await.unwrap_or_else(|e| Err(e.to_string()))
     }
 
-    /// Notes how fetching the list `id` went: the one before stays while a new one can't be had.
-    fn note_name_list(&self, id: &ListId, came: Option<Result<Kept, String>>, timing: &Timing) {
+    /// Notes how fetching the list `id` went: the one before stays while a new one can't be had. Whether
+    /// the router had none before, so what came is handed over at once.
+    fn note_name_list(&self, id: &ListId, came: Option<Result<Kept, String>>, timing: &Timing) -> bool {
         let mut live = self.live_plugins();
+        let first = !live.lists.contains_key(id);
+        live.lists_renewing |= !first;
         match came {
             Some(Ok(kept)) => {
                 live.lists.insert(id.clone(), kept);
@@ -308,5 +315,6 @@ impl Engine {
             }
             None => {}
         }
+        first
     }
 }

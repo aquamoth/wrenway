@@ -7,10 +7,11 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use rasn_snmp::v2::Pdu;
+use tokio::time::Instant;
 
 use crate::{Oid, Value, mib};
 

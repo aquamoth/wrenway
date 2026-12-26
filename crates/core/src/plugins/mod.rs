@@ -136,6 +136,8 @@ pub struct Live {
     pub lists: BTreeMap<ListId, Kept>,
     /// The lists that couldn't be had the last time. The one before, if there was one, holds meanwhile.
     pub lists_later: BTreeMap<ListId, Later>,
+    /// Whether newer lists are being fetched, some of which came: they are handed over together.
+    pub lists_renewing: bool,
     /// What the HAL that is connected last took of each plugin's filter.
     pub filters_taken: BTreeMap<PluginId, Made>,
     /// When the HAL is handed the name filters again, which it couldn't take.

@@ -125,7 +125,7 @@ pub struct MockHal {
 /// received first, then sent.
 #[derive(Debug, Clone, Copy)]
 struct Counting {
-    since: std::time::Instant,
+    since: tokio::time::Instant,
     at: [u64; 2],
     bps: [u64; 2],
 }
@@ -321,7 +321,7 @@ impl MockHal {
     pub fn set_traffic(&self, port: u32, in_bps: u64, out_bps: u64) {
         let mut inner = self.lock();
         let at = inner.counters.get(&port).map_or([0, 0], Counting::now);
-        inner.counters.insert(port, Counting { since: std::time::Instant::now(), at, bps: [in_bps, out_bps] });
+        inner.counters.insert(port, Counting { since: tokio::time::Instant::now(), at, bps: [in_bps, out_bps] });
     }
 
     pub fn set_firmware(&self, firmware: Firmware) {

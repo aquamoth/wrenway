@@ -664,8 +664,12 @@ async fn a_hal_that_goes_away_and_comes_back_finds_the_plugins_running() {
     let core = installed(&plugins).await;
     let before = plugins.host.states().serial;
 
+    // It is starting for no longer than it takes a HAL to come back.
+    let mut live = core.live().await;
+    live.subscribe("plugins").await;
+    live.next().await;
     core.mock.end_observations();
-    at(&core, "starting").await;
+    live.next_where(|heard| heard["item"]["status"]["stage"] == "starting").await;
     core.mock.report(Observation::plugins(plugins.host.states()));
     let back = runs(&core, "1.0.0").await;
 

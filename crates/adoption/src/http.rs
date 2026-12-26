@@ -112,11 +112,18 @@ impl Connector {
                 Endpoint::Unix(path) => Ok(Box::new(tokio::net::UnixStream::connect(path).await?)),
                 #[cfg(not(unix))]
                 Endpoint::Unix(_) => Err(std::io::Error::other("no Unix sockets here")),
-                Endpoint::Tcp(address) => Ok(Box::new(TcpStream::connect(address).await?)),
+                Endpoint::Tcp(address) => Ok(Box::new(at_once(TcpStream::connect(address).await?)?)),
             },
-            _ => Ok(Box::new(TcpStream::connect(SocketAddr::from((at, port))).await?)),
+            _ => Ok(Box::new(at_once(TcpStream::connect(SocketAddr::from((at, port))).await?)?)),
         }
     }
+}
+
+/// `stream`, whose every message goes out at once: else a small one, as SSH's are, waits until the device
+/// acknowledged the one before, some 40 ms.
+fn at_once(stream: TcpStream) -> std::io::Result<TcpStream> {
+    stream.set_nodelay(true)?;
+    Ok(stream)
 }
 
 /// How a device's web UI is reached, as its driver says.

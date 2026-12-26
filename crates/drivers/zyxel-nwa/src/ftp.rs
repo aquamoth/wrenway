@@ -137,8 +137,16 @@ pub async fn put(
         data.shutdown().await
     };
     within(UPLOAD, "it took too long to take the image", sent).await?.map_err(broke)?;
-    drop(data);
-    control.installing().await
+    // Kept open and read until the unit answers: closed with something of the unit's unread, as TLS's own
+    // messages are, the connection is reset, and the unit loses what it hasn't read of the image.
+    let kept_open = async {
+        let _ = tokio::io::copy(&mut data, &mut tokio::io::sink()).await;
+        std::future::pending::<()>().await;
+    };
+    tokio::select! {
+        answered = control.installing() => answered,
+        () = kept_open => unreachable!("it is kept open until the unit answers"),
+    }
 }
 
 /// What `future` gives within `wait`, or a failure that says `else_why`.
