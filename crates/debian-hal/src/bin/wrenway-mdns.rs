@@ -4,13 +4,17 @@
 //! unprivileged, which the HAL starts once it has written the file naming the LAN side's
 //! interfaces (`render::mdns`, given as its one argument). Linux only.
 //!
-//! One UDP socket on port 5353 joins the group on each of those interfaces, again whenever one
-//! appears (a group VLAN's device, made after the responder started) or comes back as a new
-//! interface, looking once a second. A query that came in on any other interface is never
-//! answered. Each query's interface and destination come with it (`IP_PKTINFO`), and so do the
-//! addresses the box holds on that interface, read as it comes; the answer goes out of the same
-//! interface from the address the answer picked (`IP_PKTINFO`'s `ipi_spec_dst`), with an IP TTL of
-//! 255 (RFC 6762, 11).
+//! It also passes on what the devices search for and answer, over mDNS and SSDP, between the access groups'
+//! networks, as far as each group may connect to the others (`wrenway_debian_hal::discovery`, #454).
+//!
+//! A UDP socket for each protocol, on ports 5353 and 1900, joins the protocol's group on each of those
+//! interfaces, again whenever one appears (a group VLAN's device, made after the responder started) or
+//! comes back as a new interface, looking once a second. It reads its file again just as often, so a change
+//! of the groups or of what they may connect to takes no restart. A message that came in on any other
+//! interface is never answered or passed on. Each message's interface and destination come with it
+//! (`IP_PKTINFO`), and the addresses the box holds are read as it comes; what is sent goes out of the
+//! interface it is for from the address it is to come from (`IP_PKTINFO`'s `ipi_spec_dst`), with an IP TTL
+//! of 255 (RFC 6762, 11).
 
 #[cfg(target_os = "linux")]
 fn main() -> std::process::ExitCode {
@@ -38,54 +42,105 @@ mod linux {
     };
 
     use wrenway_debian_hal::{
+        discovery::{Discovery, PASSED_ON, Protocol, Received},
         mdns::{self, Held, To},
         render,
     };
 
-    /// How often it looks for interfaces it hasn't joined the group on yet.
+    /// How often it looks for interfaces it hasn't joined the groups on yet, and at its file.
     const LOOK_EVERY: Duration = Duration::from_secs(1);
+
+    const PROTOCOLS: [Protocol; 2] = [Protocol::Mdns, Protocol::Ssdp];
 
     pub fn main() -> ExitCode {
         tracing_subscriber::fmt().without_time().with_writer(std::io::stderr).with_ansi(false).init();
         let path = std::env::args().nth(1).unwrap_or_else(|| render::mdns::CONFIG.into());
-        let interfaces = match std::fs::read_to_string(&path) {
-            Ok(text) => render::mdns::interfaces(&text),
+        let mut text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
             Err(e) => return failed(format!("{path}: {e}")),
         };
+        let mut interfaces = render::mdns::interfaces(&text);
         if interfaces.is_empty() {
             return failed(format!("{path} names no interface"));
         }
-        let socket = match open() {
-            Ok(socket) => socket,
-            Err(e) => return failed(format!("can't listen on port {}: {e}", mdns::PORT)),
-        };
+        let mut sockets = Vec::new();
+        for protocol in PROTOCOLS {
+            match open(protocol.group().port()) {
+                Ok(socket) => sockets.push((protocol, socket, Membership::default())),
+                Err(e) => return failed(format!("can't listen on port {}: {e}", protocol.group().port())),
+            }
+        }
         tracing::info!("answering {} on {}", mdns::NAMES.join(" and "), interfaces.join(", "));
 
-        let mut membership = Membership::default();
+        let mut discovery = Discovery::default();
+        discovery.set_groups(render::mdns::groups(&text));
         let mut looked: Option<Instant> = None;
         let mut buffer = vec![0u8; 9000];
         loop {
             if looked.is_none_or(|at| at.elapsed() >= LOOK_EVERY) {
-                membership.join(&socket, &interfaces);
+                // The HAL writes the file whole, in one rename. One that is gone changes nothing.
+                if let Ok(new) = std::fs::read_to_string(&path)
+                    && new != text
+                {
+                    text = new;
+                    interfaces = render::mdns::interfaces(&text);
+                    discovery.set_groups(render::mdns::groups(&text));
+                }
+                for (protocol, socket, membership) in &mut sockets {
+                    membership.join(socket, *protocol.group().ip(), &interfaces);
+                }
                 looked = Some(Instant::now());
             }
-            let query = match receive(&socket, &mut buffer) {
-                Ok(Some(query)) => query,
-                Ok(None) => continue,
-                Err(e) => return failed(format!("can't receive: {e}")),
-            };
-            // Only on the LAN side's interfaces.
-            let Some(interface) = membership.name_of(query.interface) else { continue };
-            let held = held_on(interface);
-            let to_group = query.destination == mdns::GROUP;
-            let Some(answer) = mdns::answer(&buffer[..query.length], query.from, to_group, &held) else { continue };
-            let to = match answer.to {
-                To::Group => SocketAddrV4::new(mdns::GROUP, mdns::PORT),
-                To::Asker => query.from,
-            };
-            if let Err(e) = send(&socket, &answer.message, to, query.interface, answer.from) {
-                tracing::warn!("can't answer {} on {interface} from {}: {e}", query.from, answer.from);
+            if let Err(e) = wait(sockets.iter().map(|(_, socket, _)| socket)) {
+                return failed(format!("can't wait for a message: {e}"));
             }
+            for (protocol, socket, membership) in &sockets {
+                let received = match receive(socket, &mut buffer) {
+                    Ok(Some(received)) => received,
+                    Ok(None) => continue,
+                    Err(e) => return failed(format!("can't receive: {e}")),
+                };
+                // Only on the LAN side's interfaces.
+                let Some(interface) = membership.name_of(received.interface, &interfaces) else { continue };
+                let message = &buffer[..received.length];
+                let held = held();
+                let to_everyone = received.destination == *protocol.group().ip();
+                if *protocol == Protocol::Mdns
+                    && let Some(answer) = mdns::answer(
+                        message,
+                        received.from,
+                        to_everyone,
+                        held.get(interface).map_or(&[], Vec::as_slice),
+                    )
+                {
+                    let to = match answer.to {
+                        To::Group => protocol.group(),
+                        To::Asker => received.from,
+                    };
+                    tell(socket, &answer.message, to, received.interface, answer.from, 0);
+                }
+                let sides: Vec<(u32, Vec<Held>)> = interfaces
+                    .iter()
+                    .filter_map(|name| Some((*membership.joined.get(name)?, held.get(name)?.clone())))
+                    .collect();
+                let received = Received {
+                    protocol: *protocol,
+                    message,
+                    from: received.from,
+                    interface: received.interface,
+                    to_everyone,
+                };
+                for passed in discovery.pass(received, &sides, Instant::now()) {
+                    tell(socket, &passed.message, passed.to, passed.interface, passed.from, PASSED_ON);
+                }
+            }
+        }
+    }
+
+    /// Sends a message ([`send`]), or says why it can't.
+    fn tell(socket: &OwnedFd, message: &[u8], to: SocketAddrV4, interface: u32, from: Ipv4Addr, dscp: u8) {
+        if let Err(e) = send(socket, message, to, interface, from, dscp) {
+            tracing::warn!("can't send to {to} from {from}: {e}");
         }
     }
 
@@ -104,54 +159,59 @@ mod linux {
 
     impl Membership {
         /// Joins the group on each of `interfaces` that is there and not joined yet, or is there as a
-        /// new interface (its index changed). One that isn't there is forgotten: the kernel left the
-        /// group with it.
-        fn join(&mut self, socket: &OwnedFd, interfaces: &[String]) {
+        /// new interface (its index changed). One that is gone, or no longer one of them, it leaves: the
+        /// socket keeps each group it joined, even on an interface that is no more, and may join only 20.
+        fn join(&mut self, socket: &OwnedFd, group: Ipv4Addr, interfaces: &[String]) {
+            let on = |index: u32| libc::ip_mreqn {
+                imr_multiaddr: in_addr(group),
+                imr_address: in_addr(Ipv4Addr::UNSPECIFIED),
+                imr_ifindex: index as libc::c_int,
+            };
+            self.joined.retain(|name, joined| {
+                let index = CString::new(name.as_str()).map_or(0, |n| unsafe { libc::if_nametoindex(n.as_ptr()) });
+                let stays = index == *joined && interfaces.contains(name);
+                if !stays {
+                    // One the kernel forgot already is as well.
+                    let _ = set_option(socket, libc::IPPROTO_IP, libc::IP_DROP_MEMBERSHIP, &on(*joined));
+                }
+                stays
+            });
             for name in interfaces {
                 let Ok(c_name) = CString::new(name.as_str()) else { continue };
                 let index = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
-                if index == 0 {
-                    self.joined.remove(name);
+                if index == 0 || self.joined.contains_key(name) {
                     continue;
                 }
-                if self.joined.get(name) == Some(&index) {
-                    continue;
-                }
-                let request = libc::ip_mreqn {
-                    imr_multiaddr: in_addr(mdns::GROUP),
-                    imr_address: in_addr(Ipv4Addr::UNSPECIFIED),
-                    imr_ifindex: index as libc::c_int,
-                };
-                match set_option(socket, libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP, &request) {
+                match set_option(socket, libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP, &on(index)) {
                     Ok(()) => {}
                     Err(e) if e.raw_os_error() == Some(libc::EADDRINUSE) => {}
                     Err(e) => {
                         if self.failing.insert(name.clone()) {
-                            tracing::warn!("can't join the mDNS group on {name} yet: {e}");
+                            tracing::warn!("can't join {group} on {name} yet: {e}");
                         }
                         continue;
                     }
                 }
                 self.failing.remove(name);
                 self.joined.insert(name.clone(), index);
-                tracing::info!("listening on {name}");
+                tracing::info!("listening to {group} on {name}");
             }
         }
 
-        /// The name of the joined interface with `index`.
-        fn name_of(&self, index: u32) -> Option<&str> {
-            self.joined.iter().find(|(_, i)| **i == index).map(|(name, _)| name.as_str())
+        /// The name of the joined interface with `index`, if it is still one of `interfaces`.
+        fn name_of<'a>(&self, index: u32, interfaces: &'a [String]) -> Option<&'a str> {
+            interfaces.iter().find(|name| self.joined.get(*name) == Some(&index)).map(String::as_str)
         }
     }
 
-    /// The IPv4 addresses the box holds on `interface` now, each with its prefix length.
-    fn held_on(interface: &str) -> Vec<Held> {
+    /// The IPv4 addresses the box holds now, each with its prefix length, by interface.
+    fn held() -> HashMap<String, Vec<Held>> {
         let mut list: *mut libc::ifaddrs = ptr::null_mut();
         if unsafe { libc::getifaddrs(&mut list) } != 0 {
             tracing::warn!("can't list the addresses: {}", io::Error::last_os_error());
-            return Vec::new();
+            return HashMap::new();
         }
-        let mut held = Vec::new();
+        let mut held: HashMap<String, Vec<Held>> = HashMap::new();
         let mut at = list;
         while !at.is_null() {
             let entry = unsafe { &*at };
@@ -161,7 +221,7 @@ mod linux {
             }
             let family = unsafe { (*entry.ifa_addr).sa_family };
             let name = unsafe { CStr::from_ptr(entry.ifa_name) };
-            if i32::from(family) != libc::AF_INET || name.to_bytes() != interface.as_bytes() {
+            if i32::from(family) != libc::AF_INET {
                 continue;
             }
             let (address, mask) = unsafe {
@@ -169,16 +229,25 @@ mod linux {
                 let mask = &*(entry.ifa_netmask as *const libc::sockaddr_in);
                 (u32::from_be(address.sin_addr.s_addr), u32::from_be(mask.sin_addr.s_addr))
             };
-            held.push(Held { address: Ipv4Addr::from(address), prefix: mask.count_ones() as u8 });
+            let here = Held { address: Ipv4Addr::from(address), prefix: mask.count_ones() as u8 };
+            held.entry(name.to_string_lossy().into_owned()).or_default().push(here);
         }
         unsafe { libc::freeifaddrs(list) };
         held
     }
 
-    /// The socket: UDP on port 5353 of every address, telling each datagram's interface and
-    /// destination, sending with an IP TTL of 255 and never to itself, and waking at least once a
-    /// second.
-    fn open() -> io::Result<OwnedFd> {
+    /// Waits for a message on one of `sockets`, a second at most.
+    fn wait<'a>(sockets: impl Iterator<Item = &'a OwnedFd>) -> io::Result<()> {
+        let mut polled: Vec<libc::pollfd> =
+            sockets.map(|s| libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN, revents: 0 }).collect();
+        let ready = unsafe { libc::poll(polled.as_mut_ptr(), polled.len() as libc::nfds_t, 1000) };
+        let error = io::Error::last_os_error();
+        if ready < 0 && error.kind() != io::ErrorKind::Interrupted { Err(error) } else { Ok(()) }
+    }
+
+    /// A socket: UDP on `port` of every address, telling each datagram's interface and destination,
+    /// sending with an IP TTL of 255 and never to itself.
+    fn open(port: u16) -> io::Result<OwnedFd> {
         let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
@@ -194,9 +263,7 @@ mod linux {
         set_option(&socket, libc::IPPROTO_IP, libc::IP_MULTICAST_LOOP, &off)?;
         // Only the group on the interfaces it joined, never another socket's membership.
         set_option(&socket, libc::IPPROTO_IP, libc::IP_MULTICAST_ALL, &off)?;
-        let wake = libc::timeval { tv_sec: 1, tv_usec: 0 };
-        set_option(&socket, libc::SOL_SOCKET, libc::SO_RCVTIMEO, &wake)?;
-        let address = sockaddr_in(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, mdns::PORT));
+        let address = sockaddr_in(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port));
         let bound = unsafe {
             libc::bind(
                 socket.as_raw_fd(),
@@ -212,15 +279,15 @@ mod linux {
 
     /// A datagram received: how long it is, who sent it, the interface it came in on, and the
     /// address it was sent to.
-    struct Received {
+    struct Datagram {
         length: usize,
         from: SocketAddrV4,
         interface: u32,
         destination: Ipv4Addr,
     }
 
-    /// The next datagram, or none when a second passed without one (or it was cut short).
-    fn receive(socket: &OwnedFd, buffer: &mut [u8]) -> io::Result<Option<Received>> {
+    /// The next datagram, or none when there is none now (or it was cut short).
+    fn receive(socket: &OwnedFd, buffer: &mut [u8]) -> io::Result<Option<Datagram>> {
         let mut from: libc::sockaddr_in = unsafe { zeroed() };
         let mut iov = libc::iovec { iov_base: buffer.as_mut_ptr().cast(), iov_len: buffer.len() };
         let mut control = [0u64; 16];
@@ -231,7 +298,7 @@ mod linux {
         message.msg_iovlen = 1;
         message.msg_control = control.as_mut_ptr().cast();
         message.msg_controllen = size_of_val(&control) as _;
-        let length = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut message, 0) };
+        let length = unsafe { libc::recvmsg(socket.as_raw_fd(), &mut message, libc::MSG_DONTWAIT) };
         if length < 0 {
             let e = io::Error::last_os_error();
             return match e.kind() {
@@ -253,7 +320,7 @@ mod linux {
             }
         }
         let Some(info) = info else { return Ok(None) };
-        Ok(Some(Received {
+        Ok(Some(Datagram {
             length: length as usize,
             from: SocketAddrV4::new(Ipv4Addr::from(u32::from_be(from.sin_addr.s_addr)), u16::from_be(from.sin_port)),
             interface: info.ipi_ifindex as u32,
@@ -261,8 +328,15 @@ mod linux {
         }))
     }
 
-    /// Sends `datagram` to `to`, out of the interface with index `interface`, from `from`.
-    fn send(socket: &OwnedFd, datagram: &[u8], to: SocketAddrV4, interface: u32, from: Ipv4Addr) -> io::Result<()> {
+    /// Sends `datagram` to `to`, out of the interface with index `interface`, from `from`, with `dscp`.
+    fn send(
+        socket: &OwnedFd,
+        datagram: &[u8],
+        to: SocketAddrV4,
+        interface: u32,
+        from: Ipv4Addr,
+        dscp: u8,
+    ) -> io::Result<()> {
         let address = sockaddr_in(to);
         let mut iov = libc::iovec { iov_base: datagram.as_ptr() as *mut libc::c_void, iov_len: datagram.len() };
         let mut control = [0u64; 8];
@@ -272,7 +346,8 @@ mod linux {
         message.msg_iov = &mut iov;
         message.msg_iovlen = 1;
         message.msg_control = control.as_mut_ptr().cast();
-        message.msg_controllen = unsafe { libc::CMSG_SPACE(size_of::<libc::in_pktinfo>() as u32) } as _;
+        let space = |of: usize| unsafe { libc::CMSG_SPACE(of as u32) } as usize;
+        message.msg_controllen = (space(size_of::<libc::in_pktinfo>()) + space(size_of::<libc::c_int>())) as _;
         unsafe {
             let header = libc::CMSG_FIRSTHDR(&message);
             (*header).cmsg_level = libc::IPPROTO_IP;
@@ -284,6 +359,11 @@ mod linux {
                 ipi_addr: in_addr(Ipv4Addr::UNSPECIFIED),
             };
             ptr::write_unaligned(libc::CMSG_DATA(header) as *mut libc::in_pktinfo, info);
+            let header = libc::CMSG_NXTHDR(&message, header);
+            (*header).cmsg_level = libc::IPPROTO_IP;
+            (*header).cmsg_type = libc::IP_TOS;
+            (*header).cmsg_len = libc::CMSG_LEN(size_of::<libc::c_int>() as u32) as _;
+            ptr::write_unaligned(libc::CMSG_DATA(header) as *mut libc::c_int, libc::c_int::from(dscp) << 2);
         }
         if unsafe { libc::sendmsg(socket.as_raw_fd(), &message, 0) } < 0 {
             return Err(io::Error::last_os_error());

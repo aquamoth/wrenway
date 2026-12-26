@@ -164,6 +164,15 @@ impl DebianHal {
         }
     }
 
+    /// Converges the mDNS responder's file alone, once the networks area has been handed: which groups find
+    /// which groups' devices, as the reachability area has it now.
+    pub(super) async fn converge_discovery(&self, areas: &mut Areas) -> Result<(), HalError> {
+        let Some((_, mdns)) = resolver(areas)? else { return Ok(()) };
+        let converged = converge::mdns::converge(&mdns).await.map_err(failed);
+        note_invocation(&mut areas.invocations, render::mdns::UNIT).await;
+        converged
+    }
+
     /// Converges the resolver and the firewall to the name filters `desired`. When the resolver doesn't
     /// take them, the household goes on with it as it was before, and the call fails.
     pub(super) async fn filter_names(&self, desired: NameFilters) -> Result<(), HalError> {
@@ -266,6 +275,11 @@ impl DebianHal {
         let until = Instant::now() + converge::BOUNCE_FOR + listening::CARRIER_BACK_WITHIN;
         self.listening().bounced([number], until);
         converge::link_down(&link).await.map_err(failed)?;
+        // The port no longer gets the searches and broadcasts of the group the device was in.
+        let groups = areas.reachability.iter().flat_map(|r| &r.groups).map(|g| g.id.as_str());
+        if let Err(e) = converge::nftables::forget_port(&link, groups).await {
+            tracing::warn!("{link} still gets what its former group's devices send to everyone: {e}");
+        }
         tokio::spawn(async move {
             tokio::time::sleep(converge::BOUNCE_FOR).await;
             if let Err(e) = converge::link_back_up(&os, &link).await {
@@ -393,7 +407,13 @@ pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound
     let listeners = filtered.map(|f| render::name_filters::listeners(f, &addresses, &views)).unwrap_or_default();
     let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
     let unbound = unbound.filtering(&listeners).on(platform::now());
-    Ok(Some((unbound, render::mdns::config(&lan_side.interfaces()))))
+    let subnets = render::subnets_by_group(networks).map_err(HalError::Failed)?;
+    let between = match &areas.reachability {
+        Some(reachability) => render::mdns::groups_of(reachability, &subnets),
+        // Not handed in this run: the groups the file names stay, as the firewall's do.
+        None => converge::mdns::groups_now().map_err(failed)?,
+    };
+    Ok(Some((unbound, render::mdns::config(&lan_side.interfaces(), &between))))
 }
 
 /// FreeRADIUS's files for the RADIUS area, once it has been handed.
