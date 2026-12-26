@@ -1,6 +1,6 @@
 // A bottom sheet (docs/design/interaction.md): one item's details and actions, sliding up over a
 // dimmed backdrop. There is no close ✕: the drag handle, a tap on the backdrop or Esc dismisses
-// it. It slides up in 0.3 s and down in 0.2 s, and only the backdrop fades. Edits inside apply as
+// it, and so does the browser's Back (back.ts). It slides up in 0.3 s and down in 0.2 s, and only the backdrop fades. Edits inside apply as
 // they are made, so dismissing never loses anything.
 //
 // Its actions, if it has any, are in an action bar pinned under its content. An action that leaves
@@ -17,6 +17,7 @@
 // none while a confirmation dialog is open over it (ConfirmDialog), whose Esc is Cancel.
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { ActionBar, type Action } from './ActionBar'
+import { useBackCloses } from './back'
 import { cx } from './cx'
 
 /** How long the sheet takes to slide away, in milliseconds. */
@@ -27,6 +28,7 @@ export function BottomSheet({ open, onClose, label, actions, bar, wide = false, 
   const [shown, setShown] = useState(false)
   const dialog = useRef<HTMLDivElement>(null)
   const panel = useRef<HTMLDivElement>(null)
+  useBackCloses(open, onClose)
 
   useEffect(() => {
     if (open) {

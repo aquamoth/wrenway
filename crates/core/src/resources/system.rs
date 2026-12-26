@@ -1,7 +1,7 @@
 use serde::Serialize;
 
 use super::{Job, Moment};
-use crate::state::FirmwareSpec;
+use crate::state::{FirmwareSpec, TimeZoneSpec};
 
 /// The appliance itself. There is one and nobody sets anything on it, so it has neither an id nor a
 /// `spec`: only its `status`, at its own path.
@@ -118,6 +118,22 @@ pub struct FirmwareStatus {
     pub withheld: Vec<String>,
     /// The upgrade running now, as its job: null while none runs.
     pub upgrade: Option<Job>,
+}
+
+/// The time zone the appliance tells the time of day in: when schedules run, which day usage counts
+/// for, and when the router updates itself. There is one, so it has no id, at its own path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TimeZone {
+    pub spec: TimeZoneSpec,
+    pub status: TimeZoneStatus,
+}
+
+/// What the appliance knows of time zones.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct TimeZoneStatus {
+    /// Those there are to choose from, by their IANA names, in order.
+    #[schema(example = json!(["Africa/Nairobi", "America/New_York", "UTC"]))]
+    pub zones: Vec<String>,
 }
 
 /// What the router knows of the project's releases, since it started: `POST /system/firmware/check` has it

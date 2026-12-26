@@ -28,8 +28,10 @@ use super::{
 };
 use crate::{
     engine::{Brought, Engine, Restored},
-    resources::{Author, ConfirmWindow, Firmware, Job, OldAddress, OldAddressStatus, Recovery, RecoveryStatus, System},
-    state::FirmwareSpecPatch,
+    resources::{
+        Author, ConfirmWindow, Firmware, Job, OldAddress, OldAddressStatus, Recovery, RecoveryStatus, System, TimeZone,
+    },
+    state::{FirmwareSpecPatch, TimeZoneSpecPatch},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -38,6 +40,7 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .routes(routes!(restart))
         .routes(routes!(get_firmware, update_firmware))
         .routes(routes!(check_firmware))
+        .routes(routes!(get_time_zone, update_time_zone))
         .routes(routes!(upgrade, cancel_upgrade))
         .routes(routes!(go_back))
         .routes(routes!(factory_reset).layer(from_fn(takes_the_password)))
@@ -130,8 +133,8 @@ pub struct FirmwareUpdate {
     pub spec: FirmwareSpecPatch,
 }
 
-/// Change which releases the router follows (`ring`), and whether it and its plugins update by themselves
-/// at night (`automatic`). The router never goes to an older version by itself: following releases that
+/// Change which releases the router follows (`ring`), whether it and its plugins update by themselves
+/// (`automatic`), and from what time of day (`time`). The router never goes to an older version by itself: following releases that
 /// are behind the version running, it waits for a newer one. From Activate on it is a revision. Only the
 /// root account may.
 #[utoipa::path(
@@ -152,6 +155,48 @@ async fn update_firmware(
     Json(update): Json<FirmwareUpdate>,
 ) -> Result<Json<Firmware>, Rejection> {
     Ok(Json(engine.update_firmware(&update.spec, by.map(|Extension(author)| author)).await?))
+}
+
+/// Read the time zone the appliance tells the time of day in, and those there are to choose from. It is
+/// the browser's that saved the admin password, until the root account chooses another; null when none is
+/// known, and the appliance then tells the time in UTC.
+#[utoipa::path(
+    get,
+    path = "/system/time-zone",
+    tag = "system",
+    responses((status = 200, body = TimeZone))
+)]
+async fn get_time_zone(State(engine): State<Arc<Engine>>) -> Result<Json<TimeZone>, Rejection> {
+    Ok(Json(engine.time_zone()?))
+}
+
+/// A change to the time zone.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimeZoneUpdate {
+    pub spec: TimeZoneSpecPatch,
+}
+
+/// Change the time zone the appliance tells the time of day in: schedules, usage and automatic updates
+/// follow it from now on. From Activate on it is a revision. Only the root account may.
+#[utoipa::path(
+    patch,
+    path = "/system/time-zone",
+    tag = "system",
+    request_body = TimeZoneUpdate,
+    responses(
+        (status = 200, description = "The time zone, as `GET` answers it", body = TimeZone),
+        (status = 401, description = "Nobody is signed in (`not_signed_in`)", body = ApiError),
+        (status = 403, description = "Only the root account may (`root_only`)", body = ApiError),
+        (status = 422, description = "The appliance knows no such time zone (`unknown_time_zone`)", body = ApiError)
+    )
+)]
+async fn update_time_zone(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Json(update): Json<TimeZoneUpdate>,
+) -> Result<Json<TimeZone>, Rejection> {
+    Ok(Json(engine.update_time_zone(&update.spec, by.map(|Extension(author)| author)).await?))
 }
 
 /// Look for a new release now, as the web UI does when Settings opens. It answers once the router has the

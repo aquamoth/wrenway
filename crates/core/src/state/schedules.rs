@@ -112,6 +112,9 @@ pub struct TimeOfDay {
 }
 
 impl TimeOfDay {
+    /// When the night's work begins, unless the owner chose another time for it: 03:00.
+    pub const NIGHT: TimeOfDay = TimeOfDay { hour: 3, minute: 0 };
+
     /// `hour:minute`, or `None` when that isn't a time of day.
     pub fn new(hour: i8, minute: i8) -> Option<Self> {
         ((0..24).contains(&hour) && (0..60).contains(&minute)).then_some(TimeOfDay { hour, minute })

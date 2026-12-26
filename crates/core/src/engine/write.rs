@@ -215,7 +215,10 @@ impl Engine {
         if before.infrastructure != after.infrastructure {
             self.read_soon();
         }
-        if before.firmware != after.firmware || before.activated != after.activated {
+        if before.firmware != after.firmware
+            || before.time_zone != after.time_zone
+            || before.activated != after.activated
+        {
             self.updates_changed();
         }
         self.announce_all(changed?);

@@ -1,11 +1,13 @@
 //! The project's releases of Wrenway (`docs/design/upgrades.md`): the router looks for a new one when an
-//! owner opens Settings and at night, fetches it, and updates itself, its plugins and the switches and
-//! access points it adopted ([`super::device_firmware`]) by itself while the owner lets it.
+//! owner opens Settings and as it updates itself, fetches it, and updates itself, its plugins and the
+//! switches and access points it adopted ([`super::device_firmware`]) by itself while the owner lets it.
 //!
-//! **At night only** ([`crate::releases::at_night`]), by the clocks at home, one thing at a time, the
-//! plugins first, each on its trial before the next, then the adopted devices, and the router itself last. Nothing begins while anything else is under way: a
-//! confirm window, a job, a trial. What couldn't be fetched is tried again the same night. The task keeps
-//! nothing that matters, so it may stop anywhere and start again.
+//! **At the time of day the owner chose**, 03:00 unless they did, and for two hours from it
+//! ([`crate::releases::began`]), by the clocks at home: what is called the night here, whenever it is.
+//! One thing at a time, the plugins first, each on its trial before the next, then the adopted devices,
+//! and the router itself last. Nothing begins while anything else is under way: a confirm window, a job,
+//! a trial. What couldn't be fetched is tried again the same night. The task keeps nothing that matters,
+//! so it may stop anywhere and start again.
 
 use std::{path::PathBuf, time::Duration};
 
@@ -24,7 +26,7 @@ use super::{
 use crate::{
     releases::{self, Newest, Source, Timing, Trouble},
     resources::{self, Compared, Moment},
-    state::{FirmwareSpec, FirmwareSpecPatch, PluginId, PluginVersion},
+    state::{FirmwareSpec, FirmwareSpecPatch, PluginId, PluginVersion, TimeOfDay, TimeZoneSpecPatch},
 };
 
 /// How long an owner who opens Settings waits for the list at most: it goes on being fetched after that
@@ -73,8 +75,10 @@ struct Known {
 /// What was done this night.
 #[derive(Default)]
 struct Night {
-    /// Which night it is: no other's tries count.
-    date: Option<jiff::civil::Date>,
+    /// Which night it is, by when it began: no other's tries count.
+    began: Option<Zoned>,
+    /// The time of day it goes by, and the time zone that is told in, as last looked at.
+    by: Option<(TimeOfDay, Option<String>)>,
     /// Whether the plugins' list was asked for.
     asked: bool,
     /// Whether the releases' list came.
@@ -85,7 +89,8 @@ struct Night {
     devices: BTreeMap<InfrastructureId, Option<JobId>>,
     /// The upgrade begun last, by its job.
     upgrade: Option<JobId>,
-    /// Whether one was written, or an owner cancelled it: there is no other tonight.
+    /// Whether one was written, or an owner cancelled it, or they only just chose a time that is now: there
+    /// is no other tonight.
     enough: bool,
     /// How long the last try waited, and when the next is.
     later: Option<(Duration, Instant)>,
@@ -118,13 +123,35 @@ impl Engine {
         let _ = self.releases.setup.set(Setup { source, cache, timing });
     }
 
-    /// Changes which releases the router follows, or whether it updates itself. It is saved the one way
+    /// Changes which releases the router follows, or whether or when it updates itself. It is saved the one way
     /// every change is ([`Engine::make`]), a revision from Activate on. Only the root account may (401
     /// `not_signed_in`, 403 `root_only`).
     pub async fn update_firmware(&self, patch: &FirmwareSpecPatch, by: Option<Author>) -> Result<Firmware, Error> {
         the_root(by.clone(), "change how the router updates")?;
         self.write(Operation::UpdateFirmware { spec: patch.clone() }, by, None, |_, _, _| Ok(())).await?;
         self.firmware().await
+    }
+
+    /// The time zone the appliance tells the time of day in, and those there are.
+    pub fn time_zone(&self) -> Result<resources::TimeZone, Error> {
+        let zones = state::time_zones().to_vec();
+        Ok(resources::TimeZone {
+            spec: self.store().state()?.time_zone_spec(),
+            status: resources::TimeZoneStatus { zones },
+        })
+    }
+
+    /// Changes the time zone, as [`Engine::update_firmware`] changes how the router updates: clients hear of
+    /// every schedule and access group that it changes. Refused (422 `unknown_time_zone`) when the time zone
+    /// database doesn't know it.
+    pub async fn update_time_zone(
+        &self,
+        patch: &TimeZoneSpecPatch,
+        by: Option<Author>,
+    ) -> Result<resources::TimeZone, Error> {
+        the_root(by.clone(), "change the time zone")?;
+        self.write(Operation::UpdateTimeZone { spec: patch.clone() }, by, None, |_, _, _| Ok(())).await?;
+        self.time_zone()
     }
 
     /// An owner opened Settings: the list of the releases is fetched, unless it just was. Answers once it
@@ -310,7 +337,7 @@ impl Engine {
         self.releases.changed.send_modify(|count| *count += 1);
     }
 
-    /// Keeps the router and its plugins up to date by itself, at night, for as long as the core runs.
+    /// Keeps the router and its plugins up to date by itself, at the time chosen, for as long as the core runs.
     pub async fn keep_up_to_date(self: Arc<Self>) {
         let Some(setup) = self.releases.setup.get() else { return std::future::pending().await };
         if !self.upgrading.load(std::sync::atomic::Ordering::SeqCst)
@@ -338,11 +365,15 @@ impl Engine {
         }
         let look = setup.timing.look_every;
         let Some(now) = self.time_at_home().await else { return Ok(look) };
-        if !releases::at_night(&now) {
-            return Ok(releases::until_night(&now).min(FAR));
-        }
-        if night.date != Some(now.date()) {
-            *night = Night { date: Some(now.date()), ..Night::default() };
+        let time = state.firmware.time;
+        let by = Some((time, state.time_zone.clone()));
+        let before = std::mem::replace(&mut night.by, by.clone());
+        let Some(began) = releases::began(&now, time) else { return Ok(releases::until(&now, time).min(FAR)) };
+        if night.began.as_ref() != Some(&began) {
+            // The owner chose the time or the time zone just now: it counts from the next time it comes, so
+            // the router doesn't restart as they choose.
+            let enough = before.is_some() && before != by;
+            *night = Night { began: Some(began), by, enough, ..Night::default() };
         }
         let ended = night.upgrade.take().and_then(|id| Some((self.job(&id).ok()?.status.state, id)));
         match ended {

@@ -84,6 +84,30 @@ impl Testbed {
         self.ask(from, &format!("{server}:53"), name).await
     }
 
+    /// Looks `name` up at the resolver `server` on the box itself, as a VPN's plugin hands on what a device looks
+    /// up through its tunnel, over UDP or TCP: the addresses, or why there are none.
+    pub async fn look_up_from_the_box(&self, server: &str, name: &str, tcp: bool) -> Result<Vec<Ipv4Addr>, String> {
+        let to = if tcp { format!("TCP4:{server}:53") } else { format!("UDP4-DATAGRAM:{server}:53") };
+        let mut query = dns::query(1, name);
+        if tcp {
+            query.splice(0..0, (query.len() as u16).to_be_bytes());
+        }
+        let mut child = crate::podman::async_command()
+            .args(["exec", "--interactive", &self.lab, "socat", "-t", "1", "-", &to])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+            .expect("podman");
+        let mut input = child.stdin.take().expect("piped");
+        input.write_all(&query).await.map_err(|e| format!("can't send: {e}"))?;
+        drop(input);
+        let out = child.wait_with_output().await.map_err(|e| format!("can't ask: {e}"))?.stdout;
+        let answer = out.get(if tcp { 2 } else { 0 }..).filter(|answer| !answer.is_empty());
+        let records = dns::records(1, answer.ok_or(format!("no answer from {to} within 1 s"))?)?;
+        Ok(records.into_iter().map(|(address, _)| address).collect())
+    }
+
     /// Asks the LAN `from` is on over mDNS (`224.0.0.251`, port 5353) for `name`'s IPv4 addresses,
     /// and waits a second for an answer: the addresses, or why there are none.
     pub async fn look_up_mdns(&self, from: &Client, name: &str) -> Result<Vec<Ipv4Addr>, String> {

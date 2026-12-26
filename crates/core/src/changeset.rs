@@ -31,8 +31,8 @@ use crate::{
     state::{
         AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, FirmwareSpecPatch, GroupId, GroupSpec, GroupSpecPatch,
         InfrastructureId, InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, Plugin,
-        PluginId, PluginSpecPatch, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, WanSpecPatch, WifiSpec,
-        WifiSpecPatch, no_plugin,
+        PluginId, PluginSpecPatch, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, TimeZoneSpecPatch, WanSpecPatch,
+        WifiSpec, WifiSpecPatch, no_plugin,
     },
 };
 
@@ -153,9 +153,12 @@ pub enum Operation {
         #[schema(value_type = String, example = "example")]
         id: PluginId,
     },
-    /// Change which releases the router follows and whether it updates itself, as `PATCH
+    /// Change which releases the router follows and whether and when it updates itself, as `PATCH
     /// /system/firmware` does: only the root account may.
     UpdateFirmware { spec: FirmwareSpecPatch },
+    /// Change the time zone the appliance tells the time of day in, as `PATCH /system/time-zone` does:
+    /// only the root account may.
+    UpdateTimeZone { spec: TimeZoneSpecPatch },
 }
 
 /// What an operation reads besides the state: what the appliance observes, and the time.
@@ -581,6 +584,14 @@ impl Operation {
                 after.firmware = spec;
                 summary
             }
+            Operation::UpdateTimeZone { spec: TimeZoneSpecPatch { name } } => {
+                crate::state::check_time_zone(name)?;
+                if state.time_zone.as_ref() == Some(name) {
+                    return Ok(None);
+                }
+                after.time_zone = Some(name.clone());
+                format!("Changed the time zone to {name}")
+            }
         };
         // Whichever operation names an uploaded image, the store must keep it.
         crate::state::icons::check_kept(state, &after, context.icons)?;
@@ -670,6 +681,9 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
     if before.firmware != after.firmware {
         diff.push(Difference::Firmware { before: before.firmware.clone(), after: after.firmware.clone() });
     }
+    if before.time_zone != after.time_zone {
+        diff.push(Difference::TimeZone { before: before.time_zone_spec(), after: after.time_zone_spec() });
+    }
     diff
 }
 
@@ -756,8 +770,9 @@ enum Touched {
     /// The anomalies the owner accepted.
     Anomalies,
     Plugin(PluginId),
-    /// Which releases the router follows, and whether it updates itself.
+    /// Which releases the router follows, and whether and when it updates itself.
     Firmware,
+    TimeZone,
 }
 
 impl Operation {
@@ -783,6 +798,7 @@ impl Operation {
                 Touched::Plugin(id.clone())
             }
             Operation::UpdateFirmware { .. } => Touched::Firmware,
+            Operation::UpdateTimeZone { .. } => Touched::TimeZone,
         };
         vec![touched]
     }
@@ -814,6 +830,7 @@ impl Touched {
             Touched::Anomalies => a.accepted_anomalies == b.accepted_anomalies,
             Touched::Plugin(id) => a.plugins.get(id) == b.plugins.get(id),
             Touched::Firmware => a.firmware == b.firmware,
+            Touched::TimeZone => a.time_zone == b.time_zone,
         }
     }
 
@@ -831,6 +848,7 @@ impl Touched {
             Touched::Anomalies => "the anomalies".into(),
             Touched::Plugin(id) => format!("plugin {id}"),
             Touched::Firmware => "the router's updates".into(),
+            Touched::TimeZone => "the time zone".into(),
         }
     }
 }
@@ -1060,6 +1078,7 @@ mod tests {
             ip_address: None,
             hostname: Some("tablet".into()),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            first_leased: None,
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             generation: 0,
             told: Default::default(),

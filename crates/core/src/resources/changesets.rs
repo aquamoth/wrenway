@@ -5,7 +5,7 @@ use super::{
 };
 use crate::{
     changeset::Operation,
-    state::{DeviceId, FirmwareSpec, GroupId, InfrastructureId, PluginId, ScheduleId},
+    state::{DeviceId, FirmwareSpec, GroupId, InfrastructureId, PluginId, ScheduleId, TimeZoneSpec},
 };
 
 /// The time allowed for confirmation after each change.
@@ -197,8 +197,10 @@ pub enum Difference {
         before: Option<Plugin>,
         after: Option<Plugin>,
     },
-    /// Which releases the router follows, and whether it updates itself.
+    /// Which releases the router follows, and whether and when it updates itself.
     Firmware { before: FirmwareSpec, after: FirmwareSpec },
+    /// The time zone the appliance tells the time of day in.
+    TimeZone { before: TimeZoneSpec, after: TimeZoneSpec },
 }
 
 /// A reason a change is risky: something it may cut off from the appliance's management.

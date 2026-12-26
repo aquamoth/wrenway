@@ -3,27 +3,42 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::Done;
+use super::{Done, TimeOfDay};
 
-/// What people set for the router's versions: which releases it follows, and whether it updates itself.
+/// What people set for the router's versions: which releases it follows, and whether and when it updates
+/// itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 pub struct FirmwareSpec {
     /// Which releases the router follows.
     #[serde(default)]
     pub ring: Ring,
-    /// Whether the router and its plugins update by themselves, at night. On until the owner turns it
-    /// off.
+    /// Whether the router and its plugins update by themselves, from `time` on. On until the owner turns
+    /// it off.
     #[serde(default = "on")]
     pub automatic: bool,
+    /// The time of day from which they do, for two hours, as `HH:MM` on a 24-hour clock, by the clocks at
+    /// home (the appliance's time zone). Left out while it is 03:00, as it is until the owner chooses
+    /// another.
+    #[serde(default = "night", skip_serializing_if = "is_night")]
+    #[schema(value_type = String, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$", default = "03:00", example = "03:00")]
+    pub time: TimeOfDay,
 }
 
 fn on() -> bool {
     true
 }
 
+fn night() -> TimeOfDay {
+    TimeOfDay::NIGHT
+}
+
+fn is_night(time: &TimeOfDay) -> bool {
+    *time == TimeOfDay::NIGHT
+}
+
 impl Default for FirmwareSpec {
     fn default() -> Self {
-        FirmwareSpec { ring: Ring::default(), automatic: on() }
+        FirmwareSpec { ring: Ring::default(), automatic: on(), time: night() }
     }
 }
 
@@ -93,6 +108,13 @@ impl FirmwareSpec {
                 then: format!("turned {word} automatic updates"),
             });
         }
+        if self.time != before.time {
+            let time = self.time;
+            done.push(Done {
+                first: format!("Set automatic updates to {time}"),
+                then: format!("set automatic updates to {time}"),
+            });
+        }
         Done::summary(&done).unwrap_or_else(|| "Changed nothing on the router's updates".into())
     }
 }
@@ -104,15 +126,24 @@ pub struct FirmwareSpecPatch {
     /// Which releases the router follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ring: Option<Ring>,
-    /// Whether the router and its plugins update by themselves, at night.
+    /// Whether the router and its plugins update by themselves, from `time` on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automatic: Option<bool>,
+    /// The time of day from which they do, as `HH:MM` on a 24-hour clock, by the clocks at home. An
+    /// update never begins because of the change: a time already past today counts from tomorrow on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^([01][0-9]|2[0-3]):[0-5][0-9]$", example = "03:00")]
+    pub time: Option<TimeOfDay>,
 }
 
 impl FirmwareSpecPatch {
     /// `spec` with this change made.
     pub fn apply_to(&self, spec: &FirmwareSpec) -> FirmwareSpec {
-        FirmwareSpec { ring: self.ring.unwrap_or(spec.ring), automatic: self.automatic.unwrap_or(spec.automatic) }
+        FirmwareSpec {
+            ring: self.ring.unwrap_or(spec.ring),
+            automatic: self.automatic.unwrap_or(spec.automatic),
+            time: self.time.unwrap_or(spec.time),
+        }
     }
 }
 
@@ -129,16 +160,20 @@ mod tests {
         assert_eq!(written.get("firmware"), None);
 
         let read: State = serde_json::from_value(written).unwrap();
-        assert_eq!(read.firmware, FirmwareSpec { ring: Ring::Stable, automatic: true });
+        assert_eq!(read.firmware, FirmwareSpec { ring: Ring::Stable, automatic: true, time: TimeOfDay::NIGHT });
     }
 
     #[test]
     fn what_someone_set_is_kept() {
-        let firmware = FirmwareSpec { ring: Ring::Canary, automatic: false };
+        let time = TimeOfDay::new(23, 30).unwrap();
+        let firmware = FirmwareSpec { ring: Ring::Canary, automatic: false, time };
         let written = serde_json::to_value(State { firmware: firmware.clone(), ..State::default() }).unwrap();
 
-        assert_eq!(written["firmware"], json!({ "ring": "canary", "automatic": false }));
+        assert_eq!(written["firmware"], json!({ "ring": "canary", "automatic": false, "time": "23:30" }));
         assert_eq!(serde_json::from_value::<State>(written).unwrap().firmware, firmware);
+        // As one from before the time could be chosen, so a revision from then is the state it was.
+        let before = FirmwareSpec { time: TimeOfDay::NIGHT, ..firmware };
+        assert_eq!(serde_json::to_value(before).unwrap(), json!({ "ring": "canary", "automatic": false }));
     }
 
     #[test]
@@ -159,7 +194,7 @@ mod tests {
     #[test]
     fn a_change_says_what_it_did() {
         let before = FirmwareSpec::default();
-        let patch = FirmwareSpecPatch { ring: Some(Ring::Nightly), automatic: Some(false) };
+        let patch = FirmwareSpecPatch { ring: Some(Ring::Nightly), automatic: Some(false), time: None };
         let after = patch.apply_to(&before);
 
         assert_eq!(
@@ -167,6 +202,11 @@ mod tests {
             "Changed the releases the router follows to nightly and turned off automatic updates"
         );
         assert_eq!(FirmwareSpecPatch::default().apply_to(&after), after);
-        assert_eq!(before.summary_since(&FirmwareSpec { automatic: false, ..before }), "Turned on automatic updates");
+        assert_eq!(
+            before.summary_since(&FirmwareSpec { automatic: false, ..before.clone() }),
+            "Turned on automatic updates"
+        );
+        let later = FirmwareSpecPatch { time: TimeOfDay::new(4, 15), ..FirmwareSpecPatch::default() };
+        assert_eq!(later.apply_to(&before).summary_since(&before), "Set automatic updates to 04:15");
     }
 }

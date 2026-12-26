@@ -6,15 +6,17 @@
 // every tab and sheet (confirm/; the app shows it, App.tsx).
 //
 // Each tab's page is a folder under pages/ and an entry in TABS. The tab shown is kept in the
-// address (`#family`), so a reload stays on it. A page scrolls, but one that `fills` the screen (the
-// Network tab's map) gets the height between the top and the tab bar, and nothing scrolls.
-import { useState, type ComponentType } from 'react'
+// address (`#family`), so a reload stays on it, and the browser's Back returns to the one before
+// (ui/back.ts). A page scrolls, but one that `fills` the screen (the Network tab's map) gets the
+// height between the top and the tab bar, and nothing scrolls.
+import { useEffect, useState, type ComponentType } from 'react'
 import { HomeTab } from '../pages/home/HomeTab'
 import { FamilyTab } from '../pages/family/FamilyTab'
 import { NetworkTab } from '../pages/network/NetworkTab'
 import { DevicesTab } from '../pages/devices/DevicesTab'
 import { SettingsTab } from '../pages/settings/SettingsTab'
 import { ConfirmWhenReached } from '../confirm/confirm'
+import { visit } from '../ui/back'
 import { cx } from '../ui/cx'
 import { SheetHost } from '../ui/sheets'
 import type { TabId, TabProps } from './tab'
@@ -34,10 +36,15 @@ export function Daily() {
   const [current, setCurrent] = useState(tabInAddress)
   const go = (id: TabId) => {
     const tab = TABS.find((t) => t.id === id) ?? TABS[0]
-    history.replaceState(null, '', `#${tab.id}`)
-    setCurrent(tab)
+    // The tab already shown only scrolls to its top: nothing to go back to.
+    if (tab.id !== current.id) visit(`#${tab.id}`, () => setCurrent(tab))
     window.scrollTo(0, 0)
   }
+  useEffect(() => {
+    const onPopState = () => setCurrent(tabInAddress())
+    window.addEventListener('popstate', onPopState)
+    return () => window.removeEventListener('popstate', onPopState)
+  }, [])
   const { Page, fills } = current
   return (
     <SheetHost>

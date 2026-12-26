@@ -268,6 +268,7 @@ mod tests {
             ip_address: Some(at.into()),
             hostname: Some("tablet".into()),
             first_seen: LEASED.parse().unwrap(),
+            first_leased: None,
             last_seen: LEASED.parse().unwrap(),
             generation: 0,
             told: Default::default(),

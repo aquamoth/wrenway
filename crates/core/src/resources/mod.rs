@@ -58,7 +58,8 @@ pub use speed_tests::{
 };
 pub use system::{
     CardProblem, Compared, FileRefusal, Firmware, FirmwareStatus, InstallDisk, OldAddress, OldAddressStatus, OtherSlot,
-    OtherState, Recovery, RecoveryStatus, Release, Releases, System, SystemStatus, UpgradeFile,
+    OtherState, Recovery, RecoveryStatus, Release, Releases, System, SystemStatus, TimeZone, TimeZoneStatus,
+    UpgradeFile,
 };
 pub use traffic::{
     Amount, DeviceBytes, GroupBytes, PortBytes, PortsReading, TrafficHistory, TrafficReading, TrafficSeries, Usage,

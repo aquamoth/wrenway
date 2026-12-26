@@ -1,6 +1,9 @@
-use jiff::tz::TimeZone;
+use std::{collections::HashSet, sync::LazyLock};
 
-use super::State;
+use jiff::tz::TimeZone;
+use serde::{Deserialize, Serialize};
+
+use super::{State, country};
 use crate::refusal::Refusal;
 
 impl State {
@@ -19,12 +22,52 @@ impl State {
     }
 }
 
+/// What people set for the time of day: the time zone the clocks at home are in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+pub struct TimeZoneSpec {
+    /// Its IANA name. Null while none is known: the appliance then tells the time in UTC.
+    #[schema(example = "America/New_York")]
+    pub name: Option<String>,
+}
+
+/// A change to it, as a client writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TimeZoneSpecPatch {
+    /// Its IANA name, one the appliance knows (refused with `unknown_time_zone` otherwise).
+    #[schema(example = "America/New_York")]
+    pub name: String,
+}
+
+impl State {
+    /// The time zone as clients see it: none while none was saved, or one saved isn't in the time zone
+    /// database any more.
+    pub fn time_zone_spec(&self) -> TimeZoneSpec {
+        TimeZoneSpec { name: self.time_zone.clone().filter(|name| check_time_zone(name).is_ok()) }
+    }
+}
+
+/// The time zones the owner may choose from, by name: those of a place, of the time zone database this
+/// box has, and UTC.
+pub fn time_zones() -> &'static [String] {
+    static ZONES: LazyLock<Vec<String>> = LazyLock::new(|| {
+        let known: HashSet<String> = jiff::tz::db().available().map(|name| name.to_string()).collect();
+        let mut zones: Vec<String> =
+            country::time_zones().filter(|zone| known.contains(*zone)).map(String::from).collect();
+        zones.push("UTC".into());
+        zones.sort_unstable();
+        zones
+    });
+    &ZONES
+}
+
 /// Whether `name` can be the appliance's time zone: a name in the IANA time zone database, such as
-/// `America/New_York` or `UTC`, as a browser names its own.
+/// `America/New_York` or `UTC`, as a browser names its own. `Etc/Unknown`, which one says that can't tell,
+/// is none.
 pub fn check_time_zone(name: &str) -> Result<(), Refusal> {
-    TimeZone::get(name)
-        .map(|_| ())
-        .map_err(|_| Refusal::invalid("unknown_time_zone", format!("{name:?} isn't a time zone the appliance knows.")))
+    TimeZone::get(name).ok().filter(|zone| !zone.is_unknown()).map(|_| ()).ok_or_else(|| {
+        Refusal::invalid("unknown_time_zone", format!("{name:?} isn't a time zone the appliance knows."))
+    })
 }
 
 #[cfg(test)]
@@ -55,8 +98,34 @@ mod tests {
         assert_eq!(check_time_zone("Europe/Paris"), Ok(()));
         assert_eq!(check_time_zone("UTC"), Ok(()));
 
+        assert_eq!(check_time_zone("Etc/Unknown").unwrap_err().code(), "unknown_time_zone");
         let refusal = check_time_zone("Atlantis/Lost").unwrap_err();
         assert_eq!(refusal.code(), "unknown_time_zone");
         assert_eq!(refusal.message(), "\"Atlantis/Lost\" isn't a time zone the appliance knows.");
+    }
+
+    #[test]
+    fn a_time_zone_is_known_once_one_the_database_has_is_saved() {
+        let known = |saved: Option<&str>| {
+            State { time_zone: saved.map(String::from), ..State::default() }.time_zone_spec().name
+        };
+
+        assert_eq!(known(None), None);
+        assert_eq!(known(Some("Atlantis/Lost")), None);
+        assert_eq!(known(Some("Europe/Paris")), Some("Europe/Paris".into()));
+    }
+
+    #[test]
+    fn each_time_zone_there_is_to_choose_can_be_saved() {
+        let zones = time_zones();
+
+        assert!(zones.len() > 400, "{}", zones.len());
+        assert!(zones.is_sorted());
+        for name in ["America/New_York", "Asia/Kolkata", "Europe/Paris", "UTC"] {
+            assert!(zones.iter().any(|zone| zone == name), "{name}");
+        }
+        for zone in zones {
+            assert_eq!(check_time_zone(zone), Ok(()), "{zone}");
+        }
     }
 }

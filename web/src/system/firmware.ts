@@ -1,5 +1,5 @@
 // The box's system version and its upgrades (docs/design/upgrades.md), as `GET /api/v1/system/firmware`
-// says them: which releases it follows and whether it updates itself, the version it runs, whether it is
+// says them: which releases it follows and whether and when it updates itself, the version it runs, whether it is
 // on trial, what its other slot holds, the newest release, and the upgrade files on the USB sticks
 // plugged in. The HAL doesn't say when a stick comes or goes, so the page asks again every few seconds
 // while it shows them; an answer that doesn't come keeps the last one.
@@ -9,10 +9,14 @@ import { useReachable } from '../api/live'
 import { SILENT, write } from '../api/write'
 
 export type Firmware = Schemas['FirmwareStatus']
-export type FirmwareSpec = Required<Schemas['FirmwareSpec']>
+/** What is set for it; the router leaves `time` out while it is `NIGHT`. */
+export type FirmwareSpec = Required<Omit<Schemas['FirmwareSpec'], 'time'>> & Pick<Schemas['FirmwareSpec'], 'time'>
 export type Ring = Schemas['Ring']
 export type UpgradeFile = Schemas['UpgradeFile']
 export type FileRefusal = Schemas['FileRefusal']
+
+/** The time of day the router updates itself, until the owner chooses another. */
+export const NIGHT = '03:00'
 
 /** How often the page asks for the firmware again, in milliseconds. */
 export const FIRMWARE_EVERY = 3_000
