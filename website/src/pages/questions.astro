@@ -1,8 +1,8 @@
 ---
 import Page from '../layouts/Page.astro'
-import { RELEASES, REPO, to } from '../lib/site'
+import { RELEASES, REPO, SECURITY_EMAIL, to } from '../lib/site'
 
-interface Question { q: string; a: string[] }
+interface Question { q: string; a: string[]; /** So that a link can open it. */ id?: string }
 const link = (href: string, text: string) => `<a href="${href}">${text}</a>`
 const PARTS: { title: string; questions: Question[] }[] = [
   {
@@ -42,6 +42,7 @@ const PARTS: { title: string; questions: Question[] }[] = [
       { q: 'What if an update breaks it?', a: ['A new version gets one try. It is kept only after three healthy minutes and a real connection to the internet and back. If it doesn’t start properly, the router goes back by itself. If it starts but the internet doesn’t work, restart the router, and the old version is back.'] },
       { q: 'Why does the browser warn me?', a: ['The page is encrypted with a certificate the router made for itself, and a browser can only vouch for certificates it knows. You accept it once in each browser.'] },
       { q: 'Has anyone outside checked it?', a: ['Not yet. More than 3,500 automated tests run on every build, among them 159 that send real traffic through the real parts, but no outside security review has been made.'] },
+      { id: 'security', q: 'How do I report a security problem?', a: [`Email ${link(`mailto:${SECURITY_EMAIL}`, SECURITY_EMAIL)}. Don’t post it on GitHub, where everyone can read it. Say which version you run, what you did and what happened. Leave out your passwords.`] },
       { q: 'Who can reset it?', a: ['Anyone who can touch it: in the first ten minutes after a restart, one computer connected alone may erase the router without the password. That is how you get back in when the password is forgotten. It can’t be used to read your settings.'] },
     ],
   },
@@ -50,7 +51,7 @@ const PARTS: { title: string; questions: Question[] }[] = [
     questions: [
       { q: 'Is there an app?', a: ['No. It is a page, made for the phone first. Add it to your home screen, if you like.'] },
       { q: 'Can I control it from my own programs?', a: ['Yes. Everything the page does goes through a REST API, and the router serves its own description of it (OpenAPI).'] },
-      { q: 'Where do I report a problem?', a: [`${link(`${REPO}/issues`, 'On GitHub')}. Say which version you run: it is under Settings. Leave out names, addresses and passwords, since everyone can read it.`] },
+      { q: 'Where do I ask something or report a problem?', a: [`${link(`${REPO}/issues`, 'On GitHub')}, where the code and the releases are too. Say which version you run: it is under Settings. Leave out names, addresses and passwords, since everyone can read it. A security problem goes ${link('#security', 'by email')} instead.`] },
       { q: 'Where are the downloads?', a: [`${link(RELEASES, 'On GitHub')}. ${link(to('/get-started/#which'), 'Which one to take')}.`] },
     ],
   },
@@ -69,7 +70,7 @@ const PARTS: { title: string; questions: Question[] }[] = [
         <h2 class="text-3xl font-bold md:text-4xl lg:sticky lg:top-24 lg:self-start">{p.title}</h2>
         <div>
           {p.questions.map((q) => (
-            <details class="group border-t border-bark/15">
+            <details id={q.id} class="group border-t border-bark/15">
               <summary class="flex min-h-16 list-none items-center justify-between gap-6 py-4 text-xl leading-tight font-semibold md:text-2xl">
                 {q.q}
                 <svg viewBox="0 0 16 16" class="size-5 shrink-0 text-violet transition duration-300 ease-wing group-open:rotate-45" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 2v12M2 8h12" /></svg>
@@ -82,6 +83,15 @@ const PARTS: { title: string; questions: Question[] }[] = [
     ))}
   </div>
 </Page>
+<script>
+  // A link to one question opens it.
+  function open() {
+    const asked = location.hash && document.getElementById(location.hash.slice(1))
+    if (asked instanceof HTMLDetailsElement) asked.open = true
+  }
+  open()
+  addEventListener('hashchange', open)
+</script>
 <style>
   .answer :global(a) { color: var(--color-violet-deep); text-decoration: underline; text-underline-offset: 3px; }
   details { interpolate-size: allow-keywords; }

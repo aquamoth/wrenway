@@ -7,8 +7,8 @@ interface Props { short: boolean }
 const { short } = Astro.props
 const COLUMNS = [
   { title: 'Product', links: [{ href: to('/#film'), text: 'The film' }, { href: to('/#does'), text: 'What it does' }, { href: to('/learn/'), text: 'Learn' }] },
-  { title: 'Start', links: [{ href: to('/get-started/'), text: 'Get started' }, { href: RELEASES, text: 'Downloads' }, { href: `${REPO}/issues`, text: 'Report a problem' }] },
-  { title: 'About', links: [{ href: to('/questions/'), text: 'Questions' }, { href: `${REPO}/blob/main/LICENSE.md`, text: 'License' }, { href: to('/the-wren/'), text: 'About the logo' }] },
+  { title: 'Start', links: [{ href: to('/get-started/'), text: 'Get started' }, { href: RELEASES, text: 'Downloads' }, { href: `${REPO}/issues`, text: 'Report a problem' }, { href: to('/questions/#security'), text: 'Report a security problem' }] },
+  { title: 'About', links: [{ href: to('/questions/'), text: 'Questions' }, { href: `${REPO}/blob/main/LICENSE.md`, text: 'License' }, { href: to('/the-wren/'), text: 'About the logo' }, { href: REPO, text: 'Contact' }] },
 ]
 ---
 <footer class="relative isolate overflow-hidden bg-ink text-milk">
