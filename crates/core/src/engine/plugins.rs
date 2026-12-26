@@ -207,6 +207,7 @@ impl Engine {
                 Operation::InstallPlugin { .. } => the_root(by.cloned(), "install plugins")?,
                 Operation::RemovePlugin { .. } => the_root(by.cloned(), "remove plugins")?,
                 Operation::UpdateFirmware { .. } => the_root(by.cloned(), "change how the router updates")?,
+                Operation::UpdateTimeZone { .. } => the_root(by.cloned(), "change the time zone")?,
                 _ => continue,
             };
         }

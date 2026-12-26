@@ -41,7 +41,7 @@ pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
 pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open, steps};
-pub use time_zone::check_time_zone;
+pub use time_zone::{TimeZoneSpec, TimeZoneSpecPatch, check_time_zone, time_zones};
 pub use wans::WanSpecPatch;
 pub use wifi::{MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, WifiSpec, WifiSpecPatch};
 
@@ -117,8 +117,7 @@ pub struct State {
     pub infrastructure_network: Option<InfrastructureNetwork>,
     /// The appliance's time zone, by its IANA name, such as `America/New_York`: the browser's that
     /// saved the admin password, sent with it without asking. `None` until then, when the appliance
-    /// tells the time in UTC (see [`State::time_zone`]). Changing it later waits for the owner's
-    /// configuration UI.
+    /// tells the time in UTC (see [`State::time_zone`]). The owner may choose another (#475).
     #[serde(default)]
     pub time_zone: Option<String>,
     /// The secret the switches and access points the appliance knows share with its RADIUS server
@@ -184,8 +183,8 @@ pub struct State {
     /// each runs is no part of it (see [`Plugin`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub plugins: BTreeMap<PluginId, Plugin>,
-    /// Which releases of Wrenway the router follows, and whether it and its plugins update by
-    /// themselves. Left out of the document while nobody changed it.
+    /// Which releases of Wrenway the router follows, and whether and when it and its plugins
+    /// update by themselves. Left out of the document while nobody changed it.
     #[serde(default, skip_serializing_if = "FirmwareSpec::is_default")]
     pub firmware: FirmwareSpec,
 }
