@@ -164,6 +164,15 @@ impl DebianHal {
         }
     }
 
+    /// Converges the mDNS responder's file alone, once the networks area has been handed: which groups find
+    /// which groups' devices, as the reachability area has it now.
+    pub(super) async fn converge_discovery(&self, areas: &mut Areas) -> Result<(), HalError> {
+        let Some((_, mdns)) = resolver(areas)? else { return Ok(()) };
+        let converged = converge::mdns::converge(&mdns).await.map_err(failed);
+        note_invocation(&mut areas.invocations, render::mdns::UNIT).await;
+        converged
+    }
+
     /// Converges the resolver and the firewall to the name filters `desired`. When the resolver doesn't
     /// take them, the household goes on with it as it was before, and the call fails.
     pub(super) async fn filter_names(&self, desired: NameFilters) -> Result<(), HalError> {
@@ -393,7 +402,9 @@ pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound
     let listeners = filtered.map(|f| render::name_filters::listeners(f, &addresses, &views)).unwrap_or_default();
     let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
     let unbound = unbound.filtering(&listeners).on(platform::now());
-    Ok(Some((unbound, render::mdns::config(&lan_side.interfaces()))))
+    let subnets = render::subnets_by_group(networks).map_err(HalError::Failed)?;
+    let between = render::mdns::groups_of(areas.reachability.as_ref(), &subnets);
+    Ok(Some((unbound, render::mdns::config(&lan_side.interfaces(), &between))))
 }
 
 /// FreeRADIUS's files for the RADIUS area, once it has been handed.

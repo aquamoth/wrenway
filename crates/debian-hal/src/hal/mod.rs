@@ -481,6 +481,7 @@ impl Hal for DebianHal {
         self.sites.of(render::servers::counted(&desired));
         areas.reachability = Some(desired);
         self.converge(&mut areas, &TRAFFIC).await?;
+        self.converge_discovery(&mut areas).await?;
         for address in newly {
             wifi::drop_station(&self.sysfs, &address).await;
         }

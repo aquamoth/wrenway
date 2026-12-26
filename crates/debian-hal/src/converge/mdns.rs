@@ -1,9 +1,8 @@
 //! The mDNS responder's converger: its file and its unit (`wrenway-mdns.service`).
 //!
 //! - The file is written only when it differs, whole, in one rename.
-//! - The responder is started through PID 1 when it isn't running, and restarted when its file
-//!   changed (the LAN side's interfaces did). It runs in the image's unit, not tied to the HAL, so a
-//!   HAL restart doesn't stop it.
+//! - The responder is started through PID 1 when it isn't running. It reads a changed file by itself. It
+//!   runs in the image's unit, not tied to the HAL, so a HAL restart doesn't stop it.
 //!
 //! Then its unit is read back: active, with the HAL's file.
 
@@ -20,20 +19,14 @@ pub enum Step {
     Write,
     /// Start the responder, which isn't running.
     Start,
-    /// Restart the responder, whose file changed.
-    Restart,
 }
 
 /// The steps that bring the responder to `config`, given the file `on_disk` now and whether it is
 /// `running`.
 pub fn plan(config: &str, on_disk: Option<&str>, running: bool) -> Vec<Step> {
     let same = on_disk.is_some_and(|text| settings(text) == settings(config));
-    match (same, running) {
-        (true, true) => vec![],
-        (true, false) => vec![Step::Start],
-        (false, false) => vec![Step::Write, Step::Start],
-        (false, true) => vec![Step::Write, Step::Restart],
-    }
+    let write = (!same).then_some(Step::Write);
+    write.into_iter().chain((!running).then_some(Step::Start)).collect()
 }
 
 /// Converges the responder to `config`, then reads it back. Fails, saying how it still differs.
@@ -45,10 +38,6 @@ pub async fn converge(config: &str) -> Result<(), String> {
             Step::Start => {
                 tracing::info!("starting the mDNS responder");
                 services::start(UNIT).await?;
-            }
-            Step::Restart => {
-                tracing::info!("restarting the mDNS responder: the LAN side's interfaces changed");
-                services::restart(UNIT).await?;
             }
         }
     }
@@ -106,13 +95,13 @@ mod tests {
     use crate::render::mdns::config;
 
     #[test]
-    fn its_first_file_is_written_and_it_is_started_and_a_new_set_of_interfaces_restarts_it() {
-        let lan = config(&["lan".into()]);
-        let vlans = config(&["lan".into(), "lan.10".into()]);
+    fn its_first_file_is_written_and_it_is_started_and_a_new_one_only_written() {
+        let lan = config(&["lan".into()], &[]);
+        let vlans = config(&["lan".into(), "lan.10".into()], &[]);
 
         assert_eq!(plan(&lan, None, false), [Step::Write, Step::Start]);
         assert_eq!(plan(&lan, Some(&format!("# a note\n{lan}")), true), []);
         assert_eq!(plan(&lan, Some(&lan), false), [Step::Start], "one that crashed is started");
-        assert_eq!(plan(&vlans, Some(&lan), true), [Step::Write, Step::Restart]);
+        assert_eq!(plan(&vlans, Some(&lan), true), [Step::Write]);
     }
 }

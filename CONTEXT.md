@@ -43,7 +43,7 @@ What the owner does to a device the household no longer has: everything set for 
 _Avoid_: delete, remove (the thing itself is still out there; the appliance just no longer knows it)
 
 **Connections**:
-Which access groups may connect to which, and to the internet and the router (**Management access**), as the owner allows it: a grid with a column for each group that connects and a row for what it may connect to. A check works one way: the group in the column may open connections to the one in the row, and is answered, but not the other way around. A group's own devices always may to each other, as far as the group lets them. Home may connect to everything from the start, every other group to the internet alone. The Black hole is not in it.
+Which access groups may connect to which, and to the internet and the router (**Management access**), as the owner allows it: a grid with a column for each group that connects and a row for what it may connect to. A check works one way: the group in the column may open connections to the one in the row, and is answered, but not the other way around. It also finds the devices there, such as a printer, which a group without the check doesn't. A group's own devices always may to each other, as far as the group lets them. Home may connect to everything from the start, every other group to the internet alone. The Black hole is not in it.
 _Avoid_: firewall rules, matrix, allow list
 
 **Management access**:

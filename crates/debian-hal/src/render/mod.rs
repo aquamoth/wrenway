@@ -245,7 +245,12 @@ pub fn group_subnets(networks: &Networks) -> Result<Vec<(String, networkd::Lan)>
 /// The box's address in each group's subnet, by the group's id: the LAN address for the group whose subnet
 /// is the LAN subnet itself.
 pub fn group_addresses(networks: &Networks) -> Result<BTreeMap<String, Ipv4Addr>, String> {
-    Ok(groups(networks)?.into_iter().map(|(id, group)| (id, group.address)).collect())
+    Ok(subnets_by_group(networks)?.into_iter().map(|(id, group)| (id, group.address)).collect())
+}
+
+/// The same, with each subnet's prefix length.
+pub fn subnets_by_group(networks: &Networks) -> Result<BTreeMap<String, networkd::Lan>, String> {
+    Ok(groups(networks)?.into_iter().collect())
 }
 
 /// Every group's subnet a networks area holds, each with its group's id, in the groups' order. One
@@ -323,7 +328,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     let newcomers = newcomers.map(|(_, subnet)| subnet);
     let vlans = group_vlans(networks)?;
     let bridge_vlans: Vec<networkd::Vlan> = vlans.iter().map(|(_, v)| *v).collect();
-    let lan_side = nftables::LanSide::of(&vlans);
+    let lan_side = nftables::LanSide::of(&vlans).at(group_addresses(networks)?);
     let wan = networks.wan.and_then(|wan| ports.iter().find(|p| p.number == wan));
     let served = |port: &Port| Some(port.number) != networks.wan && desired.dhcp.ports.contains(&port.number);
     let trunk = |port: &Port| served(port) && networks.trunks.contains(&port.number);

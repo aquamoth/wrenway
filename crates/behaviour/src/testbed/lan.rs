@@ -573,8 +573,15 @@ impl Testbed {
         self.record(&format!("reaching-{name}"), name, "eth0", "udp src port 67 or (icmp6 and ip6[40] == 134)").await;
     }
 
-    /// The DHCP answers and router advertisements that reached `client` since
-    /// [`Self::record_what_reaches`] started, one line each, as `tcpdump` prints them: such as
+    /// Starts recording every mDNS and SSDP message that reaches `client`. [`Self::what_reached`] says what
+    /// it recorded.
+    pub async fn record_searches(&self, client: &Client) {
+        let name = &client.name;
+        self.record(&format!("reaching-{name}"), name, "eth0", "udp port 5353 or udp port 1900").await;
+    }
+
+    /// What reached `client` since [`Self::record_searches`] started, or the DHCP answers and router
+    /// advertisements that did since [`Self::record_what_reaches`] started, one line each, as `tcpdump` prints them: such as
     /// `192.0.2.1.67 > 192.0.2.100.68: BOOTP/DHCP, Reply, length 300` and `fe80::ff:fe00:101 >
     /// ff02::1: ICMP6, router advertisement, length 16`.
     pub async fn what_reached(&self, client: &Client) -> String {

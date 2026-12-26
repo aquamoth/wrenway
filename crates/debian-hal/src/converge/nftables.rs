@@ -103,7 +103,7 @@ pub fn plan(rendered: &Ruleset, load: bool, seen: &Listing) -> Vec<Value> {
             })
             .collect();
         let wanted_sets: BTreeSet<(String, String, String)> =
-            rendered_elements.keys().chain(&rendered.counted()).map(listed_key).collect();
+            rendered_elements.keys().chain(&rendered.filled()).map(listed_key).collect();
         let ours = |family: &String, table: &String| ours.contains(&(family.clone(), table.clone()));
         for key @ (family, table, name) in seen.structure.chains.keys() {
             if ours(family, table) && !wanted_chains.contains(key) {
