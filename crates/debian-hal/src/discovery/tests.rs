@@ -10,7 +10,6 @@ const THINGS: Ipv4Addr = Ipv4Addr::new(192, 168, 43, 1);
 const VISITORS: Ipv4Addr = Ipv4Addr::new(192, 168, 44, 1);
 
 const A: u16 = 1;
-const SRV: u16 = 33;
 const IN: u16 = 1;
 
 fn group(id: &str, address: Ipv4Addr, reaches: &[&str]) -> Group {
@@ -176,7 +175,7 @@ fn of_a_search_only_its_questions_go_on_and_a_probe_not_at_all() {
     let passed = net.mdns(HOME, LAN, &search);
 
     let bare = [&[0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0][..], &printers(), &[0, 12, 0x80, 1]].concat();
-    assert!(passed.iter().all(|p| p.message == bare), "{passed:?}");
+    assert!(passed.len() == 3 && passed.iter().all(|p| p.message == bare), "{passed:?}");
     let probe = message(0, &[(&name(&["laptop", "local"]), ANY, IN)], [&[], &[laptop], &[]]);
     assert_eq!(net.mdns(HOME, LAN, &probe), []);
 }
@@ -201,6 +200,14 @@ fn a_name_is_asked_for_where_it_was_heard_and_one_heard_nowhere_everywhere_the_a
     net.mdns(HOME, LAN, &message(0x8400, &[], [&[record(&laptop, A, 0, &[192, 168, 42, 20])], &[], &[]]));
     net.later(Duration::from_secs(1));
     assert_eq!(networks(&net.mdns(HOME, HOME_VLAN, &asks(&laptop, A))), everywhere, "it said goodbye");
+
+    // A service of Home's, by an odd name, tells its device's name too.
+    let odd = name(&["_odd", "_ipp", "_tcp", "local"]);
+    let service = [&[0, 0, 0, 0, 2, 119][..], &name(&["desk", "local"])].concat();
+    net.mdns(HOME, LAN, &message(0x8400, &[], [&[record(&odd, SRV, 120, &service)], &[], &[]]));
+    for (name, kind) in [(odd, SRV), (name(&["desk", "local"]), A)] {
+        assert_eq!(networks(&net.mdns(HOME, HOME_VLAN, &asks(&name, kind))), [(LAN, HOME)]);
+    }
 
     net.mdns(VISITORS, LAN, &message(0x8400, &[], [&[record(&laptop, A, 120, &[192, 168, 44, 20])], &[], &[]]));
     net.later(Duration::from_secs(1));
@@ -228,7 +235,8 @@ fn a_one_shot_querier_gets_the_answer_at_its_port_with_its_id_and_question_for_t
     let asker = device(HOME, 40000);
     let host = name(&["printer", "local"]);
     let asked = net.hears(Protocol::Mdns, asker, LAN, true, &asks(&host, A));
-    assert!(asked.iter().all(|p| p.message.ends_with(&[0, 1, 0x80, 1])), "for a direct answer: {asked:?}");
+    let direct = asked.iter().all(|p| p.message.ends_with(&[0, 1, 0x80, 1]));
+    assert!(asked.len() == 3 && direct, "for a direct answer: {asked:?}");
     let answer = message(0x8400, &[], [&[record(&host, A, 120, &[192, 168, 43, 20])], &[], &[]]);
 
     let passed = net.mdns(THINGS, LAN, &answer);
@@ -317,6 +325,15 @@ fn an_answer_to_a_search_is_withheld_once_its_group_may_no_longer_connect() {
     net.discovery.set_groups(vec![group("home", HOME, &["home"]), group("things", THINGS, &["things"])]);
 
     assert_eq!(net.hears(Protocol::Ssdp, device(THINGS, 1900), LAN, false, TV.as_bytes()), []);
+
+    // Home's subnet is another's now, who may not connect to Things.
+    let elsewhere = Ipv4Addr::new(192, 168, 45, 1);
+    let home = group("home", elsewhere, &["home", "things"]);
+    net.discovery.set_groups(vec![home, group("visitors", HOME, &[]), group("things", THINGS, &["things"])]);
+    let held = [(LAN, [HOME, THINGS, elsewhere].map(|address| Held { address, prefix: 24 }).to_vec())];
+    let (from, message) = (device(THINGS, 1900), TV.as_bytes());
+    let answer = Received { protocol: Protocol::Ssdp, message, from, interface: LAN, to_everyone: false };
+    assert_eq!(net.discovery.pass(answer, &held, net.now), []);
 }
 
 #[test]
@@ -326,6 +343,12 @@ fn no_device_passes_for_the_box_in_another_group() {
 
     assert_eq!(net.mdns(THINGS, LAN, &claims(&name(&["Router", "local"]))), []);
     assert_eq!(net.mdns(THINGS, LAN, &claims(&name(&["1", "42", "168", "192", "in-addr", "arpa"]))), []);
+    let lans = claims(&name(&["1", "37", "168", "192", "in-addr", "arpa"]));
+    assert_eq!(net.mdns(THINGS, LAN, &lans), [], "an address of no group's");
+    let [harmless, router] =
+        [["printer", "local"], ["router", "local"]].map(|n| record(&name(&n), A, 120, &[192, 168, 43, 20]));
+    let hidden = message(0x8400, &[], [&[harmless], &[router], &[]]);
+    assert_eq!(net.mdns(THINGS, LAN, &hidden), [], "in the authority section");
 }
 
 const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: \"ssdp:discover\"\r\nMX: 30\r\n\

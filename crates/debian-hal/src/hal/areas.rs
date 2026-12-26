@@ -275,7 +275,7 @@ impl DebianHal {
         let until = Instant::now() + converge::BOUNCE_FOR + listening::CARRIER_BACK_WITHIN;
         self.listening().bounced([number], until);
         converge::link_down(&link).await.map_err(failed)?;
-        // The device is another group's now, whose searches and broadcasts the port no longer gets.
+        // The port no longer gets the searches and broadcasts of the group the device was in.
         let groups = areas.reachability.iter().flat_map(|r| &r.groups).map(|g| g.id.as_str());
         if let Err(e) = converge::nftables::forget_port(&link, groups).await {
             tracing::warn!("{link} still gets what its former group's devices send to everyone: {e}");

@@ -81,6 +81,7 @@ const MOST_AT_ONCE: usize = 16;
 const MOST_UNCOMPRESSED: usize = 16 * 1024;
 
 const PTR: u16 = 12;
+const SRV: u16 = 33;
 const ANY: u16 = 255;
 /// The top bit of a class: a question's `QU`, a record's cache-flush.
 const TOP_BIT: u16 = 0x8000;
@@ -171,14 +172,15 @@ impl Discovery {
     /// The groups there are now, and what each may connect to.
     pub fn set_groups(&mut self, groups: Vec<Group>) {
         self.names.retain(|id, _| groups.iter().any(|g| g.id == *id));
+        self.counted.retain(|id, _| groups.iter().any(|g| g.id == *id));
         self.groups = groups;
     }
 
     /// What goes on of `received`, `held` being the addresses the box holds on each interface of the LAN side.
     pub fn pass(&mut self, received: Received<'_>, held: &[(u32, Vec<Held>)], now: Instant) -> Vec<Passed> {
-        let ours = |address: Ipv4Addr| held.iter().any(|(_, held)| held.iter().any(|h| h.address == address));
+        let ours: Vec<Ipv4Addr> = held.iter().flat_map(|(_, held)| held.iter().map(|h| h.address)).collect();
         let sender = *received.from.ip();
-        if ours(sender) {
+        if ours.contains(&sender) {
             return Vec::new();
         }
         let groups = std::mem::take(&mut self.groups);
@@ -194,7 +196,7 @@ impl Discovery {
             Some(of) if self.within_the_most(&of.group.id, now) => {
                 self.askers.retain(|a| a.until > now);
                 match received.protocol {
-                    Protocol::Mdns => self.pass_mdns(received, *of, &places, now),
+                    Protocol::Mdns => self.pass_mdns(received, *of, &places, &ours, now),
                     Protocol::Ssdp => self.pass_ssdp(received, *of, &places, now),
                 }
             }
@@ -231,7 +233,14 @@ impl Discovery {
         }
     }
 
-    fn pass_mdns(&mut self, received: Received<'_>, of: Place<'_>, places: &[Place<'_>], now: Instant) -> Vec<Passed> {
+    fn pass_mdns(
+        &mut self,
+        received: Received<'_>,
+        of: Place<'_>,
+        places: &[Place<'_>],
+        ours: &[Ipv4Addr],
+        now: Instant,
+    ) -> Vec<Passed> {
         let Some(message) = Message::read(received.message) else { return Vec::new() };
         if !message.response {
             // A probe names what its device wants to be called, which is no other group's business.
@@ -249,7 +258,7 @@ impl Discovery {
                     let questions: Vec<&Question> = message
                         .questions
                         .iter()
-                        .filter(|q| self.asked_in(&q.name, of.group, to.group, places, now))
+                        .filter(|q| self.asked_in(&q.name, of.group, to.group, ours, now))
                         .collect();
                     let everyone = || to_everyone(Protocol::Mdns, to, query(&questions, one_shot));
                     (!questions.is_empty()).then(everyone)
@@ -260,7 +269,7 @@ impl Discovery {
         if received.from.port() != mdns::PORT || message.answers.is_empty() {
             return Vec::new();
         }
-        if message.answers.iter().chain(&message.additional).any(|r| the_boxs(&text(&r.name), places)) {
+        if message.answers.iter().chain(&message.additional).any(|r| the_boxs(&text(&r.name), ours)) {
             return Vec::new();
         }
         self.learn(&message, &of.group.id, now);
@@ -280,16 +289,16 @@ impl Discovery {
     }
 
     /// Whether a question for `name` from a device of the group `of` goes to the group `to`.
-    fn asked_in(&self, name: &[u8], of: &Group, to: &Group, places: &[Place<'_>], now: Instant) -> bool {
+    fn asked_in(&self, name: &[u8], of: &Group, to: &Group, ours: &[Ipv4Addr], now: Instant) -> bool {
         let text = text(name);
-        if the_boxs(&text, places) || text.ends_with(".ip6.arpa") {
+        if the_boxs(&text, ours) || text.ends_with(".ip6.arpa") {
             return false;
         }
         if let Some(address) = reversed(&text) {
             return to.held.subnet_holds(address);
         }
         // A type of service, which every device may have.
-        if name.get(1) == Some(&b'_') {
+        if is_type(name) {
             return true;
         }
         let name = key(name);
@@ -306,16 +315,19 @@ impl Discovery {
             names.retain(|_, until| *until > now);
         }
         for record in message.answers.iter().chain(&message.additional) {
-            // A pointer's own name is a type of service, or an address; what it points to is a name.
-            let name = if record.kind == PTR { &record.data } else { &record.name };
-            if name.get(1) == Some(&b'_') {
-                continue;
-            }
-            let name = key(name);
-            if record.ttl == 0 {
-                names.remove(&name);
-            } else if names.len() < MOST_NAMES || names.contains_key(&name) {
-                names.insert(name, now + NAME_KEPT);
+            // A pointer's own name is a type of service, or an address; what it points to is a name. A service's
+            // record names the device it is on as well.
+            let told = match record.kind {
+                PTR => [Some(&record.data[..]), None],
+                SRV => [Some(&record.name[..]), record.data.get(6..)],
+                _ => [Some(&record.name[..]), None],
+            };
+            for name in told.into_iter().flatten().filter(|name| !is_type(name)).map(key) {
+                if record.ttl == 0 {
+                    names.remove(&name);
+                } else if names.len() < MOST_NAMES || names.contains_key(&name) {
+                    names.insert(name, now + NAME_KEPT);
+                }
             }
         }
     }
@@ -375,11 +387,12 @@ fn elsewhere<'a>(
     places.iter().copied().filter(move |to| *to != of && wanted(to.group))
 }
 
-/// Where `asker` waits, if its group may connect to the group of `of`, whose device answers, and it didn't
-/// hear that device itself.
+/// Where `asker` waits, if its group may connect to the group of `of`, whose device answers, it didn't hear
+/// that device itself, and its address is still its group's.
 fn waits_at<'a>(asker: &Asker, places: &[Place<'a>], of: Place<'_>) -> Option<Place<'a>> {
     let place = places.iter().find(|p| p.interface == asker.interface && p.group.id == asker.group)?;
-    (*place != of && place.group.reaches.contains(&of.group.id)).then_some(*place)
+    let still = place.group.held.subnet_holds(*asker.at.ip());
+    (still && *place != of && place.group.reaches.contains(&of.group.id)).then_some(*place)
 }
 
 fn to_everyone(protocol: Protocol, to: Place<'_>, message: Vec<u8>) -> Passed {
@@ -387,9 +400,18 @@ fn to_everyone(protocol: Protocol, to: Place<'_>, message: Vec<u8>) -> Passed {
 }
 
 /// Whether `name` is one the box answers for itself: its own, and the reverse names of its addresses.
-fn the_boxs(name: &str, places: &[Place<'_>]) -> bool {
-    let its = |address| places.iter().any(|p| p.group.held.address == address);
-    mdns::NAMES.contains(&name) || reversed(name).is_some_and(its)
+fn the_boxs(name: &str, ours: &[Ipv4Addr]) -> bool {
+    mdns::NAMES.contains(&name) || reversed(name).is_some_and(|address| ours.contains(&address))
+}
+
+/// Whether `name` is a type of service, as `_ipp._tcp.local` (RFC 6763, 4.1, 7.1 and 9), not one device's or
+/// service's own.
+fn is_type(name: &[u8]) -> bool {
+    let second = 1 + usize::from(name.first().copied().unwrap_or_default());
+    let length = name.get(second).copied().unwrap_or_default();
+    let second = name.get(second + 1..second + 1 + usize::from(length)).unwrap_or_default();
+    let of_a_type = [&b"_tcp"[..], b"_udp", b"_sub", b"_dns-sd"];
+    name.get(1) == Some(&b'_') && of_a_type.iter().any(|label| second.eq_ignore_ascii_case(label))
 }
 
 /// The address whose reverse name `name` is.
@@ -427,7 +449,7 @@ struct Question {
 
 impl Question {
     fn is_answered_by(&self, record: &Record) -> bool {
-        key(&self.name) == key(&record.name) && (self.kind == ANY || self.kind == record.kind)
+        (self.kind == ANY || self.kind == record.kind) && self.name.eq_ignore_ascii_case(&record.name)
     }
 
     fn write(&self, message: &mut Vec<u8>, class: u16) {
@@ -456,6 +478,7 @@ struct Message {
     probe: bool,
     questions: Vec<Question>,
     answers: Vec<Record>,
+    /// Those of the authority section too, which an answer has no use for, but which some take in.
     additional: Vec<Record>,
 }
 
@@ -489,10 +512,7 @@ impl Message {
             for _ in 0..u16_at(message, 6)? {
                 answers.push(next()?);
             }
-            for _ in 0..authority {
-                next()?;
-            }
-            for _ in 0..u16_at(message, 10)? {
+            for _ in 0..u32::from(authority) + u32::from(u16_at(message, 10)?) {
                 additional.push(next()?);
             }
         }
@@ -517,7 +537,7 @@ fn record(message: &[u8], at: &mut usize) -> Option<Record> {
     let name_after = match kind {
         2 | 5 | PTR | 39 | 47 => Some(0),
         15 | 18 => Some(2),
-        33 => Some(6),
+        SRV => Some(6),
         _ => None,
     };
     let data = match name_after {
