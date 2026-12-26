@@ -15,7 +15,8 @@
 //!
 //! **mDNS** (RFC 6762). A question for one device or service by its name goes only where that name was
 //! heard, so a name of A's isn't told to B; one heard nowhere, as after a restart, goes to every group A may
-//! connect to. A reverse name goes to the group whose subnet its address is in. A device making sure its own
+//! connect to. A reverse name goes to the group whose subnet its address is in. The box's own names are its own
+//! to answer: neither a question for one nor an answer that names one goes on. A device making sure its own
 //! name is free (a probe) asks its own network alone. A one-shot querier (RFC 6762, 6.7), which asks from a
 //! port of its own, is answered there. Its question goes on as one that takes a direct answer (`QU`), since a
 //! device doesn't tell everyone the same twice in a second.
@@ -26,7 +27,8 @@
 //!
 //! Another box on the network that passes discovery on as well would send ours back to us: the same message
 //! goes to the same place once in [`ONCE_WITHIN`]. And a group's devices have at most [`MOST_A_SECOND`]
-//! messages a second passed on.
+//! messages a second passed on, [`MOST_ASKERS`] searches waiting and [`MOST_NAMES`] names remembered, so that
+//! none of them can take another's.
 //!
 //! The group is told by the subnet the device's address is in. A device that was moved has its former
 //! group's until it asks for an address again; whether it may connect is the firewall's to say, at once.
@@ -68,9 +70,15 @@ const LATE: Duration = Duration::from_secs(2);
 /// (75 minutes).
 const NAME_KEPT: Duration = Duration::from_secs(2 * 60 * 60);
 
-/// The most names, and the most searches waiting for answers, it remembers.
-const MOST_NAMES: usize = 8192;
-const MOST_ASKERS: usize = 512;
+/// The most names, and the most searches waiting for answers, it remembers of one group's devices.
+const MOST_NAMES: usize = 2048;
+const MOST_ASKERS: usize = 128;
+
+/// The most questions a one-shot querier may wait on at once: they ask one or two.
+const MOST_AT_ONCE: usize = 16;
+
+/// The most bytes a message's names and data may take once they are uncompressed.
+const MOST_UNCOMPRESSED: usize = 16 * 1024;
 
 const PTR: u16 = 12;
 const ANY: u16 = 255;
@@ -150,8 +158,8 @@ enum Asked {
 #[derive(Debug, Default)]
 pub struct Discovery {
     groups: Vec<Group>,
-    /// Which groups each name was heard from, with when that is forgotten, by [`key`].
-    names: HashMap<Vec<u8>, HashMap<String, Instant>>,
+    /// The names heard from each group, by [`key`], with when each is forgotten.
+    names: HashMap<String, HashMap<Vec<u8>, Instant>>,
     askers: Vec<Asker>,
     /// When each message last went to each place, by their hash.
     passed: HashMap<u64, Instant>,
@@ -162,7 +170,7 @@ pub struct Discovery {
 impl Discovery {
     /// The groups there are now, and what each may connect to.
     pub fn set_groups(&mut self, groups: Vec<Group>) {
-        self.names.values_mut().for_each(|from| from.retain(|id, _| groups.iter().any(|g| g.id == *id)));
+        self.names.retain(|id, _| groups.iter().any(|g| g.id == *id));
         self.groups = groups;
     }
 
@@ -194,7 +202,7 @@ impl Discovery {
         };
         self.groups = groups;
         self.passed.retain(|_, at| now.duration_since(*at) < ONCE_WITHIN);
-        passed.into_iter().filter(|p| p.to != p.protocol.group() || self.first(p, now)).collect()
+        passed.into_iter().filter(|p| self.first(p, now)).collect()
     }
 
     fn within_the_most(&mut self, group: &str, now: Instant) -> bool {
@@ -209,12 +217,16 @@ impl Discovery {
     /// Whether this is the first time in [`ONCE_WITHIN`] that `passed` goes where it goes.
     fn first(&mut self, passed: &Passed, now: Instant) -> bool {
         let mut hasher = DefaultHasher::new();
-        (passed.protocol, &passed.message, passed.interface, passed.from).hash(&mut hasher);
-        self.passed.insert(hasher.finish(), now).is_none()
+        (passed.protocol, &passed.message, passed.interface, passed.from, passed.to).hash(&mut hasher);
+        let first = !self.passed.contains_key(&hasher.finish());
+        self.passed.entry(hasher.finish()).or_insert(now);
+        first
     }
 
+    /// Has `asker` wait for answers, once however often it asks.
     fn wait(&mut self, asker: Asker) {
-        if self.askers.len() < MOST_ASKERS {
+        self.askers.retain(|a| a.at != asker.at || a.asked != asker.asked);
+        if self.askers.iter().filter(|a| a.group == asker.group).count() < MOST_ASKERS {
             self.askers.push(asker);
         }
     }
@@ -227,15 +239,18 @@ impl Discovery {
                 return Vec::new();
             }
             let one_shot = received.from.port() != mdns::PORT;
-            if one_shot {
+            if one_shot && message.questions.len() <= MOST_AT_ONCE {
                 let asked = Asked::Names { id: message.id, questions: message.questions.clone() };
                 let (at, interface, group) = (received.from, received.interface, of.group.id.clone());
                 self.wait(Asker { at, interface, group, until: now + ONE_SHOT_WAITS, asked });
             }
             return elsewhere(places, of, |to| of.group.reaches.contains(&to.id))
                 .filter_map(|to| {
-                    let questions: Vec<&Question> =
-                        message.questions.iter().filter(|q| self.asked_in(&q.name, to.group, places, now)).collect();
+                    let questions: Vec<&Question> = message
+                        .questions
+                        .iter()
+                        .filter(|q| self.asked_in(&q.name, of.group, to.group, places, now))
+                        .collect();
                     let everyone = || to_everyone(Protocol::Mdns, to, query(&questions, one_shot));
                     (!questions.is_empty()).then(everyone)
                 })
@@ -243,6 +258,9 @@ impl Discovery {
         }
         // An answer to the group comes from mDNS's own port (RFC 6762, 6).
         if received.from.port() != mdns::PORT || message.answers.is_empty() {
+            return Vec::new();
+        }
+        if message.answers.iter().chain(&message.additional).any(|r| the_boxs(&text(&r.name), places)) {
             return Vec::new();
         }
         self.learn(&message, &of.group.id, now);
@@ -261,43 +279,43 @@ impl Discovery {
         passed
     }
 
-    /// Whether a question for `name` goes to the group `to`.
-    fn asked_in(&self, name: &[u8], to: &Group, places: &[Place<'_>], now: Instant) -> bool {
+    /// Whether a question for `name` from a device of the group `of` goes to the group `to`.
+    fn asked_in(&self, name: &[u8], of: &Group, to: &Group, places: &[Place<'_>], now: Instant) -> bool {
         let text = text(name);
-        if mdns::NAMES.contains(&text.as_str()) || text.ends_with(".ip6.arpa") {
+        if the_boxs(&text, places) || text.ends_with(".ip6.arpa") {
             return false;
         }
         if let Some(address) = reversed(&text) {
-            return to.held.subnet_holds(address) && !places.iter().any(|p| p.group.held.address == address);
+            return to.held.subnet_holds(address);
         }
-        let heard = |from: &HashMap<String, Instant>| from.iter().any(|(id, until)| *id == to.id && *until > now);
-        match self.names.get(&key(name)) {
-            // A type of service, which every device may have.
-            _ if name.get(1) == Some(&b'_') => true,
-            Some(from) if from.values().any(|until| *until > now) => heard(from),
-            _ => true,
+        // A type of service, which every device may have.
+        if name.get(1) == Some(&b'_') {
+            return true;
         }
+        let name = key(name);
+        let heard =
+            |id: &String| self.names.get(id).and_then(|names| names.get(&name)).is_some_and(|until| *until > now);
+        // What a group the asker may not connect to calls its devices says nothing of where to ask.
+        heard(&to.id) || !(heard(&of.id) || of.reaches.iter().any(heard))
     }
 
     /// Remembers the names of the devices and services `message` tells of, heard from `group`.
     fn learn(&mut self, message: &Message, group: &str, now: Instant) {
-        if self.names.len() >= MOST_NAMES {
-            self.names.retain(|_, from| {
-                from.retain(|_, until| *until > now);
-                !from.is_empty()
-            });
+        let names = self.names.entry(group.to_string()).or_default();
+        if names.len() >= MOST_NAMES {
+            names.retain(|_, until| *until > now);
         }
         for record in message.answers.iter().chain(&message.additional) {
             // A pointer's own name is a type of service, or an address; what it points to is a name.
             let name = if record.kind == PTR { &record.data } else { &record.name };
-            if name.get(1) == Some(&b'_') || (self.names.len() >= MOST_NAMES && !self.names.contains_key(&key(name))) {
+            if name.get(1) == Some(&b'_') {
                 continue;
             }
-            let from = self.names.entry(key(name)).or_default();
+            let name = key(name);
             if record.ttl == 0 {
-                from.remove(group);
-            } else {
-                from.insert(group.to_string(), now + NAME_KEPT);
+                names.remove(&name);
+            } else if names.len() < MOST_NAMES || names.contains_key(&name) {
+                names.insert(name, now + NAME_KEPT);
             }
         }
     }
@@ -306,9 +324,9 @@ impl Discovery {
         let Some(message) = Ssdp::read(received.message) else { return Vec::new() };
         match (message.kind, received.to_everyone) {
             (Kind::Search, true) => {
-                let Some(target) = message.header("ST") else { return Vec::new() };
+                let target = message.header("ST").filter(|target| !target.contains(char::is_control));
+                let Some(target) = target else { return Vec::new() };
                 let wait = message.header("MX").and_then(|mx| mx.parse().ok()).unwrap_or(1).clamp(1, LONGEST_WAIT);
-                self.askers.retain(|a| a.at != received.from || a.asked != Asked::Target(target.into()));
                 self.wait(Asker {
                     at: received.from,
                     interface: received.interface,
@@ -366,6 +384,12 @@ fn waits_at<'a>(asker: &Asker, places: &[Place<'a>], of: Place<'_>) -> Option<Pl
 
 fn to_everyone(protocol: Protocol, to: Place<'_>, message: Vec<u8>) -> Passed {
     Passed { protocol, message, interface: to.interface, from: to.group.held.address, to: protocol.group() }
+}
+
+/// Whether `name` is one the box answers for itself: its own, and the reverse names of its addresses.
+fn the_boxs(name: &str, places: &[Place<'_>]) -> bool {
+    let its = |address| places.iter().any(|p| p.group.held.address == address);
+    mdns::NAMES.contains(&name) || reversed(name).is_some_and(its)
 }
 
 /// The address whose reverse name `name` is.
@@ -436,7 +460,8 @@ struct Message {
 }
 
 impl Message {
-    /// None for another opcode than a standard query's, and for a message cut short.
+    /// None for another opcode than a standard query's, for a message cut short, and for one that takes more
+    /// than [`MOST_UNCOMPRESSED`].
     fn read(message: &[u8]) -> Option<Message> {
         let flags = u16_at(message, 2)?;
         if (flags >> 11) & 0xf != 0 {
@@ -445,23 +470,30 @@ impl Message {
         let response = flags & 0x8000 != 0;
         let authority = u16_at(message, 8)?;
         let mut at = 12;
+        let mut left = MOST_UNCOMPRESSED;
         let mut questions = Vec::new();
         for _ in 0..u16_at(message, 4)? {
             let (name, next) = wire_name(message, at)?;
+            left = left.checked_sub(name.len())?;
             questions.push(Question { name, kind: u16_at(message, next)?, class: u16_at(message, next + 2)? });
             at = next + 4;
         }
         // What a query's asker knows already isn't passed on, so it isn't read.
         let (mut answers, mut additional) = (Vec::new(), Vec::new());
         if response {
+            let mut next = || {
+                let record = record(message, &mut at)?;
+                left = left.checked_sub(record.name.len() + record.data.len())?;
+                Some(record)
+            };
             for _ in 0..u16_at(message, 6)? {
-                answers.push(record(message, &mut at)?);
+                answers.push(next()?);
             }
             for _ in 0..authority {
-                record(message, &mut at)?;
+                next()?;
             }
             for _ in 0..u16_at(message, 10)? {
-                additional.push(record(message, &mut at)?);
+                additional.push(next()?);
             }
         }
         let probe = !response && authority > 0;

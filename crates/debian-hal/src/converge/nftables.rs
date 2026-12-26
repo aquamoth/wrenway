@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use crate::{
     readback::nftables::{self as readback, Listing, Structure, listed_key},
-    render::nftables::{Element, Ruleset, TABLE},
+    render::nftables::{Element, Family, PLACED, Ruleset, TABLE, placed},
     tools,
 };
 
@@ -154,6 +154,17 @@ pub async fn converge(rendered: &Ruleset, loaded: &mut Option<Loaded>) -> Result
     } else {
         Err(format!("the firewall didn't converge: {}", differences.join("; ")))
     }
+}
+
+/// Forgets which of `groups` had devices on the port `link` of the bridge ([`placed`]), until they are heard
+/// there again.
+pub async fn forget_port(link: &str, groups: impl Iterator<Item = &str>) -> Result<(), String> {
+    let forget = |set: String| {
+        let family = Family::Bridge.as_str();
+        json!({"destroy": {"element": {"family": family, "table": TABLE, "name": set, "elem": [link]}}})
+    };
+    let commands: Vec<Value> = groups.map(placed).chain([PLACED.to_string()]).map(forget).collect();
+    tools::nft_apply(&json!({"nftables": commands})).await
 }
 
 #[cfg(test)]

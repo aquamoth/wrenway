@@ -27,9 +27,13 @@ pub const CONFIG: &str = "/run/wrenway-hal/mdns.conf";
 pub const UNIT: &str = "wrenway-mdns.service";
 
 /// The groups of `reachability` that have a subnet, `subnets` being each one's by its id: what the
-/// responder passes on between them. None before the area is handed.
-pub fn groups_of(reachability: Option<&Reachability>, subnets: &BTreeMap<String, Lan>) -> Vec<Group> {
-    let groups = reachability.into_iter().flat_map(|r| &r.groups);
+/// responder passes on between them. None while there is a captive group, the setup group: its devices have
+/// their addresses in the subnets of groups they aren't in yet.
+pub fn groups_of(reachability: &Reachability, subnets: &BTreeMap<String, Lan>) -> Vec<Group> {
+    if reachability.groups.iter().any(|group| group.captive) {
+        return Vec::new();
+    }
+    let groups = reachability.groups.iter();
     groups
         .filter_map(|group| {
             let Lan { address, prefix } = *subnets.get(&group.id)?;
@@ -108,16 +112,18 @@ mod tests {
             captive: false,
             sites: false,
         };
-        let area = Reachability {
+        let mut area = Reachability {
             groups: vec![group("home", &["home", "iot"]), group("iot", &[]), group("elsewhere", &["home"])],
             ..Default::default()
         };
 
-        let rendered = groups_of(Some(&area), &subnets.into());
+        let subnets = subnets.into();
+        let rendered = groups_of(&area, &subnets);
         let text = config(&["lan".into()], &rendered);
 
         assert!(text.contains("Group=home 192.168.42.1/24 home iot\nGroup=iot 192.168.43.1/24\n"), "{text}");
         assert_eq!(groups(&text), rendered);
-        assert_eq!(groups_of(None, &BTreeMap::new()), []);
+        area.groups.push(wrenway_hal::AccessGroup { captive: true, ..group("setup", &[]) });
+        assert_eq!(groups_of(&area, &subnets), [], "until Activate");
     }
 }

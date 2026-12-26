@@ -7,8 +7,9 @@
 //! Then its unit is read back: active, with the HAL's file.
 
 use crate::{
+    discovery::Group,
     readback::files::settings,
-    render::mdns::{CONFIG, UNIT},
+    render::mdns::{CONFIG, UNIT, groups},
     services,
 };
 
@@ -68,6 +69,11 @@ pub async fn drifted(config: &str) -> Result<Vec<String>, String> {
         None => differences.push(format!("{CONFIG} is missing")),
     }
     Ok(differences)
+}
+
+/// The groups the file on disk names, none without one.
+pub fn groups_now() -> Result<Vec<Group>, String> {
+    Ok(on_disk()?.map(|text| groups(&text)).unwrap_or_default())
 }
 
 fn on_disk() -> Result<Option<String>, String> {

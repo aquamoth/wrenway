@@ -48,10 +48,11 @@ OOMScoreAdjust=500
 LogNamespace=wrenway-plugins
 LogRateLimitIntervalSec=30s
 LogRateLimitBurst=200
-# The router's own ports: RADIUS, mDNS and the resolver's captive listener. The rest of its ports are
+# The router's own ports: RADIUS, mDNS, SSDP and the resolver's captive listener. The rest of its ports are
 # below 1024, which no plugin may take.
 SocketBindDeny=udp:1812
 SocketBindDeny=udp:5353
+SocketBindDeny=udp:1900
 SocketBindDeny=udp:5053
 SocketBindDeny=tcp:5053
 

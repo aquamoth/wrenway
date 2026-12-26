@@ -201,6 +201,10 @@ fn a_name_is_asked_for_where_it_was_heard_and_one_heard_nowhere_everywhere_the_a
     net.mdns(HOME, LAN, &message(0x8400, &[], [&[record(&laptop, A, 0, &[192, 168, 42, 20])], &[], &[]]));
     net.later(Duration::from_secs(1));
     assert_eq!(networks(&net.mdns(HOME, HOME_VLAN, &asks(&laptop, A))), everywhere, "it said goodbye");
+
+    net.mdns(VISITORS, LAN, &message(0x8400, &[], [&[record(&laptop, A, 120, &[192, 168, 44, 20])], &[], &[]]));
+    net.later(Duration::from_secs(1));
+    assert_eq!(networks(&net.mdns(HOME, HOME_VLAN, &asks(&laptop, A))), everywhere, "Visitors' names hide no other");
 }
 
 #[test]
@@ -266,9 +270,10 @@ fn the_same_message_goes_to_the_same_place_once_so_another_relay_makes_no_loop()
     let search = asks(&printers(), PTR);
 
     assert_eq!(net.mdns(HOME, HOME_VLAN, &search).len(), 3);
+    net.later(ONCE_WITHIN / 2);
     assert_eq!(net.mdns(HOME, HOME_VLAN, &search), []);
-    net.later(ONCE_WITHIN);
-    assert_eq!(net.mdns(HOME, HOME_VLAN, &search).len(), 3);
+    net.later(ONCE_WITHIN / 2);
+    assert_eq!(net.mdns(HOME, HOME_VLAN, &search).len(), 3, "a repeat holds the next one back no longer");
     assert_eq!(net.hears(Protocol::Mdns, SocketAddrV4::new(HOME, 5353), LAN, true, &search), [], "the box's own");
 }
 
@@ -286,12 +291,41 @@ fn a_groups_devices_have_only_so_many_messages_a_second_passed_on() {
 }
 
 #[test]
-fn a_group_that_may_no_longer_connect_finds_nothing_more() {
+fn a_flood_of_searches_from_one_group_takes_no_answer_from_another() {
     let mut net = Net::new();
+    for port in 0..150 {
+        net.ssdp(device(VISITORS, 40000 + port), LAN, SEARCH);
+    }
+    let phone = device(HOME, 50000);
+    net.ssdp(phone, LAN, SEARCH);
+
+    let answer = net.hears(Protocol::Ssdp, device(THINGS, 1900), LAN, false, TV.as_bytes());
+
+    assert_eq!(answer.iter().map(|p| p.to).collect::<Vec<_>>(), [phone]);
+    assert_eq!(net.discovery.askers.len(), MOST_ASKERS + 1);
+    let mut packed = message(0, &[(&[&[63][..], &[b'a'; 63], &[0]].concat(), A, IN)], [&[], &[], &[]]);
+    packed.extend([0xc0, 12, 0, 1, 0, 1].repeat(1400));
+    packed[4..6].copy_from_slice(&1401u16.to_be_bytes());
+    assert_eq!(net.mdns(HOME, LAN, &packed), [], "one that unpacks to far more than it is");
+}
+
+#[test]
+fn an_answer_to_a_search_is_withheld_once_its_group_may_no_longer_connect() {
+    let mut net = Net::new();
+    net.ssdp(device(HOME, 50000), LAN, SEARCH);
+
     net.discovery.set_groups(vec![group("home", HOME, &["home"]), group("things", THINGS, &["things"])]);
 
-    assert_eq!(networks(&net.mdns(HOME, LAN, &asks(&printers(), PTR))), [(HOME_VLAN, HOME)]);
-    assert_eq!(networks(&net.mdns(THINGS, LAN, &printer_answers())), [(THINGS_VLAN, THINGS)]);
+    assert_eq!(net.hears(Protocol::Ssdp, device(THINGS, 1900), LAN, false, TV.as_bytes()), []);
+}
+
+#[test]
+fn no_device_passes_for_the_box_in_another_group() {
+    let mut net = Net::new();
+    let claims = |name: &[u8]| message(0x8400, &[], [&[record(name, A, 120, &[192, 168, 43, 20])], &[], &[]]);
+
+    assert_eq!(net.mdns(THINGS, LAN, &claims(&name(&["Router", "local"]))), []);
+    assert_eq!(net.mdns(THINGS, LAN, &claims(&name(&["1", "42", "168", "192", "in-addr", "arpa"]))), []);
 }
 
 const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: \"ssdp:discover\"\r\nMX: 30\r\n\
@@ -318,6 +352,8 @@ fn an_ssdp_search_goes_on_in_the_boxs_name_and_each_answer_back_to_whoever_searc
     let answer = answers(&mut net, tv, TV);
     let expected = Passed { protocol: Protocol::Ssdp, message: TV.into(), interface: HOME_VLAN, from: HOME, to: phone };
     assert_eq!(answer, [expected]);
+    assert_eq!(answers(&mut net, tv, TV), [], "nor does an answer make a loop");
+    net.later(ONCE_WITHIN);
     assert_eq!(answers(&mut net, tv, &TV.replace("dial:1", "other:1")), [], "nobody searched for that");
     assert_eq!(answers(&mut net, device(VISITORS, 1900), TV), [], "Home may not connect to Visitors");
     net.later(Duration::from_secs(8));

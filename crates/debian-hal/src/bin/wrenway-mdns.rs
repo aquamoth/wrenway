@@ -159,25 +159,30 @@ mod linux {
 
     impl Membership {
         /// Joins the group on each of `interfaces` that is there and not joined yet, or is there as a
-        /// new interface (its index changed). One that isn't there is forgotten: the kernel left the
-        /// group with it.
+        /// new interface (its index changed). One that is gone, or no longer one of them, it leaves: the
+        /// socket keeps each group it joined, even on an interface that is no more, and may join only 20.
         fn join(&mut self, socket: &OwnedFd, group: Ipv4Addr, interfaces: &[String]) {
+            let on = |index: u32| libc::ip_mreqn {
+                imr_multiaddr: in_addr(group),
+                imr_address: in_addr(Ipv4Addr::UNSPECIFIED),
+                imr_ifindex: index as libc::c_int,
+            };
+            self.joined.retain(|name, joined| {
+                let index = CString::new(name.as_str()).map_or(0, |n| unsafe { libc::if_nametoindex(n.as_ptr()) });
+                let stays = index == *joined && interfaces.contains(name);
+                if !stays {
+                    // One the kernel forgot already is as well.
+                    let _ = set_option(socket, libc::IPPROTO_IP, libc::IP_DROP_MEMBERSHIP, &on(*joined));
+                }
+                stays
+            });
             for name in interfaces {
                 let Ok(c_name) = CString::new(name.as_str()) else { continue };
                 let index = unsafe { libc::if_nametoindex(c_name.as_ptr()) };
-                if index == 0 {
-                    self.joined.remove(name);
+                if index == 0 || self.joined.contains_key(name) {
                     continue;
                 }
-                if self.joined.get(name) == Some(&index) {
-                    continue;
-                }
-                let request = libc::ip_mreqn {
-                    imr_multiaddr: in_addr(group),
-                    imr_address: in_addr(Ipv4Addr::UNSPECIFIED),
-                    imr_ifindex: index as libc::c_int,
-                };
-                match set_option(socket, libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP, &request) {
+                match set_option(socket, libc::IPPROTO_IP, libc::IP_ADD_MEMBERSHIP, &on(index)) {
                     Ok(()) => {}
                     Err(e) if e.raw_os_error() == Some(libc::EADDRINUSE) => {}
                     Err(e) => {

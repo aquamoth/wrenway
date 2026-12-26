@@ -275,6 +275,11 @@ impl DebianHal {
         let until = Instant::now() + converge::BOUNCE_FOR + listening::CARRIER_BACK_WITHIN;
         self.listening().bounced([number], until);
         converge::link_down(&link).await.map_err(failed)?;
+        // The device is another group's now, whose searches and broadcasts the port no longer gets.
+        let groups = areas.reachability.iter().flat_map(|r| &r.groups).map(|g| g.id.as_str());
+        if let Err(e) = converge::nftables::forget_port(&link, groups).await {
+            tracing::warn!("{link} still gets what its former group's devices send to everyone: {e}");
+        }
         tokio::spawn(async move {
             tokio::time::sleep(converge::BOUNCE_FOR).await;
             if let Err(e) = converge::link_back_up(&os, &link).await {
@@ -403,7 +408,11 @@ pub(super) fn resolver(areas: &Areas) -> Result<Option<(render::unbound::Unbound
     let unbound = render::unbound::render(lan.address, &groups, &areas.forwarders);
     let unbound = unbound.filtering(&listeners).on(platform::now());
     let subnets = render::subnets_by_group(networks).map_err(HalError::Failed)?;
-    let between = render::mdns::groups_of(areas.reachability.as_ref(), &subnets);
+    let between = match &areas.reachability {
+        Some(reachability) => render::mdns::groups_of(reachability, &subnets),
+        // Not handed in this run: the groups the file names stay, as the firewall's do.
+        None => converge::mdns::groups_now().map_err(failed)?,
+    };
     Ok(Some((unbound, render::mdns::config(&lan_side.interfaces(), &between))))
 }
 

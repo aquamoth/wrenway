@@ -215,7 +215,7 @@ impl Filled {
 }
 
 /// The ports any device is heard on, on the LAN untagged.
-const PLACED: &str = "placed";
+pub const PLACED: &str = "placed";
 
 /// How long, in seconds, a port is a group's after its devices were last heard there: a day, so that a
 /// computer that sleeps is still woken over the network.

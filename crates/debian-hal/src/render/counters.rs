@@ -26,7 +26,7 @@
 //! and one on a group VLAN counts in the VLAN's group.
 //!
 //! **Nobody lists the devices**: a packet from an address not counted yet adds it. The converger and
-//! the readback leave the elements alone ([`super::nftables::Table::counted`]), and loading the rules
+//! the readback leave the elements alone ([`super::nftables::Table::filled`]), and loading the rules
 //! again keeps them, so the counts run on until the box restarts.
 //!
 //! The upload is counted before the WAN port's rate limit, whose drops count too (no hook after it
