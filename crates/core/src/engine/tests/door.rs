@@ -203,6 +203,36 @@ async fn a_forgotten_device_heard_again_is_new_and_is_let_in() {
 }
 
 #[tokio::test]
+async fn a_device_forgotten_while_it_is_connected_is_let_in_with_its_next_lease() {
+    let (engine, mock, tablet) = at_noon().await;
+    engine.observed(joined(TABLET, "tablet")).await.unwrap();
+    engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();
+    // Still on the Wi-Fi, so it is heard again before anybody shows the code.
+    engine.observed(online_at(TABLET, "192.0.2.21")).await.unwrap();
+    assert_eq!(group_of(&engine, TABLET), GroupId::untrusted());
+    clock_at(&engine, &mock, "2030-01-07T12:01:00Z").await;
+    open_to(&engine, GroupId::visitors()).await;
+
+    engine.observed(joined(TABLET, "tablet")).await.unwrap();
+
+    assert_eq!(group_of(&engine, TABLET), GroupId::visitors());
+}
+
+#[tokio::test]
+async fn a_forgotten_device_that_got_an_address_in_untrusted_since_stays_there() {
+    let (engine, mock, tablet) = at_noon().await;
+    engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();
+    engine.observed(joined(TABLET, "tablet")).await.unwrap();
+    clock_at(&engine, &mock, "2030-01-07T12:01:00Z").await;
+    open_to(&engine, GroupId::visitors()).await;
+
+    engine.observed(joined(TABLET, "tablet")).await.unwrap();
+
+    assert_eq!(group_of(&engine, TABLET), GroupId::untrusted());
+    assert_eq!(engine.open_door().unwrap().status.let_in, []);
+}
+
+#[tokio::test]
 async fn a_forgotten_device_that_isnt_there_is_not_let_in_as_its_lease_is_told_again() {
     let (engine, _mock, tablet) = at_noon().await;
     engine.forget_device(&tablet, root_on_the_web(), None).await.unwrap();

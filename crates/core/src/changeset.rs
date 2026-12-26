@@ -1078,6 +1078,7 @@ mod tests {
             ip_address: None,
             hostname: Some("tablet".into()),
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            first_leased: None,
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             generation: 0,
             told: Default::default(),

@@ -11,7 +11,9 @@
 //!   `<id>.as0`, `<id>.as1`… for those answered as another, by which other ([`Filtered::instead`]).
 //! - **In the firewall** ([`add`]) the DNS of a filtered group that the box takes in, to any address, goes to
 //!   the group's listener, by the connection's mark, so it holds for a device on the LAN untagged and on the
-//!   group's VLAN alike. A chain on `forward`, before the reachability's own, refuses DNS over TLS and over
+//!   group's VLAN alike. So does what the box itself sends to the group's address ([`FROM_THE_BOX`]): a VPN's
+//!   plugin hands on as the box's own what a device looks up there through its tunnel, also a device of the
+//!   group that is at home (#470). A chain on `forward`, before the reachability's own, refuses DNS over TLS and over
 //!   QUIC and the filters' unreachable addresses, open connections included. It refuses rather than drops, so
 //!   that a device goes on to the box's own resolver at once.
 
@@ -38,6 +40,9 @@ const ENCRYPTED: u16 = 853;
 
 /// The name of the chain that sends the filtered groups' DNS to their listeners.
 pub const LISTENERS: &str = "filtered_names";
+
+/// The name of the chain that sends the box's own DNS to a filtered group's address to the group's listener.
+pub const FROM_THE_BOX: &str = "filtered_names_box";
 
 /// The name of the chain that keeps the filtered groups from other resolvers.
 pub const CLOSED: &str = "other_resolvers";
@@ -269,6 +274,20 @@ pub fn add(
         hook: Some(Hook { kind: "nat", hook: "prerouting", priority: -101, policy: "accept", device: None }),
         rules: sent.collect(),
     });
+    let handed_on = answered.values().flat_map(|address| {
+        protocols.map(|protocol| {
+            vec![
+                is(payload("ip", "daddr"), json!(address.to_string())),
+                is(payload(protocol, "dport"), json!(DNS)),
+                json!({"dnat": {"family": "ip", "addr": address.to_string(), "port": PORT}}),
+            ]
+        })
+    });
+    inet.chains.push(Chain {
+        name: FROM_THE_BOX.into(),
+        hook: Some(Hook { kind: "nat", hook: "output", priority: -101, policy: "accept", device: None }),
+        rules: handed_on.collect(),
+    });
     let all = marks(&mut answered.keys().copied());
     if let Some(input) = inet.chains.iter_mut().find(|chain| chain.name == "input") {
         // Each its own alone, for another's may refuse less.
@@ -488,7 +507,10 @@ mod tests {
             inet.chains.clone()
         };
         let plain = add(&Filtered::default(), &[]);
-        assert!(!plain.iter().any(|c| [LISTENERS, CLOSED].contains(&c.name.as_str())), "nothing without a filter");
+        assert!(
+            !plain.iter().any(|c| [LISTENERS, FROM_THE_BOX, CLOSED].contains(&c.name.as_str())),
+            "nothing without a filter"
+        );
         assert_eq!(add(&filtered, &["home"]), plain, "nor for a captive group, whose DNS goes elsewhere");
 
         let chains = add(&filtered, &[]);
@@ -502,6 +524,9 @@ mod tests {
         for rule in &sent {
             assert!(rule.contains(&mark("home").to_string()) && rule.contains(r#""addr":"192.168.42.1""#), "{rule}");
         }
+        let handed_on = rules(FROM_THE_BOX);
+        assert_eq!(handed_on.len(), 2, "over UDP and TCP: {handed_on:?}");
+        assert!(handed_on.iter().all(|rule| rule.matches("192.168.42.1\"").count() == 2), "{handed_on:?}");
         let closed = rules(CLOSED).join("\n");
         assert!(closed.contains("853") && closed.contains("192.0.2.53"), "{closed}");
         assert!(!closed.contains(&mark("visitors").to_string()), "{closed}");

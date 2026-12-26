@@ -40,7 +40,7 @@ A device outside needs nothing set up, except one with Linux, which takes the ho
 ## What can be reached, and what can't
 
 - **Of the home, only the chosen groups' addresses.** An access group that isn't chosen can't be reached, whatever Tailscale's own rules say: the router refuses it. A device you move out of a chosen group can be reached until it takes its new address.
-- **The router itself,** always, at its address in Tailscale and at its address in a chosen group: its web UI, with the admin password, and its DNS, which looks up names on the internet.
+- **The router itself,** always, at its address in Tailscale and at its address in a chosen group: its web UI, with the admin password, and its DNS, which looks up names on the internet. At its address in a group with a family filter, its DNS refuses what that group is refused.
 - **Switches and access points** that you trust are on the Infrastructure network, which can't be chosen: their pages can't be reached from outside. One you don't trust is reached as any device in its group.
 - **With the exit node** a device reaches the internet, and of the home still only the chosen groups.
 - **Who may:** the devices of your Tailscale network, as its access rules say. By default that is all of them, and those of everyone you invited. Someone you only **shared** the router with reaches the router, but no group, and home's internet only if you allowed that when sharing. To let only some in, change the access rules in Tailscale.
