@@ -223,10 +223,15 @@ impl Testbed {
     /// can take seconds on a busy computer, and that wait is the testbed's, so it never counts
     /// against the time [`Flow::exchange`] gives the box.
     pub async fn connect(&self, client: &Client, to: &str) -> Flow {
+        self.open(client, &format!("TCP:{to},connect-timeout=1")).await
+    }
+
+    /// Opens `to`, as socat names it, from `client`, and keeps it open until the flow is dropped.
+    async fn open(&self, client: &Client, to: &str) -> Flow {
         let name = &client.name;
         let mut child = crate::podman::async_command()
             .args(["exec", "--interactive", &self.lab, "sh", "-c"])
-            .arg(format!("echo {CONNECTING}; exec nsenter --net=/run/netns/{name} socat - TCP:{to},connect-timeout=1"))
+            .arg(format!("echo {CONNECTING}; exec nsenter --net=/run/netns/{name} socat - {to}"))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -241,6 +246,24 @@ impl Testbed {
             other => panic!("{name}'s connection to {to} didn't start: {other:?}, {started:?}"),
         }
         Flow { _child: child, input, output }
+    }
+
+    /// `viewer` asks `source` for a stream over UDP, at `address`, with one datagram, and says nothing
+    /// more; `source` then sends ten lines a second until the flow is dropped, as a camera does.
+    /// [`Flow::streams`] tells whether they arrive.
+    pub async fn stream(&self, viewer: &Client, source: &Client, address: &str) -> Flow {
+        let name = &source.name;
+        self.run(&format!(
+            "systemd-run --quiet --unit=wrenway-testbed-stream-{name} nsenter --net=/run/netns/{name} \
+               socat UDP4-RECVFROM:5004,fork SYSTEM:'while echo frame; do sleep 0.1; done'\n\
+             for i in $(seq 50); do nsenter --net=/run/netns/{name} ss -Hlun 'sport = :5004' | grep -q . && exit 0; \
+               sleep 0.1; done; exit 1\n"
+        ))
+        .await;
+        let mut flow = self.open(viewer, &format!("UDP4:{address}:5004")).await;
+        flow.input.write_all(b"go\n").await.expect("the viewer runs");
+        flow.input.flush().await.expect("the viewer runs");
+        flow
     }
 
     /// Whether a datagram `from` sends to `address` (port 9) arrives at `to`, which listens there for
@@ -507,6 +530,15 @@ pub struct Flow {
 }
 
 impl Flow {
+    /// Whether what its other end sends by itself ([`Testbed::stream`]) still arrives: lines sent
+    /// before now are read away first.
+    pub async fn streams(&mut self) -> bool {
+        let mut line = String::new();
+        let sent_before = tokio::time::Instant::now() + Duration::from_millis(500);
+        while tokio::time::timeout_at(sent_before, self.output.read_line(&mut line)).await.is_ok_and(|n| n.is_ok()) {}
+        tokio::time::timeout(Duration::from_secs(2), self.output.read_line(&mut line)).await.is_ok_and(|n| n.is_ok())
+    }
+
     /// Sends `line` and gives the line that comes back within 2 s (the client connects in that time
     /// on a flow's first exchange), or why none did.
     pub async fn exchange(&mut self, line: &str) -> Result<String, String> {

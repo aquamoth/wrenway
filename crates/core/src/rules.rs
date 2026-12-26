@@ -47,6 +47,7 @@ pub enum Verdict {
 /// confirm window is open: the engine has every change made then join the window, risky or not.
 pub fn check(change: &Change) -> Result<Verdict, Refusal> {
     lockout(change)?;
+    last_management(change)?;
     own_port(change)?;
     let Change { before, rollback, .. } = *change;
     // Before Activate nothing is routed, so nothing can cut anyone off, and there is no history to
@@ -109,6 +110,16 @@ fn lockout(change: &Change) -> Result<(), Refusal> {
     match reason {
         Some(message) => Err(Refusal::invalid("cuts_your_own_access", message)),
         None => Ok(()),
+    }
+}
+
+/// Some group always has management access (#454): with none, nobody could turn it on again. Refused
+/// before Activate too, whoever asks (`last_management`, 422).
+fn last_management(change: &Change) -> Result<(), Refusal> {
+    let any = |state: &State| derive::groups(state, None).iter().any(|group| group.spec.management);
+    match any(change.before) && !any(change.after) {
+        true => Err(Refusal::invalid("last_management", "One access group has to reach the router.")),
+        false => Ok(()),
     }
 }
 
@@ -176,7 +187,7 @@ fn forgetting(device: &DeviceSpec, untrusted: Option<&GroupSpec>) -> Option<Stri
 }
 
 fn moving(device: &DeviceSpec, to: &GroupId, group: Option<&GroupSpec>, paused: bool) -> Option<String> {
-    if to == &device.group || (!paused && management(group) && to.reach().is_some()) {
+    if to == &device.group || (!paused && management(group)) {
         return None;
     }
     let name = group.map_or(&to.0, |g| &g.name);
@@ -424,6 +435,14 @@ mod tests {
         state
     }
 
+    /// `state` with access group 1, the owner's own, which has management access: so another group's may
+    /// be turned off.
+    fn with_office(mut state: State) -> State {
+        let office = GroupSpec { name: "Office".into(), ..GroupId::home().default_spec().unwrap() };
+        state.groups.insert(GroupId::own(1), office);
+        state
+    }
+
     fn change<'a>(before: &'a State, after: &'a State) -> Change<'a> {
         Change { before, after, rollback: false, caller: None, heard: &[] }
     }
@@ -442,11 +461,35 @@ mod tests {
 
     #[test]
     fn after_activate_turning_a_groups_management_access_off_or_on_is_risky() {
-        let before = activated();
-        let off = with_home(|home| home.management = false);
+        let before = with_office(activated());
+        let off = with_office(with_home(|home| home.management = false));
 
         assert_eq!(check(&change(&before, &off)), Ok(Verdict::Risky));
         assert_eq!(check(&change(&off, &before)), Ok(Verdict::Risky));
+    }
+
+    #[test]
+    fn the_last_group_with_management_access_keeps_it_before_activate_and_in_a_rollback_too() {
+        let off = with_home(|home| home.management = false);
+        let refused = Err(Refusal::invalid("last_management", "One access group has to reach the router."));
+
+        assert_eq!(check(&change(&activated(), &off)), refused, "turned off");
+        assert_eq!(check(&change(&with_office(off.clone()), &off)), refused, "deleted with its group");
+        let setting_up = |state: &State| State { activated: false, ..state.clone() };
+        assert_eq!(check(&change(&setting_up(&activated()), &setting_up(&off))), refused, "before Activate");
+        assert_eq!(
+            check(&Change { rollback: true, ..change(&with_office(off.clone()), &off) }),
+            refused,
+            "rolled back"
+        );
+    }
+
+    #[test]
+    fn which_groups_a_group_connects_to_and_its_internet_are_no_risk() {
+        let without = with_home(|home| (home.internet, home.reaches) = (false, Default::default()));
+
+        assert_eq!(check(&change(&activated(), &without)), Ok(Verdict::Safe));
+        assert_eq!(check(&change(&without, &activated())), Ok(Verdict::Safe));
     }
 
     #[test]
@@ -533,8 +576,8 @@ mod tests {
         // Pausing the caller's device or its group, or moving it, would cut its access too, but the
         // lockout rules refuse those outright (below).
         let caller = seen("1");
-        let at_home = with_device(activated(), "1", GroupId::home(), false);
-        let off = with_device(with_home(|home| home.management = false), "1", GroupId::home(), false);
+        let at_home = with_device(with_office(activated()), "1", GroupId::home(), false);
+        let off = with_device(with_office(with_home(|home| home.management = false)), "1", GroupId::home(), false);
         let change = Change { caller: Some(&caller), ..change(&at_home, &off) };
 
         assert_eq!(check(&change), Ok(Verdict::Risky));
@@ -587,7 +630,7 @@ mod tests {
     #[test]
     fn before_activate_nothing_cuts_the_callers_management_access_since_nothing_is_routed() {
         let caller = seen("1");
-        let at_home = with_device(State::default(), "1", GroupId::home(), false);
+        let at_home = with_device(with_office(State::default()), "1", GroupId::home(), false);
         let mut off = at_home.clone();
         off.groups.insert(GroupId::home(), GroupSpec { management: false, ..GroupId::home().default_spec().unwrap() });
 
@@ -664,8 +707,7 @@ mod tests {
         assert!(check(&Change { caller: Some(&caller), ..change(&state, &forgot(state.clone(), "1")) }).is_ok());
     }
 
-    /// `state` with Visitors given management access, as no client can set yet: a second group that
-    /// has it.
+    /// `state` with Visitors given management access: a second group that has it.
     fn visitors_with_management(mut state: State) -> State {
         let visitors = GroupSpec { management: true, ..GroupId::visitors().default_spec().unwrap() };
         state.groups.insert(GroupId::visitors(), visitors);

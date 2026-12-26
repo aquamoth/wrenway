@@ -13,9 +13,10 @@ fn vlan(id: &str) -> u16 {
 }
 
 fn group(id: &str, name: &str, fixed: bool) -> Value {
+    let reaches: &[&str] = if id == "home" { &["untrusted", "visitors"] } else { &[] };
     json!({
         "id": id,
-        "spec": { "name": name, "paused": false, "management": id == "home", "vlan": vlan(id), "count_sites": false },
+        "spec": { "name": name, "paused": false, "management": id == "home", "internet": id != "black_hole", "reaches": reaches, "vlan": vlan(id), "count_sites": false },
         "status": { "built_in": true, "fixed": fixed, "access": "free", "limited_by": null, "next_block": null },
     })
 }
@@ -366,7 +367,7 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
 
     let expected = json!({
         "id": "untrusted",
-        "spec": { "name": "Untrusted", "paused": true, "management": false, "vlan": 30, "count_sites": false },
+        "spec": { "name": "Untrusted", "paused": true, "management": false, "internet": true, "reaches": [], "vlan": 30, "count_sites": false },
         "status": { "built_in": true, "fixed": true, "access": "paused", "limited_by": null, "next_block": null },
     });
     assert_eq!((status, &paused), (200, &expected));

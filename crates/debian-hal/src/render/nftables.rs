@@ -42,10 +42,14 @@
 //!   - `prerouting`: the same marking, with the same `groups` map and group chains.
 //!   - `forward` (policy drop): a connection to a device is sent by the device's hardware
 //!     address (`ether daddr vmap @destinations`) to `to_<id>`, which lets it through when the
-//!     connection's mark is a group that reaches `<id>`. Replies and ARP pass. Broadcast and
-//!     multicast pass only within a group that reaches itself.
+//!     connection's mark is a group that reaches `<id>`. ARP passes. What a device answers is sent
+//!     by its own hardware address to its own group's `to_<id>`, so it passes only while the group
+//!     that opened the connection may still reach it: one that no longer may loses what was open too
+//!     (#454). Broadcast and multicast pass only within a group that reaches itself.
 //!   - `input` and `output`: a paused device (`@paused`) gets only ARP and DHCP from the box, and
 //!     reaches nobody, both ways, open connections included.
+//!   - `input` holds what a device answers another of the LAN's subnets, which the box routes, to the
+//!     same as `forward` does.
 //!   - `output` also sends a connection the box routed between the LAN's subnets on by its
 //!     destination's hardware address (`@destinations`), as `forward` does between the served
 //!     ports: so a group reaches another's devices through the box only as its rules say. The
@@ -541,6 +545,10 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         if !counted.is_empty() {
             forward.push(servers::lookups(vec![is(meta("iifname"), json!(wan)), of_the_counted()]));
         }
+        // A connection opened before its group lost the internet goes no further either way.
+        if !offline.is_empty() {
+            forward.push(vec![is(meta("iifname"), json!(wan)), is(ct("mark"), set(&offline)), drop()]);
+        }
     }
     forward.push(replies());
     // Between the LAN's subnets: routed through the box, for a connection of any group. Whether its
@@ -638,8 +646,20 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         vec![is(ether("saddr"), json!("@paused")), drop()],
         vec![is(ether("daddr"), json!("@paused")), drop()],
         vec![is(meta("protocol"), json!("arp")), accept()],
-        replies(),
     ];
+    // By a device's own place, `address` in the frame: its group's chain, by its VLAN, or on the LAN
+    // untagged by its hardware address, `which` the packets are.
+    let to_the_vlan = |vlan: u16, id: &str| vec![vlan_id(vlan), jump(&to_chain(id))];
+    let by_group = |which: Vec<Value>, address: &str| -> Vec<Vec<Value>> {
+        let mut rules: Vec<_> =
+            vlans.iter().map(|(vlan, id)| [which.clone(), to_the_vlan(*vlan, id)].concat()).collect();
+        rules.push([which.clone(), vec![vmap(ether(address), "destinations")]].concat());
+        rules.extend(default.map(|default| [which.clone(), vec![jump(&to_chain(&default.id))]].concat()));
+        rules
+    };
+    // What a device answers passes only while the group that opened the connection may still reach the
+    // device's own: a group that no longer may loses what was open too, both ways (#454).
+    between.extend(by_group(answers(), "saddr"));
     let within_itself = marks_of(&|g| g.reaches.contains(&g.id));
     if !within_itself.is_empty() {
         between.push(vec![group_addressed(), is(ct("mark"), set(&within_itself)), accept()]);
@@ -647,35 +667,27 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     between.push(vec![group_addressed(), drop()]);
     // To a device on a group VLAN: its group is the VLAN's; on the LAN untagged, its hardware
     // address's.
-    let to_the_vlan = |vlan: u16, id: &str| vec![vlan_id(vlan), jump(&to_chain(id))];
-    between.extend(vlans.iter().map(|(vlan, id)| to_the_vlan(*vlan, id)));
-    between.push(vec![vmap(ether("daddr"), "destinations")]);
-    if let Some(default) = default {
-        between.push(vec![jump(&to_chain(&default.id))]);
-    }
+    between.extend(by_group(vec![], "daddr"));
     // What the box sends out of the bridge: a connection a device opened, routed from one of the
     // LAN's subnets to another, goes on to its destination by the same rules as between the served
     // ports, by the destination's VLAN or hardware address. The box's own connections carry no
     // group's mark.
     let mut out = paused_in("daddr", is(payload("udp", "sport"), json!(DHCP_SERVER)));
+    let mut into = paused_in("saddr", is(payload("udp", "dport"), json!(DHCP_SERVER)));
     out.push(counters::download());
     if !any_group.is_empty() {
         let routed = || vec![original(), is(ct("mark"), set(&any_group))];
         out.push(vec![from_a_plugin(), accept()]);
-        out.extend(vlans.iter().map(|(vlan, id)| [routed(), to_the_vlan(*vlan, id)].concat()));
-        out.push([routed(), vec![vmap(ether("daddr"), "destinations")]].concat());
-        if let Some(default) = default {
-            out.push([routed(), vec![jump(&to_chain(&default.id))]].concat());
-        }
+        out.extend(by_group(routed(), "daddr"));
         out.push([routed(), vec![drop()]].concat());
+        // What a device answers another of the LAN's subnets comes in here, and is held to the same as
+        // between the served ports. What it answers a VPN plugin's tunnel carries its own group's mark.
+        into.push([through_a_tunnel().to_vec(), vec![accept()]].concat());
+        into.extend(by_group([answers(), vec![is(ct("mark"), set(&any_group))]].concat(), "saddr"));
     }
     let mut bridge_chains = vec![
         base("prerouting", hook("filter", "prerouting", MARKING, "accept"), marking(&vlan_id, None, &[original()])),
-        base(
-            "input",
-            hook("filter", "input", 0, "accept"),
-            paused_in("saddr", is(payload("udp", "dport"), json!(DHCP_SERVER))),
-        ),
+        base("input", hook("filter", "input", 0, "accept"), into),
         base("forward", hook("filter", "forward", 0, "drop"), between),
         base("output", hook("filter", "output", 0, "accept"), out),
     ];
@@ -836,10 +848,14 @@ fn counted_from_the_wan(wan: &str) -> Vec<Value> {
 /// Established traffic also includes requests on an open connection. Only the return
 /// direction may skip the current group's checks (#228).
 fn replies() -> Vec<Value> {
+    [answers(), vec![accept()]].concat()
+}
+
+/// What answers an open connection.
+fn answers() -> Vec<Value> {
     vec![
         is(ct("direction"), json!("reply")),
         json!({"match": {"op": "in", "left": ct("state"), "right": ["established", "related"]}}),
-        accept(),
     ]
 }
 
@@ -881,7 +897,7 @@ fn jump(chain: &str) -> Value {
     json!({"jump": {"target": chain}})
 }
 
-fn accept() -> Value {
+pub(super) fn accept() -> Value {
     json!({"accept": null})
 }
 
@@ -1021,7 +1037,9 @@ pub(crate) mod tests {
         let management = &input[7];
         assert_eq!(management[1], is(payload("tcp", "dport"), json!({"set": [80, 443]})));
         assert_eq!(management[2], is(ct("mark"), json!(mark("home"))));
-        let internet = &chain(inet, "forward").rules[3];
+        let cut = [is(meta("iifname"), json!("wp1")), is(ct("mark"), json!(mark("iot"))), drop()];
+        assert_eq!(chain(inet, "forward").rules[1], cut, "what it had open is cut too");
+        let internet = &chain(inet, "forward").rules[4];
         assert_eq!(internet[1], is(meta("oifname"), json!("wp1")));
         assert_eq!(internet[2], is(ct("mark"), json!(mark("home"))));
         assert_eq!(
@@ -1103,7 +1121,7 @@ pub(crate) mod tests {
 
         let forward = rules(&counting, Some("wp1"), "forward");
         assert_eq!(forward[1], [&[is(meta("iifname"), json!("wp1"))], answer.as_slice()].concat());
-        assert_eq!(forward[2], replies(), "only then, for they end there");
+        assert_eq!(forward[3], replies(), "only then, for they end there");
         let first_packets = json!({"ct": {"key": "packets", "dir": "original"}});
         let opening = [
             is(meta("l4proto"), json!({"set": ["tcp", "udp"]})),
@@ -1111,7 +1129,7 @@ pub(crate) mod tests {
             at_most,
             copy,
         ];
-        assert_eq!(forward[4], [&forward[5][..3], opening.as_slice()].concat(), "what goes out, right before it does");
+        assert_eq!(forward[5], [&forward[6][..3], opening.as_slice()].concat(), "what goes out, right before it does");
         let output = rules(&counting, Some("wp1"), "output");
         assert_eq!(output[2], [&[vlans().matches("oifname")], answer.as_slice()].concat());
 
@@ -1331,13 +1349,39 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn what_a_device_answers_passes_only_while_the_group_that_asked_may_reach_its_own() {
+        let ruleset = ruleset(Some("wp1"), &vlans(), &reachability()).unwrap();
+        let bridge = table(&ruleset, Family::Bridge);
+        let to_its_group = |which: &[Value]| {
+            let to = [
+                vec![vlan_id(10), jump("to_home")],
+                vec![vlan_id(20), jump("to_iot")],
+                vec![vlan_id(30), jump("to_iot")],
+                vec![vmap(ether("saddr"), "destinations")],
+                vec![jump("to_iot")],
+            ];
+            to.map(|to| [which.to_vec(), to].concat())
+        };
+
+        let between = &chain(bridge, "forward").rules;
+        assert_eq!(between[3..8], to_its_group(&answers()), "between the served ports");
+        assert!(!between.contains(&replies()), "and no other way");
+        let input = &chain(bridge, "input").rules;
+        assert_eq!(input[3], [through_a_tunnel().to_vec(), vec![accept()]].concat(), "a tunnel's are its own group's");
+        let mut marks = [mark("home"), mark("iot")];
+        marks.sort();
+        let of_a_group = [answers(), vec![is(ct("mark"), json!({"set": marks}))]].concat();
+        assert_eq!(input[4..], to_its_group(&of_a_group), "and to another subnet, through the box");
+    }
+
+    #[test]
     fn every_group_vlan_is_on_the_lan_side_and_its_dns_to_the_box_lands_on_its_own_address() {
         let ruleset = ruleset(Some("wp1"), &vlans(), &reachability()).unwrap();
 
         let inet = table(&ruleset, Family::Inet);
         let lan_side = json!({"set": ["lan", "lan.10", "lan.20", "lan.30"]});
         assert_eq!(chain(inet, "input").rules[3][0], is(meta("iifname"), lan_side.clone()), "DNS, DHCP and mDNS");
-        let routed = &chain(inet, "forward").rules[2];
+        let routed = &chain(inet, "forward").rules[3];
         assert_eq!(routed[..2], [is(meta("iifname"), lan_side.clone()), is(meta("oifname"), lan_side)]);
         let own = chain(inet, OWN_LISTENER);
         assert_eq!(own.rules.len(), 2);
