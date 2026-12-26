@@ -1,6 +1,6 @@
 // One access group in a bottom sheet, grown from the group page of prototype/daily-phone-ui (variant
 // A): its head (its icon, which opens the icon picker, and its name, renamed in place unless the appliance keeps the name fixed), its pause
-// button, a word on what the group is for, a row with its traffic now, which opens its traffic (#386), one with the sites used the longest today, which opens them (#390), a row for each plugin that filters it (#383), its devices, each opening its own sheet over this one, and
+// button, a word on what the group is for, a row with its traffic now, which opens its traffic (#386), one with the sites used the longest today, which opens them (#390), a row for each plugin that filters it (#383), what it may connect to (#454), its devices, each opening its own sheet over this one, and
 // its technical details behind a disclosure (its subnet and VLAN ID, edited in place, to fit a network
 // or a switch already set up). A group the owner created has Delete group in its action bar, which asks
 // where its devices go in a confirmation dialog before it deletes the group (./DeleteGroupDialog.tsx).
@@ -20,6 +20,7 @@ import { InlineField } from '../ui/InlineField'
 import { refuse } from '../ui/Refusal'
 import { Section } from '../ui/Section'
 import { AddDevice } from './AddDeviceSheet'
+import { GroupConnections } from './Connections'
 import { DeleteGroupDialog } from './DeleteGroupDialog'
 import { GroupPause } from './GroupPause'
 import { useGroup } from './live'
@@ -46,6 +47,7 @@ export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
       <GroupSites group={group} />
       <GroupFilters group={group} />
       <GroupSchedules group={group} />
+      <GroupConnections group={group} />
       <GroupDevices group={group} />
       <GroupTechnical group={group} />
       <DeleteGroupDialog id={group.id} name={group.spec.name} open={deleting} onCancel={() => setDeleting(false)} onCloseSheet={onClose} />
@@ -89,7 +91,7 @@ function GroupAbout({ group }: { group: Group }) {
   return (
     <p className="mt-4 rounded-2xl bg-white p-4 text-sm text-slate-600 shadow-sm">
       {about}
-      {group.status.fixed && ' Built in: its name and rules are fixed.'}
+      {group.status.fixed && ' Built in: its name is fixed.'}
     </p>
   )
 }

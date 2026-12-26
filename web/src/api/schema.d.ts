@@ -500,7 +500,8 @@ export interface paths {
          * Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in
          *     the order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked
          *     as for any group, unless the request gives them. Its devices reach each other and the internet,
-         *     with no throttle, and the appliance's management only once its management access is turned on.
+         *     with no throttle, and other groups and the appliance's management only as its spec allows. Home may
+         *     connect to it (`reaches`) from the start.
          *     It applies at once, and every live subscriber hears it.
          */
         post: operations["create_group"];
@@ -531,8 +532,9 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change what people set for an access group, such as its name, or its subnet and VLAN ID. It
-         *     applies at once, and every live subscriber hears the group as it is now. Visitors and Untrusted
+         * Change what people set for an access group, such as its name, what it may connect to, or its subnet
+         *     and VLAN ID. It applies at once, and every live subscriber hears the group as it is now. What it may no
+         *     longer connect to is cut off at once, open connections included. Visitors and Untrusted
          *     keep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves
          *     the group's devices to it: a device alone on one of the box's ports at once, any other at its next
          *     renewal.
@@ -3276,8 +3278,14 @@ export interface components {
              */
             icon?: string | null;
             /**
+             * @description Whether its devices may reach the internet. Every group's may from the start but the Black
+             *     hole's, which never do.
+             */
+            internet: boolean;
+            /**
              * @description Management access: whether its devices may reach the appliance's management (the web UI,
-             *     the API). Home has it from the start; Visitors, Untrusted and the Black hole never do.
+             *     the API), and the switches and access points. Only Home has it from the start; the Black hole
+             *     never does, and some group always does.
              */
             management: boolean;
             /**
@@ -3291,6 +3299,18 @@ export interface components {
              *     in it.
              */
             paused: boolean;
+            /**
+             * @description The other access groups whose devices its devices may open connections to, by id. It works one
+             *     way: answers always come back, but a group named here opens connections to this one only when
+             *     its own `reaches` names it. Its own id is never here, nor the Black hole's, which nobody
+             *     reaches. From the start Home may connect to every group, one made later included, and no other
+             *     group to any.
+             * @example [
+             *       "visitors",
+             *       "untrusted"
+             *     ]
+             */
+            reaches: string[];
             /**
              * @description Its group subnet, technical: the subnet the appliance's DHCP server hands its devices
              *     addresses from, by their hardware address, from Activate on, with the appliance on its first
@@ -3330,11 +3350,15 @@ export interface components {
              */
             icon?: string | null;
             /**
-             * @description `false` turns the group's management access off, `true` on: Home's, and that of a group an
-             *     owner created, which has none when it is created. Visitors and Untrusted keep their rules, and
-             *     the Black hole reaches nothing; for them only the value they have is taken. After Activate
-             *     this is a risky change: it reverts in 90 seconds unless it is confirmed
-             *     (`/changesets/pending`).
+             * @description `false` keeps the group's devices off the internet, `true` lets them on it again. For the Black
+             *     hole only `false` is taken (`black_hole`).
+             */
+            internet?: boolean | null;
+            /**
+             * @description `false` turns the group's management access off, `true` on. The Black hole reaches nothing, so
+             *     for it only `false` is taken (`black_hole`), and the last group that has it keeps it
+             *     (`last_management`). After Activate this is a risky change: it reverts in 90 seconds unless it
+             *     is confirmed (`/changesets/pending`).
              */
             management?: boolean | null;
             /**
@@ -3347,6 +3371,17 @@ export interface components {
              *     Untrusted included.
              */
             paused?: boolean | null;
+            /**
+             * @description The other access groups its devices may open connections to, all of them, by id: one left out
+             *     loses what was open too. The group's own id is taken and left out, since that isn't anyone's to
+             *     change. An id that names no group is refused (`no_such_group`), and so is the Black hole's, and
+             *     any for the Black hole itself (`black_hole`).
+             * @example [
+             *       "visitors",
+             *       "untrusted"
+             *     ]
+             */
+            reaches?: string[] | null;
             /**
              * @description A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in
              *     `10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, from `/8` to `/30`) that overlaps neither
@@ -3986,9 +4021,9 @@ export interface components {
         };
         /**
          * @description A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a
-         *     change to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out
-         *     is a household group's: no management access, not paused, and a subnet and VLAN ID the appliance
-         *     picks.
+         *     change to a group may (what it may connect to, its subnet and VLAN ID, a pause, its icon). What it leaves
+         *     out: it may connect to the internet but to no other group nor to the management, it isn't paused, and the
+         *     appliance picks its subnet and VLAN ID.
          */
         NewGroup: {
             spec: components["schemas"]["GroupSpecPatch"];
@@ -7012,7 +7047,7 @@ export interface operations {
                     "application/json": components["schemas"]["Group"];
                 };
             };
-            /** @description It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`) */
+            /** @description It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole (`black_hole`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -7130,7 +7165,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
+            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
             422: {
                 headers: {
                     [name: string]: unknown;
