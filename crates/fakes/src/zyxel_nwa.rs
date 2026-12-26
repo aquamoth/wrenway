@@ -68,6 +68,9 @@ pub enum Fault {
     /// with this, such as `show running-config`, the session left open: as a lab unit busy with a
     /// radio change did once (#297).
     Misses(String, u32),
+    /// Take this long, in milliseconds, before it reads an image put on it: what the router does to the
+    /// connection meanwhile, it finds then.
+    SlowToTake(u64),
     /// Find every image put on it invalid (#416).
     RefusesImage,
     /// Fail an upgrade: it starts again on the version it had.
