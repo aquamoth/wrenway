@@ -4,12 +4,13 @@
 // over a dimmed backdrop, with its question as the title ("Forget tablet?"), a short text on what
 // happens next, and its own action bar, the action in red and Cancel under it.
 //
-// Cancel, a tap on the backdrop and Esc each leave everything as it was. The action is grayed out
+// Cancel, a tap on the backdrop, Esc and the browser's Back (back.ts) each leave everything as it was. The action is grayed out
 // while the router can't be reached, as every action that sends is (ui/send.ts). It is drawn into
 // the page's body, so a sheet's slide can't move it, and it is on top of the sheets for Esc.
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ActionBar } from './ActionBar'
+import { useBackCloses } from './back'
 
 export function ConfirmDialog({ open, title, children, action, onConfirm, onCancel }: {
   open: boolean
@@ -25,6 +26,7 @@ export function ConfirmDialog({ open, title, children, action, onConfirm, onCanc
   const dialog = useRef<HTMLDivElement>(null)
   const titleId = useId()
   const textId = useId()
+  useBackCloses(open, onCancel)
 
   // The latest Cancel, so that drawing the page again neither moves the focus nor misses a key.
   const cancel = useRef(onCancel)

@@ -93,11 +93,11 @@ Every action has two separate properties, and each decides one thing:
 
 ## Bottom sheets
 
-- No close ✕. The drag handle, a tap on the backdrop or Esc dismisses the sheet.
+- No close ✕. The drag handle, a tap on the backdrop, Esc or the browser's Back dismisses the sheet.
 - Edits apply as they are made, so dismissing never loses anything and there is no Save.
 - A sheet for an item that doesn't exist yet, such as a new schedule, has nothing to save to: it keeps its fields until its primary action makes the item ("Create", which says what it still needs while it can't be used), and closes once the item is made. Dismissing it drops the item.
 - The head is the item's icon and its name as an inline field, or plain text when the name can't be changed (a built-in group whose name is fixed, a plugin).
-- A sheet opened from another, such as a device from its group's sheet, slides up over it; dismissing it shows the one under it again. Esc dismisses only the top one, and while a confirmation dialog is over it, Esc is the dialog's Cancel.
+- A sheet opened from another, such as a device from its group's sheet, slides up over it; dismissing it shows the one under it again. Esc or Back dismisses only the top one, and while a confirmation dialog is over it, either is the dialog's Cancel. With no sheet open, Back shows the tab that was shown before (#476).
 - The action bar follows the rules above. A leaving action takes effect once the sheet has slid away, so its content never changes during the slide.
 - **A sheet is laid out the same in every state** (#364): the head, what the item does now (a switch's ports), what has failed, its details as rows of a word or two, the limitations the household may live with, and at the foot only the actions that mean something in the state it is in. A state is a row's value, never a section of its own that comes and goes. When a new state makes the sheet taller or lower, it slides to its new height.
 - **A switch that turns something on or off** takes a tap on itself alone, never on its label or its row (#364): people read with the pointer, and a stray tap must not cut a port's power. It shows its state, so no "On" or "Off" stands beside it, and while a change is under way only the switch shows it: nothing around it moves.
