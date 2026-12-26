@@ -2,9 +2,10 @@
 //! runs it (`wrenway-fakes`), its lists fetched from a folder, and what the HAL is handed of it. Every name
 //! is made up.
 
-use std::path::Path;
+use std::{path::Path, time::Duration};
 
 use serde_json::{Value, json};
+use wrenway_core::plugins::Timing;
 use wrenway_fakes::{
     name_lists::{ADULT, NameLists, UNSAFE_SEARCH, VPN},
     plugins::{Listing, Program, elsewhere},
@@ -13,7 +14,7 @@ use wrenway_hal::{NameAnswer, mock::Call};
 use wrenway_plugin_family_filter_hagezi::{ID, lists};
 use wrenway_plugin_file::PluginId;
 
-use crate::support::{PASSWORD, PluginBox, TestCore, eventually, lists_beside};
+use crate::support::{PASSWORD, PLUGINS_SOON, PluginBox, TestCore, eventually, lists_beside};
 
 const FILTER: &str = "/api/v1/plugins/family-filter-hagezi";
 const INSTALL: &str = "/api/v1/plugins/family-filter-hagezi/install";
@@ -44,7 +45,8 @@ impl Home {
         let mut core = TestCore::start_on(&self.db()).await;
         assert_eq!(core.client.save_password(PASSWORD).await.0, 201);
         assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
-        core.takes_plugins(&self.plugins).await;
+        // A list a test holds back is waited for.
+        core.takes_plugins_as(&self.plugins, Timing { stalled: Duration::from_secs(30), ..PLUGINS_SOON }).await;
         assert_eq!(core.post("/api/v1/plugins/check", json!({})).await.0, 200);
         assert_eq!(core.post(INSTALL, json!({})).await.0, 202);
         core.get_until(FILTER, |p| p["status"]["filter"].is_object()).await;
@@ -285,11 +287,32 @@ async fn the_newer_lists_of_a_night_are_handed_over_together() {
         home.lists.has(&list.urls[0], &[name], 0).unwrap();
     }
 
+    // The second is slow to come: it is held until the test lets it go.
+    let second = home.folder.path().join("lists-on-the-web").join(wrenway_fakes::makers::file_of(&lists()[1].urls[0]));
+    std::fs::remove_file(&second).unwrap();
+    rustix::fs::mkfifoat(rustix::fs::CWD, &second, rustix::fs::Mode::RUSR | rustix::fs::Mode::WUSR).unwrap();
+    let mut held = std::fs::File::options().read(true).write(true).open(&second).unwrap();
+
     core.mock.jump_to("2030-01-05T12:00:00Z".parse().unwrap());
     core.post("/api/v1/plugins/check", json!({})).await;
+    let kept = home.folder.path().join("name-lists");
+    let first_came = || {
+        let files = std::fs::read_dir(&kept).unwrap().flatten();
+        files.filter_map(|file| std::fs::read_to_string(file.path()).ok()).any(|list| list.contains("a.example.com"))
+    };
+    eventually("the first to be fetched", first_came).await;
+    // Whatever else wakes the hand-over meanwhile hands over none of it alone.
+    for _ in 0..3 {
+        core.post("/api/v1/plugins/check", json!({})).await;
+    }
+    assert_eq!(handed(), before, "the others are still to come");
+    std::io::Write::write_all(&mut held, b"b.example.com\n").unwrap();
+    drop(held);
 
     refused(&core, "visitors", "a.example.com").await;
-    assert_eq!(answered(&core, "visitors", "c.example.com"), NameAnswer::Refused);
+    for name in ["b.example.com", "c.example.com"] {
+        assert_eq!(answered(&core, "visitors", name), NameAnswer::Refused, "{name}");
+    }
     assert_eq!(handed(), before + 1, "the resolver starts again each time");
 }
 

@@ -1,7 +1,7 @@
 //! `/api/v1/accounts`: who signs in. This build has only the root account, which saving the admin
 //! password creates.
 
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
 use axum::{
     Extension,
@@ -10,6 +10,7 @@ use axum::{
     middleware,
 };
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 use utoipa_axum::{
     router::{OpenApiRouter, UtoipaMethodRouterExt},
     routes,

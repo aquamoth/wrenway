@@ -57,6 +57,7 @@ impl ZyxelNwa {
     pub(super) async fn serve_ftp(self, listener: TcpListener) {
         loop {
             let Ok((stream, _)) = listener.accept().await else { return };
+            let _ = stream.set_nodelay(true);
             if self.down() || !self.inner().ftp.active {
                 continue;
             }
@@ -129,6 +130,11 @@ impl ZyxelNwa {
                     control.write_all(b"150 Accepted data connection\r\n").await?;
                     let mut data: Box<dyn Stream> =
                         if private { Box::new(acceptor.accept(stream).await?) } else { Box::new(stream) };
+                    let slow = self.inner().faults.iter().find_map(|f| match f {
+                        Fault::SlowToTake(ms) => Some(std::time::Duration::from_millis(*ms)),
+                        _ => None,
+                    });
+                    tokio::time::sleep(slow.unwrap_or_default()).await;
                     let mut image = Vec::new();
                     data.read_to_end(&mut image).await?;
                     control.write_all(b"999-File successfully transferred\r\n999 firmware verifying...\r\n").await?;

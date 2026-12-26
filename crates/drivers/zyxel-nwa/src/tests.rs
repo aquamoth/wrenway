@@ -928,6 +928,16 @@ async fn an_adopted_unit_takes_zyxels_image_over_ftp_with_tls_and_keeps_its_pass
 }
 
 #[tokio::test]
+async fn an_image_is_taken_whole_by_a_unit_that_reads_it_long_after_it_was_sent() {
+    let (fake, driver, reach) = adopted().await;
+    let (_folder, file) = zyxels_file("V7.12(ACGE.1)");
+    fake.fail_at(Fault::SlowToTake(200));
+    driver.install_firmware(&reach, &creds(Some(PASSWORD)), &file).await.unwrap();
+    let read = back(&driver, &reach).await;
+    assert_eq!(read.reading.unwrap().firmware.as_deref(), Some("V7.12(ACGE.1)"));
+}
+
+#[tokio::test]
 async fn an_image_the_unit_refuses_leaves_it_as_it_was_with_its_ftp_server_off() {
     let (fake, driver, reach) = adopted().await;
     let before = fake.version();
