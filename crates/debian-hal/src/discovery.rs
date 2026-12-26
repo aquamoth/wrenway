@@ -269,7 +269,9 @@ impl Discovery {
         if received.from.port() != mdns::PORT || message.answers.is_empty() {
             return Vec::new();
         }
-        if message.answers.iter().chain(&message.additional).any(|r| the_boxs(&text(&r.name), ours)) {
+        let claims = |name: &[u8]| the_boxs(&text(name), ours);
+        let mut records = message.answers.iter().chain(&message.additional);
+        if records.any(|r| claims(&r.name) || (r.kind == PTR && claims(&r.data))) {
             return Vec::new();
         }
         self.learn(&message, &of.group.id, now);
@@ -323,9 +325,8 @@ impl Discovery {
                 _ => [Some(&record.name[..]), None],
             };
             for name in told.into_iter().flatten().filter(|name| !is_type(name)).map(key) {
-                if record.ttl == 0 {
-                    names.remove(&name);
-                } else if names.len() < MOST_NAMES || names.contains_key(&name) {
+                // A goodbye is one record's, as a service's that stops: its device's name is still in use.
+                if record.ttl > 0 && (names.len() < MOST_NAMES || names.contains_key(&name)) {
                     names.insert(name, now + NAME_KEPT);
                 }
             }

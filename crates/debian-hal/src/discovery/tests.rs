@@ -199,7 +199,10 @@ fn a_name_is_asked_for_where_it_was_heard_and_one_heard_nowhere_everywhere_the_a
 
     net.mdns(HOME, LAN, &message(0x8400, &[], [&[record(&laptop, A, 0, &[192, 168, 42, 20])], &[], &[]]));
     net.later(Duration::from_secs(1));
-    assert_eq!(networks(&net.mdns(HOME, HOME_VLAN, &asks(&laptop, A))), everywhere, "it said goodbye");
+    let again = net.mdns(HOME, HOME_VLAN, &asks(&laptop, A));
+    assert_eq!(networks(&again), [(LAN, HOME)], "a goodbye is one record's, not the name's");
+    net.later(NAME_KEPT);
+    assert_eq!(networks(&net.mdns(HOME, HOME_VLAN, &asks(&laptop, A))), everywhere, "not heard for long");
 
     // A service of Home's, by an odd name, tells its device's name too.
     let odd = name(&["_odd", "_ipp", "_tcp", "local"]);
@@ -349,6 +352,8 @@ fn no_device_passes_for_the_box_in_another_group() {
         [["printer", "local"], ["router", "local"]].map(|n| record(&name(&n), A, 120, &[192, 168, 43, 20]));
     let hidden = message(0x8400, &[], [&[harmless], &[router], &[]]);
     assert_eq!(net.mdns(THINGS, LAN, &hidden), [], "in the authority section");
+    let own = record(&name(&["20", "43", "168", "192", "in-addr", "arpa"]), PTR, 120, &name(&["router", "local"]));
+    assert_eq!(net.mdns(THINGS, LAN, &message(0x8400, &[], [&[own], &[], &[]])), [], "as its address's name");
 }
 
 const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: \"ssdp:discover\"\r\nMX: 30\r\n\
