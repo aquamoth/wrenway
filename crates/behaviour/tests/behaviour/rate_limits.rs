@@ -2,6 +2,8 @@
 //! TCP throughput to and from the fake internet; a device that isn't throttled is not limited; a new
 //! limit holds at once; and lifting the limit, as a promotion out of Untrusted does, frees the device.
 //!
+//! A limit on uploads alone (#454) leaves downloads, traffic to other devices and other groups free.
+//!
 //! Throughput on a shared computer varies, so the margins are wide: a throttled device is held under
 //! its limit with room to spare, and a free one is many times faster than any limit here.
 
@@ -9,6 +11,8 @@ use std::time::Duration;
 
 use wrenway_behaviour::{Client, Core, Direction, Testbed, everyone_at_home};
 use wrenway_hal::{Dhcp, GroupRateLimit, Hal, Networks, RateLimits};
+
+use crate::group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability};
 
 /// The LAN the core picked: the appliance's own address on it.
 const LAN: &str = "192.168.37.1";
@@ -29,8 +33,8 @@ fn untrusted(devices: &[&str], down: u32, up: u32) -> RateLimits {
         groups: vec![GroupRateLimit {
             id: "untrusted".into(),
             devices: devices.iter().map(|d| d.to_string()).collect(),
-            download_kbps: down,
-            upload_kbps: up,
+            download_kbps: Some(down),
+            upload_kbps: Some(up),
         }],
     }
 }
@@ -155,4 +159,59 @@ async fn a_reapply_or_a_restart_of_the_hal_keeps_the_limit() {
 
     assert!(held_to(again, UP), "{again} kbit/s up after a reapply");
     assert!(held_to(restarted.0, DOWN) && held_to(restarted.1, UP), "{restarted:?} kbit/s down and up after a restart");
+}
+
+#[tokio::test]
+async fn a_limit_on_uploads_alone_holds_each_device_changes_and_goes_and_limits_nothing_else() {
+    /// So low that the acknowledgements of a download would fill it, and slow the download.
+    const LOW: u32 = 500;
+    const THERMOSTAT: &str = "02:00:00:00:00:21";
+    const CAMERA: &str = "02:00:00:00:00:22";
+    const LAPTOP: &str = "02:00:00:00:00:31";
+    let limited = |upload_kbps| RateLimits {
+        groups: vec![GroupRateLimit {
+            id: "home".into(),
+            devices: vec![THERMOSTAT.into(), CAMERA.into()],
+            download_kbps: None,
+            upload_kbps: Some(upload_kbps),
+        }],
+    };
+    let bed = Testbed::start().await;
+    bed.plug_isp(1).await;
+    let core = bed.core();
+    core.connect().await.unwrap();
+    core.apply_networks(networks()).await.unwrap();
+    core.apply_reachability(reachability(&[THERMOSTAT, CAMERA], &[LAPTOP])).await.unwrap();
+    core.apply_rate_limits(limited(UP)).await.expect("the rate limits area converges");
+    core.apply_dhcp(dhcp(&[THERMOSTAT, CAMERA], &[LAPTOP])).await.unwrap();
+    core.heard(0, Duration::from_secs(10), |o| o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some()))
+        .await
+        .expect("the WAN's lease");
+    let switch = bed.plug_switch(2).await;
+    let thermostat = bed.plug_dhcp_client_into(&switch, "thermostat", THERMOSTAT).await;
+    let camera = bed.plug_dhcp_client_into(&switch, "camera", CAMERA).await;
+    let laptop = bed.plug_dhcp_client(3, "laptop", LAPTOP).await;
+    for device in [&thermostat, &camera] {
+        let address = bed.ask_for_address(device).await.expect("an address");
+        assert!(in_subnet_of(&address, HOME), "{address}");
+    }
+    let laptops = bed.ask_for_address(&laptop).await.expect("an address");
+    assert!(in_subnet_of(&laptops, VISITORS), "{laptops}");
+
+    let up = bed.throughput(&[&thermostat, &camera, &laptop], Direction::Upload).await;
+    core.apply_rate_limits(limited(LOW)).await.expect("the lower limit");
+    let lower = bed.throughput(&[&thermostat, &camera], Direction::Upload).await;
+    let down = bed.throughput(&[&thermostat, &laptop], Direction::Download).await;
+    let local = bed.throughput_between(&thermostat, &laptop, &laptops).await;
+    core.apply_rate_limits(RateLimits::default()).await.expect("no limit");
+    let removed = bed.throughput(&[&thermostat], Direction::Upload).await[0];
+
+    assert!(held_to(up[0], UP) && held_to(up[1], UP), "each is held to {UP} up: {up:?} kbit/s");
+    assert!((up[0] + up[1]) as f64 > f64::from(UP) * OVER, "each has a limit of its own: {up:?} kbit/s");
+    assert!(free_of(up[2], UP), "another group isn't limited: {up:?} kbit/s");
+    assert!(held_to(lower[0], LOW) && held_to(lower[1], LOW), "each is held to {LOW} up: {lower:?} kbit/s");
+    assert!(lower.iter().all(|kbps| *kbps > u64::from(LOW) / 2), "and gets about that much: {lower:?} kbit/s");
+    assert!(down[0] * 5 >= down[1], "it downloads about as fast as one that isn't limited: {down:?} kbit/s");
+    assert!(free_of(local, UP), "{local} kbit/s to another group's subnet, not limited");
+    assert!(free_of(removed, UP), "{removed} kbit/s up once the limit is gone");
 }

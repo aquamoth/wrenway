@@ -591,8 +591,8 @@ async fn the_hal_gets_the_whole_rate_limits_area() {
         groups: vec![GroupRateLimit {
             id: "untrusted".into(),
             devices: vec!["02:00:00:00:00:01".into()],
-            download_kbps: 1000,
-            upload_kbps: 500,
+            download_kbps: None,
+            upload_kbps: Some(500),
         }],
     };
 

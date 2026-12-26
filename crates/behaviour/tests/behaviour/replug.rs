@@ -38,8 +38,8 @@ async fn hand_over(core: &Core) {
         groups: vec![GroupRateLimit {
             id: "untrusted".into(),
             devices: vec![TABLET.into()],
-            download_kbps: DOWN,
-            upload_kbps: UP,
+            download_kbps: Some(DOWN),
+            upload_kbps: Some(UP),
         }],
     };
     core.apply_networks(Networks {

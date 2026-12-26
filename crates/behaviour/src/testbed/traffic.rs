@@ -464,6 +464,29 @@ impl Testbed {
             .collect()
     }
 
+    /// How fast `from` sends to `to`, another client, at its `address`, in kilobits per second, measured
+    /// as [`Self::throughput`] measures it.
+    pub async fn throughput_between(&self, from: &Client, to: &Client, address: &str) -> u64 {
+        let out = self
+            .run(&format!(
+                "nsenter --net=/run/netns/{to} iperf3 --server --one-off --daemon --bind {address} --port {IPERF}\n\
+                 for i in $(seq 50); do\n\
+                   [ -n \"$(nsenter --net=/run/netns/{to} ss -Hltn 'sport = :{IPERF}')\" ] && break; sleep 0.1\n\
+                 done\n\
+                 nsenter --net=/run/netns/{from} iperf3 -c {address} -p {IPERF} -t 3 -O 1 -J --connect-timeout 2000 2>&1 \
+                   || true\n",
+                to = to.name,
+                from = from.name,
+            ))
+            .await;
+        let json: serde_json::Value =
+            serde_json::from_str(out.trim()).unwrap_or_else(|e| panic!("iperf3 for {}: {e}: {out}", from.name));
+        match json["end"]["sum_received"]["bits_per_second"].as_f64() {
+            Some(bits) => (bits / 1000.0).round() as u64,
+            None => panic!("iperf3 for {} measured nothing: {}", from.name, json["error"]),
+        }
+    }
+
     /// How fast the box itself moves data to or from the fake internet, as [`Self::iperf3_from_the_box`]
     /// measures it.
     pub async fn throughput_of_the_box(&self, direction: Direction) -> u64 {

@@ -9,8 +9,8 @@ pub(super) fn throttled(untrusted: &[&str]) -> RateLimits {
         groups: vec![GroupRateLimit {
             id: "untrusted".into(),
             devices: untrusted.iter().map(|d| d.to_string()).collect(),
-            download_kbps: 1000,
-            upload_kbps: 1000,
+            download_kbps: Some(1000),
+            upload_kbps: Some(1000),
         }],
     }
 }

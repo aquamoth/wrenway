@@ -67,9 +67,12 @@ pub fn check_kept(before: &State, after: &State, kept: Option<&BTreeSet<String>>
 }
 
 /// A patch's icon as a client writes it: left out it is `None` (the icon stays), `null` is
-/// `Some(None)` (the icon goes, and the item shows its default), and a name is `Some(Some(name))`.
-pub(super) fn clearable<'de, D: Deserializer<'de>>(written: D) -> Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(written).map(Some)
+/// `Some(None)` (the icon goes, and the item shows its default), and a name is `Some(Some(name))`. So
+/// is any other value a client may take away, such as an access group's upload limit.
+pub(super) fn clearable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    written: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::<T>::deserialize(written).map(Some)
 }
 
 /// `icon` with a patch's `change` to it made, or why it can't be.

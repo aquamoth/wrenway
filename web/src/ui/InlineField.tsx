@@ -16,7 +16,7 @@ import { useFitText } from './fitText'
 import { Eye } from './PasswordField'
 import { blocked, useSend } from './send'
 
-export function InlineField({ label, value, save, maxLength, className, secret = false, optional = false, whole = false, inputMode }: {
+export function InlineField({ label, value, save, maxLength, className, secret = false, optional = false, whole = false, inputMode, placeholder, unit }: {
   label: string
   /** The appliance's value. */
   value: string
@@ -31,6 +31,10 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   whole?: boolean
   /** The keyboard a phone shows for it, such as `numeric` for a number. */
   inputMode?: 'numeric' | 'decimal'
+  /** What it says while it is empty, for one that is `optional`. */
+  placeholder?: string
+  /** What its number counts, shown after it. */
+  unit?: string
 }) {
   const { hint } = useSend()
   const [draft, setDraft] = useState(value)
@@ -86,6 +90,7 @@ export function InlineField({ label, value, save, maxLength, className, secret =
         value={draft}
         maxLength={maxLength}
         inputMode={inputMode}
+        placeholder={placeholder}
         autoComplete="off"
         autoCapitalize={secret ? 'off' : undefined}
         spellCheck={false}
@@ -106,8 +111,9 @@ export function InlineField({ label, value, save, maxLength, className, secret =
           setDraft(sent.current ?? latest.current.value)
         }}
         onKeyDown={(e) => e.key === 'Enter' && e.currentTarget.blur()}
-        className={cx('min-h-12 w-full min-w-0 bg-transparent text-xl font-semibold outline-none', secret && 'font-mono', hint && 'cursor-not-allowed text-slate-400')}
+        className={cx('min-h-12 w-full min-w-0 bg-transparent text-xl font-semibold outline-none placeholder:font-normal placeholder:text-slate-400', secret && 'font-mono', hint && 'cursor-not-allowed text-slate-400')}
       />
+      {unit && <span className="shrink-0 text-sm text-slate-500">{unit}</span>}
       {secret && (
         <button type="button" aria-label={shown ? `Hide ${label}` : `Show ${label}`} onClick={() => setShown(!shown)} className="shrink-0 p-1 text-slate-400 active:text-slate-600">
           <Eye open={!shown} />

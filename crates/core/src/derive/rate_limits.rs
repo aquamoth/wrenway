@@ -6,8 +6,9 @@ use crate::{
     state::State,
 };
 
-/// The rate limits area: every access group whose devices are throttled (see
-/// [`crate::state::GroupId::rate_limit`]), with its limit and who is in it. So far that is Untrusted alone.
+/// The rate limits area: every access group whose devices are limited, with its limit and who is in
+/// it: Untrusted, throttled both ways ([`crate::state::GroupId::rate_limit`]), and each group whose
+/// uploads the owner limited ([`crate::state::GroupSpec::upload_limit_kbps`], #454).
 ///
 /// Devices, switches and access points are placed as the reachability area places them (see
 /// `placed_in`): until Activate every one is in the setup group but the device driving setup, which
@@ -23,13 +24,11 @@ pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInf
         .group_ids()
         .into_iter()
         .filter_map(|id| {
-            let limit = id.rate_limit()?;
-            Some(GroupRateLimit {
-                devices: vec![],
-                download_kbps: limit.download_kbps,
-                upload_kbps: limit.upload_kbps,
-                id: id.0,
-            })
+            let (download_kbps, upload_kbps) = match id.rate_limit() {
+                Some(limit) => (Some(limit.download_kbps), Some(limit.upload_kbps)),
+                None => (None, Some(state.groups.get(&id)?.upload_limit_kbps?)),
+            };
+            Some(GroupRateLimit { devices: vec![], download_kbps, upload_kbps, id: id.0 })
         })
         .collect();
     for seen in seen {
@@ -81,10 +80,41 @@ mod tests {
             groups: vec![GroupRateLimit {
                 id: "untrusted".into(),
                 devices: devices.iter().map(|d| d.to_string()).collect(),
-                download_kbps: 1000,
-                upload_kbps: 1000,
+                download_kbps: Some(1000),
+                upload_kbps: Some(1000),
             }],
         }
+    }
+
+    #[test]
+    fn a_group_whose_uploads_the_owner_limited_is_listed_with_its_devices_and_no_download_limit() {
+        let mut state = State { activated: true, ..State::default() };
+        let things = GroupId::own(1);
+        let spec = crate::state::GroupSpec {
+            name: "Things".into(),
+            upload_limit_kbps: Some(5000),
+            ..GroupId::visitors().default_spec().unwrap()
+        };
+        state.groups.insert(things.clone(), spec);
+        placed(&mut state, "1", things.clone());
+        placed(&mut state, "2", GroupId::home());
+        let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:02"])];
+        let limited = |upload| GroupRateLimit {
+            id: "1".into(),
+            devices: vec!["02:00:00:00:00:01".into()],
+            download_kbps: None,
+            upload_kbps: Some(upload),
+        };
+
+        let first = rate_limits(&state, &devices, &[]);
+        state.groups.get_mut(&things).unwrap().upload_limit_kbps = Some(300);
+        let changed = rate_limits(&state, &devices, &[]);
+        state.groups.get_mut(&things).unwrap().upload_limit_kbps = None;
+        let removed = rate_limits(&state, &devices, &[]);
+
+        assert_eq!(first.groups, [vec![limited(5000)], untrusted(&[]).groups].concat());
+        assert_eq!(changed.groups[0], limited(300));
+        assert_eq!(removed, untrusted(&[]));
     }
 
     #[test]

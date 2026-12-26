@@ -128,6 +128,12 @@ Built in [#386](https://github.com/aquamoth/wrenway/issues/386) and [#387](https
 - Received and sent are always the device's: received is a download. A port's are the port's own: what came in from its far end is received.
 - An id there isn't is `404` as everywhere, a port there isn't `404` `no_such_port`, and all of them are `422` `no_hal` while no HAL has connected since the core started, when nobody can tell the time.
 
+## Upload limit
+
+Built in [#454](https://github.com/aquamoth/wrenway/issues/454).
+
+- **`upload_limit_kbps`** in an access group's `spec` is the most each of its devices may send to the internet, in kilobits per second, from 100 to 10000000 (`422` `invalid_upload_limit`); left out while there is none, and `null` in a `PATCH` takes it away. Untrusted keeps its own limit (`422` `fixed_group`), and the Black hole has none (`422` `black_hole`).
+
 ## Time per site
 
 Built in [#390](https://github.com/aquamoth/wrenway/issues/390). How it is counted and kept: [`docs/development/features.md`](../development/features.md), "Time per site".

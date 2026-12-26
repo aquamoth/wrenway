@@ -71,7 +71,7 @@ async fn the_rate_limits_wait_for_the_networks_area_and_change_nothing_before_it
 #[tokio::test]
 async fn rate_limits_the_hal_cant_carry_are_refused() {
     let mut zero = crate::render::rate_limits::tests::rate_limits();
-    zero.groups[0].upload_kbps = 0;
+    zero.groups[0].upload_kbps = Some(0);
 
     assert_eq!(
         hal().apply_rate_limits(zero).await,

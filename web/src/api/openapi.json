@@ -8622,6 +8622,16 @@
             "description": "Its group subnet, technical: the subnet the appliance's DHCP server hands its devices\naddresses from, by their hardware address, from Activate on, with the appliance on its first\naddress. The appliance picks it by itself, as it picks the LAN subnet: a random\n`192.168.x.0/24`, apart from the LAN subnet and every other group's. People may change it, to fit\na network already set up. Left out until it has one.",
             "example": "192.168.42.0/24"
           },
+          "upload_limit_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The most each of its devices may send to the internet, in kilobits per second. Left out while\nthat isn't limited, as it is until someone limits it. It limits neither what a device receives\nnor what it sends to other devices at home.",
+            "example": 5000,
+            "minimum": 0
+          },
           "vlan": {
             "type": [
               "integer",
@@ -8704,6 +8714,17 @@
             ],
             "description": "A new group subnet, technical, written as `192.168.42.0/24`: a private subnet (in\n`10.0.0.0/8`, `172.16.0.0/12` or `192.168.0.0/16`, from `/8` to `/30`) that overlaps neither\nthe LAN subnet, another group's, nor a network upstream. The group's devices move to it: one\nalone on a box port at once, any other at its next renewal.",
             "example": "192.168.50.0/24"
+          },
+          "upload_limit_kbps": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "A new limit on what each of the group's devices may send to the internet, in kilobits per second,\nfrom 100 to 10000000 (refused with `invalid_upload_limit` otherwise); `null` takes the limit\naway. Neither Untrusted, which has the appliance's own limit (`fixed_group`), nor the Black hole,\nwhich reaches nothing (`black_hole`), takes one.",
+            "example": 5000,
+            "maximum": 10000000,
+            "minimum": 100
           },
           "vlan": {
             "type": [

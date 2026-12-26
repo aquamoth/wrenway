@@ -1,7 +1,7 @@
 //! The rate limits (pure): the rate limits area in; each throttled device's tc class, and the
 //! nftables maps that sort its traffic into it, out.
 //!
-//! **One HTB class per throttled device in each direction**, with its rate equal to its ceiling and
+//! **One HTB class per limited device in each direction it is limited in**, with its rate equal to its ceiling and
 //! an fq_codel leaf, so each device is held to its own limit whatever the others do:
 //!
 //! - **Download** is shaped on the LAN bridge, as the bridge sends it on: the `netdev` table's
@@ -13,7 +13,8 @@
 //! - **Upload** is shaped on the WAN port: the `inet` table's `throttle_up` chain marks each packet
 //!   from the LAN with the device's mark by its source hardware address (`meta mark set ether saddr
 //!   map @throttled_up`), and an `fw` filter per device sends that mark to its class. The mark
-//!   survives NAT.
+//!   survives NAT. The bare acknowledgements of a TCP download pass it by ([`up_rules`]): held to the
+//!   upload's limit, they would slow the download too.
 //!
 //! A device in no map is in no class: HTB sends its packets straight on, unshaped. Who is
 //! throttled is map elements and tc classes, so a promotion out of Untrusted deletes one element
@@ -60,10 +61,10 @@ pub struct Throttled {
 pub struct Throttle {
     /// Its class's minor, the same in both directions: `0x1f3` for `1:1f3`.
     pub class: u16,
-    /// The most it may receive, in kilobits per second.
-    pub download_kbps: u32,
-    /// The most it may send, in kilobits per second.
-    pub upload_kbps: u32,
+    /// The most it may receive, in kilobits per second; `None` when that isn't limited.
+    pub download_kbps: Option<u32>,
+    /// The most it may send, in kilobits per second; `None` when that isn't limited.
+    pub upload_kbps: Option<u32>,
 }
 
 /// The HTB on each interface the HAL shapes, and the HAL's other interfaces, which carry none.
@@ -88,9 +89,9 @@ pub struct Shaper {
 /// The devices `rate_limits` throttles, each with its class. Refuses a hardware address that isn't
 /// one, a device in two throttled groups, and a limit of 0, which HTB can't carry.
 pub fn throttled(rate_limits: &RateLimits) -> Result<Throttled, String> {
-    let mut limits: BTreeMap<String, (&str, u32, u32)> = BTreeMap::new();
+    let mut limits: BTreeMap<String, (&str, Option<u32>, Option<u32>)> = BTreeMap::new();
     for group in &rate_limits.groups {
-        if group.download_kbps == 0 || group.upload_kbps == 0 {
+        if group.download_kbps == Some(0) || group.upload_kbps == Some(0) {
             return Err(format!("the group {:?} has a limit of 0 kbit/s", group.id));
         }
         for device in &group.devices {
@@ -128,7 +129,9 @@ pub fn class_id(class: u16) -> String {
 /// The HTB on the LAN bridge (download) and on `wan`, the WAN port's interface now (upload), for
 /// `throttled`; every other interface in `ports` (the ports' interfaces now) carries none.
 pub fn shaping(throttled: &Throttled, wan: Option<&str>, ports: &[&str]) -> Shaping {
-    let classes = |limit: fn(&Throttle) -> u32| throttled.devices.values().map(|t| (t.class, limit(t))).collect();
+    let classes = |limit: fn(&Throttle) -> Option<u32>| {
+        throttled.devices.values().filter_map(|t| Some((t.class, limit(t)?))).collect()
+    };
     let mut shapers =
         BTreeMap::from([(BRIDGE.to_string(), Shaper { classes: classes(|t| t.download_kbps), marked: false })]);
     if let Some(wan) = wan {
@@ -144,14 +147,10 @@ pub fn shaping(throttled: &Throttled, wan: Option<&str>, ports: &[&str]) -> Shap
 /// sorted on the whole `lan` side, the group VLANs too; the download on the bridge, which all of
 /// it goes out through.
 pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled, lan: &LanSide) {
-    let elements = |data: fn(&Throttle) -> Data| -> BTreeSet<Element> {
-        throttled.devices.iter().map(|(address, t)| Element { address: address.clone(), data: Some(data(t)) }).collect()
-    };
-    let by_hardware_address = |key: &str, field: &str, map: &str| {
-        json!({"mangle": {
-            "key": {"meta": {"key": key}},
-            "value": {"map": {"key": {"payload": {"protocol": "ether", "field": field}}, "data": format!("@{map}")}},
-        }})
+    // The devices limited in a direction, each with what sorts it into its class there.
+    let elements = |limit: fn(&Throttle) -> Option<u32>, data: fn(&Throttle) -> Data| -> BTreeSet<Element> {
+        let limited = throttled.devices.iter().filter(|(_, t)| limit(t).is_some());
+        limited.map(|(address, t)| Element { address: address.clone(), data: Some(data(t)) }).collect()
     };
 
     let inet = table(ruleset, Family::Inet);
@@ -160,12 +159,12 @@ pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled, lan: &LanSide) {
         area: Area::RateLimits,
         key: HARDWARE_ADDRESS,
         map: Some("mark"),
-        elements: elements(|t| Data::Mark(class_mark(t.class))),
+        elements: elements(|t| t.upload_kbps, |t| Data::Mark(class_mark(t.class))),
     });
     inet.chains.push(Chain {
         name: UP_CHAIN.into(),
         hook: Some(Hook { kind: "filter", hook: "prerouting", priority: 0, policy: "accept", device: None }),
-        rules: vec![vec![lan.matches("iifname"), by_hardware_address("mark", "saddr", UP_MAP)]],
+        rules: up_rules(lan),
     });
 
     let netdev = table(ruleset, Family::Netdev);
@@ -174,13 +173,44 @@ pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled, lan: &LanSide) {
         area: Area::RateLimits,
         key: HARDWARE_ADDRESS,
         map: Some("classid"),
-        elements: elements(|t| Data::Class(class_id(t.class))),
+        elements: elements(|t| t.download_kbps, |t| Data::Class(class_id(t.class))),
     });
     netdev.chains.push(Chain {
         name: DOWN_CHAIN.into(),
         hook: Some(Hook { kind: "filter", hook: "egress", priority: 0, policy: "accept", device: Some(BRIDGE.into()) }),
         rules: vec![vec![by_hardware_address("priority", "daddr", DOWN_MAP)]],
     });
+}
+
+/// The largest IP packet that is taken for a bare acknowledgement: 40 bytes of headers, and as many of
+/// TCP options.
+const BARE_ACK: u32 = 80;
+
+/// What marks each limited device's upload: a packet from the LAN gets its device's mark, but a bare
+/// TCP acknowledgement, one with no other flag and no room for more than a few bytes of data. A
+/// download is acknowledged with a packet for every few it brings, so a low upload limit would hold
+/// the download to some forty times itself.
+fn up_rules(lan: &LanSide) -> Vec<Vec<serde_json::Value>> {
+    let flags = json!({"&": [
+        {"payload": {"protocol": "tcp", "field": "flags"}},
+        {"|": ["fin", "syn", "rst", "psh", "ack"]},
+    ]});
+    vec![
+        vec![
+            json!({"match": {"op": "<=", "left": {"meta": {"key": "length"}}, "right": BARE_ACK}}),
+            json!({"match": {"op": "==", "left": flags, "right": "ack"}}),
+            json!({"accept": null}),
+        ],
+        vec![lan.matches("iifname"), by_hardware_address("mark", "saddr", UP_MAP)],
+    ]
+}
+
+/// The statement that sets a packet's `key` to what `map` has for the hardware address in `field`.
+fn by_hardware_address(key: &str, field: &str, map: &str) -> serde_json::Value {
+    json!({"mangle": {
+        "key": {"meta": {"key": key}},
+        "value": {"map": {"key": {"payload": {"protocol": "ether", "field": field}}, "data": format!("@{map}")}},
+    }})
 }
 
 /// The ruleset's table of `family`, added when it has none.
@@ -211,8 +241,8 @@ pub(crate) mod tests {
         GroupRateLimit {
             id: "untrusted".into(),
             devices: devices.iter().map(|d| d.to_string()).collect(),
-            download_kbps,
-            upload_kbps,
+            download_kbps: Some(download_kbps),
+            upload_kbps: Some(upload_kbps),
         }
     }
 
@@ -243,7 +273,12 @@ pub(crate) mod tests {
         // Many devices: some of them collide, and each still gets a class of its own.
         let devices: Vec<String> = (0..2000).map(|n| format!("02:00:00:00:{:02x}:{:02x}", n / 256, n % 256)).collect();
         let many = RateLimits {
-            groups: vec![GroupRateLimit { id: "untrusted".into(), devices, download_kbps: 1, upload_kbps: 1 }],
+            groups: vec![GroupRateLimit {
+                id: "untrusted".into(),
+                devices,
+                download_kbps: Some(1),
+                upload_kbps: Some(1),
+            }],
         };
 
         let throttled = throttled(&many).unwrap();
@@ -299,6 +334,29 @@ pub(crate) mod tests {
         assert_eq!(shaping.shapers["lan"], Shaper { classes: both(2000), marked: false });
         assert_eq!(shaping.shapers["wp1"], Shaper { classes: both(1000), marked: true });
         assert_eq!(shaping.unshaped, ["wp2".to_string(), "wp3".to_string()].into());
+    }
+
+    #[test]
+    fn a_device_whose_uploads_alone_are_limited_has_a_class_and_an_element_for_them_alone() {
+        let things =
+            GroupRateLimit { id: "1".into(), download_kbps: None, ..untrusted(&["02:00:00:00:00:31"], 1, 300) };
+        let throttled = throttled(&RateLimits { groups: vec![untrusted(&["02:00:00:00:00:21"], 2000, 1000), things] });
+        let throttled = throttled.unwrap();
+        let class = |address: &str| throttled.devices[address].class;
+        let (both, up_alone) = (class("02:00:00:00:00:21"), class("02:00:00:00:00:31"));
+
+        let shaping = shaping(&throttled, Some("wp1"), &["wp1"]);
+        let mut rules = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
+        firewall(&mut rules, &throttled, &LanSide::default());
+
+        assert_eq!(shaping.shapers["lan"].classes, [(both, 2000)].into());
+        assert_eq!(shaping.shapers["wp1"].classes, [(both, 1000), (up_alone, 300)].into());
+        let addresses = |name: &str| -> Vec<&str> {
+            let set = rules.tables.iter().flat_map(|t| &t.sets).find(|s| s.name == name).unwrap();
+            set.elements.iter().map(|e| e.address.as_str()).collect()
+        };
+        assert_eq!(addresses(UP_MAP), ["02:00:00:00:00:21", "02:00:00:00:00:31"]);
+        assert_eq!(addresses(DOWN_MAP), ["02:00:00:00:00:21"]);
     }
 
     #[test]

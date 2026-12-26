@@ -202,8 +202,8 @@ async fn rate_limits_deleted_by_hand_hold_again() {
         groups: vec![GroupRateLimit {
             id: "untrusted".into(),
             devices: vec![TABLET.into()],
-            download_kbps: DOWN,
-            upload_kbps: DOWN,
+            download_kbps: Some(DOWN),
+            upload_kbps: Some(DOWN),
         }],
     };
     core.apply_rate_limits(limits).await.expect("the rate limits converge");
