@@ -458,21 +458,23 @@ async fn an_nwa_that_misses_one_answer_shows_its_wifi_under_way_until_the_next_t
 async fn cut_off_after_its_password(
     db: &std::path::Path,
 ) -> (TestCore, wrenway_fakes::zyxel_nwa::ZyxelNwa, String, String) {
-    let mut core = TestCore::start_on(db).await;
-    assert_eq!(core.client.save_password(crate::support::PASSWORD).await.0, 201);
-    let unit = core.zyxel_nwa("127.0.5.61", NWA, 2, LABEL).await;
-    let id = offered_nwa(&core).await;
-    unit.fail_at(wrenway_fakes::zyxel_nwa::Fault::SlowToEnter("netconf".into(), 60_000));
-    let (status, job) =
-        core.post(&format!("/api/v1/infrastructure/{id}/adopt"), json!({ "label_password": LABEL })).await;
-    assert_eq!(status, 202, "{job}");
-    until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["step"] == "cloud").await;
-    let password = unit.password().expect("the router's, taken");
-    let stored = crate::support::store_on_disk(db);
-    assert!(stored.contains(&password), "kept before it was sent");
-    assert!(stored.contains(LABEL), "and the label's, which it signed in with");
-    // The power cut: the core stops in the middle of the step.
-    drop(core);
+    let (unit, id, password) = crate::support::until_a_power_cut(async || {
+        let mut core = TestCore::start_on(db).await;
+        assert_eq!(core.client.save_password(crate::support::PASSWORD).await.0, 201);
+        let unit = core.zyxel_nwa("127.0.5.61", NWA, 2, LABEL).await;
+        let id = offered_nwa(&core).await;
+        unit.fail_at(wrenway_fakes::zyxel_nwa::Fault::SlowToEnter("netconf".into(), 60_000));
+        let (status, job) =
+            core.post(&format!("/api/v1/infrastructure/{id}/adopt"), json!({ "label_password": LABEL })).await;
+        assert_eq!(status, 202, "{job}");
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["step"] == "cloud")
+            .await;
+        let password = unit.password().expect("the router's, taken");
+        let stored = crate::support::store_on_disk(db);
+        assert!(stored.contains(&password), "kept before it was sent");
+        assert!(stored.contains(LABEL), "and the label's, which it signed in with");
+        (unit, id, password)
+    });
     unit.heal();
 
     let mut core = TestCore::start_on(db).await;

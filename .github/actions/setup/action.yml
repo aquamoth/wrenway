@@ -67,6 +67,11 @@ runs:
       if: inputs.rust == 'true'
       with:
         shared-key: ${{ inputs.rust-cache-shared-key }}
+        # Pull requests read main's cache and leave none of their own: only they could use it, and with
+        # one set each the repository's 10 GB run out and main's are thrown away.
+        save-if: ${{ github.ref == 'refs/heads/main' }}
+        # A test that fails says nothing against what was compiled.
+        cache-on-failure: true
     - uses: pnpm/action-setup@v4
       if: inputs.web == 'true'
       with:

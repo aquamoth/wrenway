@@ -28,7 +28,7 @@ mod ftp;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use russh::{
@@ -36,6 +36,7 @@ use russh::{
     keys::{HashAlg, PrivateKey, ssh_key::private::Ed25519Keypair},
     server::{self, Auth, Msg, Session},
 };
+use tokio::time::Instant;
 
 /// What the unit's captured factory running configuration is.
 const FACTORY: &str = include_str!("../../drivers/zyxel-nwa/transcripts/v7.10-acge.4/factory-running.txt");
@@ -507,6 +508,7 @@ impl ZyxelNwa {
         });
         loop {
             let Ok((mut stream, _)) = listener.accept().await else { return };
+            let _ = stream.set_nodelay(true);
             if self.down() {
                 continue;
             }

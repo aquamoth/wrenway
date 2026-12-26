@@ -57,6 +57,7 @@ impl ZyxelNwa {
     pub(super) async fn serve_ftp(self, listener: TcpListener) {
         loop {
             let Ok((stream, _)) = listener.accept().await else { return };
+            let _ = stream.set_nodelay(true);
             if self.down() || !self.inner().ftp.active {
                 continue;
             }

@@ -416,6 +416,8 @@ pub struct Engine {
     speed: Mutex<speed::Speed>,
     /// The open door (`door`): in memory only, so a core that starts has none open.
     doors: Mutex<door::Doors>,
+    /// Optional scrypt work factor override for exported configuration files (0 = production default).
+    configuration_work_factor: std::sync::atomic::AtomicU8,
 }
 
 /// A reading of the HAL's clock, as the engine keeps it: the time, in the appliance's time zone, and
@@ -549,7 +551,14 @@ impl Engine {
             sites: Mutex::default(),
             speed: Mutex::new(speed),
             doors: Mutex::default(),
+            configuration_work_factor: std::sync::atomic::AtomicU8::new(0),
         })
+    }
+
+    /// Overrides the scrypt work factor used when exporting configuration files (tests use a
+    /// lower work factor so configuration exports take milliseconds).
+    pub fn set_configuration_work_factor(&self, work_factor: u8) {
+        self.configuration_work_factor.store(work_factor, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether the box runs live, from the install stick, as the HAL said at its last handshake.
