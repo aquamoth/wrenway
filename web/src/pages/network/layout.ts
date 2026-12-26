@@ -8,7 +8,8 @@
 //
 // Then the focus (`lens`): a fisheye round the centre of the screen. Near the centre the map is drawn
 // at full size; further out, everything is drawn closer in and smaller, so the whole network fits on
-// one screen, much as a dock magnifies what is under the pointer.
+// one screen, much as a dock magnifies what is under the pointer. The owner can turn it off, for a flat map
+// (#477).
 //
 // An item the owner placed (#419, plans.ts) sits where they put it, and what hangs off it and isn't placed
 // is fanned round it there, away from what it hangs off itself. The fan it would have been in closes up.
@@ -169,14 +170,40 @@ export function layout(root: Node, down: number, places: Places = new Map()): Ma
   return out
 }
 
-/** The view: the screen's size, the map point at its centre, and the zoom; `flat` without the focus, while the owner arranges the map. */
-export type Lens = { w: number; h: number; centre: Pt; zoom: number; flat?: boolean }
+/** The view: the screen's size, the map point at its centre, and the zoom; `flat` without the focus, while the owner arranges the map or has the fisheye off (#477), and `spacing` then how close together its items are, to draw them larger where they have the room. */
+export type Lens = { w: number; h: number; centre: Pt; zoom: number; flat?: boolean; spacing?: number }
+
+/** What a view that shows everything keeps free round it: room for an item's name, and a little beside a floor plan. */
+const ROOM = { item: { x: 40, y: 56 }, plan: { x: 16, y: 16 } }
+
+/** The flat view that shows all of the items and the floor plans' corners, with `foot` kept free at the bottom of the screen. */
+export function fit(items: Pt[], corners: Pt[], size: { w: number; h: number }, foot = 0): { centre: Pt; zoom: number } {
+  const all = [...items, ...corners]
+  const mid = (values: number[]) => (Math.min(...values) + Math.max(...values)) / 2
+  const centre = { x: mid(all.map((p) => p.x)), y: mid(all.map((p) => p.y)) }
+  const zoomFor = (points: Pt[], room: Pt) => points.map((p) => Math.min((size.w / 2 - room.x) / Math.abs(p.x - centre.x), ((size.h - foot) / 2 - room.y) / Math.abs(p.y - centre.y)))
+  const zoom = Math.max(0.02, Math.min(1.2, ...zoomFor(items, ROOM.item), ...zoomFor(corners, ROOM.plan)))
+  return { centre: { x: centre.x, y: centre.y + foot / 2 / zoom }, zoom }
+}
 
 /** How far from the centre the focus draws the farthest things, across and up. */
 export const reach = (l: Lens): Pt => ({ x: Math.max(120, l.w / 2 - 20), y: Math.max(120, l.h / 2 - 30) })
 
-/** How small and how large items are drawn on a flat map, however far it is zoomed: small enough for their rooms, and large enough to grab. */
-const FLAT_SCALE = [0.5, 1.2] as const
+/** How small and how large items are drawn on a flat map, however far it is zoomed: small enough for their rooms, and large enough to grab; no smaller than `roomy` where their names have the room. */
+const FLAT_SCALE = { least: 0.5, roomy: 0.7, most: 1.2 }
+
+/** How close together items are, on the map: what three in four have to the nearest other, at least, so that two side by side don't shrink the rest. */
+export function spacing(items: Pt[]): number {
+  const nearest = items.map((p) => Math.min(...items.filter((q) => q !== p).map((q) => Math.hypot(p.x - q.x, p.y - q.y))))
+  return nearest.sort((a, b) => a - b)[Math.floor(nearest.length / 4)]
+}
+
+/** The size items have on a flat map. */
+function flatScale({ zoom, spacing = 0 }: Lens): number {
+  const { least, roomy, most } = FLAT_SCALE
+  const fits = (zoom * spacing) / (2 * DEVICE)
+  return Math.min(most, Math.max(zoom, least, Math.min(roomy, fits)))
+}
 
 /** Where a map point is drawn on screen, and at what size, under the focus. */
 export type Drawn = { x: number; y: number; scale: number }
@@ -186,7 +213,7 @@ export function lens(l: Lens, p: Pt): Drawn {
   const { x: lx, y: ly } = reach(l)
   const vx = (p.x - l.centre.x) * l.zoom
   const vy = (p.y - l.centre.y) * l.zoom
-  if (l.flat) return { x: l.w / 2 + vx, y: l.h / 2 + vy, scale: Math.min(FLAT_SCALE[1], Math.max(FLAT_SCALE[0], l.zoom)) }
+  if (l.flat) return { x: l.w / 2 + vx, y: l.h / 2 + vy, scale: flatScale(l) }
   const s = Math.hypot(vx / lx, vy / ly)
   // Nearly flat round the centre, then closer in and smaller further out, never past the edge: a point
   // s out (1 at the edge) is drawn at s / (1 + s⁴)^¼, at the size of how much it is squeezed.
