@@ -47,6 +47,7 @@ const map = (page: Page) => page.getByRole('list', { name: 'Network' })
 const device = (page: Page, name: string) => map(page).getByRole('button', { name: new RegExp(`^${name} `) })
 const plan = (page: Page, n = 1) => page.getByRole('button', { name: `Floor plan ${n}` })
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+const fisheye = (page: Page) => button(page, 'Fisheye')
 const drawn = (page: Page, n: number) => expect(page.locator('canvas')).toHaveAttribute('data-drawn', String(n))
 
 async function box(locator: Locator) {
@@ -164,6 +165,8 @@ test('an item placed on a floor plan stays on its spot as the plan moves, turns 
   await expect(button(page, 'Arrange')).toBeVisible()
   await drawn(page, 1)
   await expectOnMark(page, 'desktop')
+  await fisheye(page).click()
+  await expectOnMark(page, 'desktop')
 
   // After a reload, and on a laptop's screen, bent by the focus wherever it is.
   await page.reload()
@@ -171,6 +174,8 @@ test('an item placed on a floor plan stays on its spot as the plan moves, turns 
   await expectOnMark(page, 'desktop')
   const laptop = await networkTab(testbed, { width: 1200, height: 800 })
   await drawn(laptop, 1)
+  await expectOnMark(laptop, 'desktop')
+  await fisheye(laptop).click()
   await expectOnMark(laptop, 'desktop')
   // Dragged, the map stays where it is let go.
   const still = await icon(laptop, 'desktop')
@@ -186,24 +191,23 @@ test('an item placed on a floor plan stays on its spot as the plan moves, turns 
   await expectOnMark(laptop, 'desktop')
 })
 
-test('with the fisheye off the map is flat: it shows everything, keeps items on their spot, stays where it is let go, and is remembered', async ({ testbed }) => {
+test('over a floor plan the map is flat: it shows everything, keeps items on their spot and stays where it is let go; the fisheye can be turned on, and is remembered', async ({ testbed }) => {
   await home(testbed)
   const page = await networkTab(testbed)
-  const fisheye = button(page, 'Fisheye')
+  // Without a plan the map has the fisheye; turned off and on again, that is no choice for a map with one.
+  await expect(fisheye(page)).toHaveAttribute('aria-pressed', 'true')
+  await fisheye(page).click()
+  await expect(fisheye(page)).toHaveAttribute('aria-pressed', 'false')
+  await fisheye(page).click()
+  await expect(fisheye(page)).toHaveAttribute('aria-pressed', 'true')
   await button(page, 'Arrange').click()
-  await expect(fisheye).toHaveCount(0)
+  await expect(fisheye(page)).toHaveCount(0)
   await addPlan(page)
   await drag(page, await icon(page, 'desktop'), await mark(page))
   await button(page, 'Done').click()
   await drawn(page, 1)
 
-  await expect(fisheye).toHaveAttribute('aria-pressed', 'true')
-  await fisheye.click()
-  await expect(fisheye).toHaveAttribute('aria-pressed', 'false')
-  await expectOnMark(page, 'desktop')
-  await page.reload()
-  await drawn(page, 1)
-  await expect(fisheye).toHaveAttribute('aria-pressed', 'false')
+  await expect(fisheye(page)).toHaveAttribute('aria-pressed', 'false')
   await expectOnMark(page, 'desktop')
   const screen = page.viewportSize()!
   for (const name of ['Router', 'desktop', 'laptop']) {
@@ -227,8 +231,11 @@ test('with the fisheye off the map is flat: it shows everything, keeps items on 
   const zoomed = await icon(page, 'desktop')
   expect(Math.hypot(zoomed.x - after[0].x, zoomed.y - after[0].y)).toBeLessThan(1)
 
-  await fisheye.click()
-  await expect(fisheye).toHaveAttribute('aria-pressed', 'true')
+  await fisheye(page).click()
+  await expect(fisheye(page)).toHaveAttribute('aria-pressed', 'true')
+  await page.reload()
+  await drawn(page, 1)
+  await expect(fisheye(page)).toHaveAttribute('aria-pressed', 'true')
   // The router, selected, is in the middle again.
   await expect.poll(async () => Math.round((await icon(page, 'Router')).x)).toBe(screen.width / 2)
   await expectOnMark(page, 'desktop')

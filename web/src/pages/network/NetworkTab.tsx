@@ -21,8 +21,8 @@
 // where they are (#419, ArrangeMap.tsx). Meanwhile Done and Cancel stand in its place: Done saves it all
 // at once, Cancel drops it. The filters pick what is drawn there too; what they leave out stays placed.
 //
-// The grid beside the funnel turns the fisheye off, for a flat map, and on again (#477, fisheye.ts); the map is
-// flat while arranging, whichever it is.
+// The grid beside the funnel turns the fisheye on or off, for a flat map (#477, fisheye.ts): off to begin with
+// over floor plans, and on without them. The map is flat while arranging, whichever it is.
 //
 // The Internet, the router and each switch and access point have a dot before their names that says
 // whether they are reachable, live (the Internet while the WAN's lease reaches it, the router while
@@ -63,7 +63,7 @@ export function NetworkTab({ go }: TabProps) {
   const reached = useReachable()
   const openSheet = useOpenSheet()
   const filter = useFilter()
-  const fisheye = useFisheye()
+  const fisheye = useFisheye(floorPlans)
   const [focus, setFocus] = useState<{ key: string }>()
 
   const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies])
@@ -86,7 +86,7 @@ export function NetworkTab({ go }: TabProps) {
       <div className="mt-6 mb-3 flex items-center justify-between gap-2">
         <h1 className="flex-1 text-2xl font-bold">Network</h1>
         {draft ? <Finish draft={draft} /> : floorPlans && <HeadButton onClick={() => arrange(() => floorPlans)}>Arrange</HeadButton>}
-        {!draft && <FisheyeToggle on={fisheye} />}
+        {!draft && floorPlans && <FisheyeToggle on={fisheye} onChange={(on) => setFisheye(on, floorPlans)} />}
         <Funnel />
       </div>
       {/* From edge to edge of the window, whatever the column's width. */}
@@ -116,14 +116,14 @@ function Finish({ draft }: { draft: FloorPlans }) {
 }
 
 /** Turns the fisheye on or off: a grid, bulging and blue while it is on. */
-function FisheyeToggle({ on }: { on: boolean }) {
+function FisheyeToggle({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
   return (
     <button
       type="button"
       aria-label="Fisheye"
       title="Fisheye"
       aria-pressed={on}
-      onClick={() => setFisheye(!on)}
+      onClick={() => onChange(!on)}
       className={cx('flex size-11 shrink-0 items-center justify-center rounded-full shadow-md', on ? 'bg-blue-100 text-blue-700 active:bg-blue-200' : 'bg-white text-slate-700 active:bg-slate-50')}
     >
       <svg viewBox="0 0 24 24" className="size-5" fill="none" stroke="currentColor" strokeWidth={2} strokeLinejoin="round" aria-hidden="true">
