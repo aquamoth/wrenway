@@ -1,4 +1,4 @@
-// What each access group's devices reach, as the router's own rules have it
+// What each access group's devices reach, as the router's own rules have it from the start
 // (crates/core/src/state/groups.rs, `GroupId::reach` and `GroupId::rate_limit`).
 
 export type Way = 'open' | 'slow' | 'shut'
@@ -7,7 +7,7 @@ export interface Group {
   id: 'home' | 'kids' | 'things' | 'visitors' | 'untrusted' | 'black-hole'
   name: string
   color: string
-  /** Whose nest it is, in one sentence. */
+  /** Whose group it is, in one sentence. */
   about: string
   builtIn: boolean
   devices: string[]
@@ -25,19 +25,19 @@ export const GROUPS: Group[] = [
     id: 'home',
     name: 'Home',
     color: 'var(--color-g-home)',
-    about: 'The family’s own computers, phones and the printer. The only group that can open the router’s page, until you say otherwise.',
+    about: 'The family’s own computers and phones. They may use the printer and the TV in other groups, and open the router’s page.',
     builtIn: true,
-    devices: ['Work laptop', 'Living room TV', 'Kitchen tablet'],
+    devices: ['Work laptop', 'My phone', 'Kitchen tablet'],
     internet: 'open',
     own: 'open',
-    others: 'shut',
+    others: 'open',
     router: 'open',
   },
   {
     id: 'kids',
     name: 'Kids',
     color: 'var(--color-g-kids)',
-    about: 'One you make yourself, by typing its name. Give it a bedtime, or a pause at dinner.',
+    about: 'One you make yourself, by typing its name. Give it a bedtime, a pause at dinner, or a code for a friend’s phone.',
     builtIn: false,
     devices: ['Game console', 'Kids’ tablet'],
     internet: 'open',
@@ -49,9 +49,9 @@ export const GROUPS: Group[] = [
     id: 'things',
     name: 'Things',
     color: 'var(--color-g-things)',
-    about: 'Also one of your own: for whatever beeps, vacuums or heats the house and only needs the internet.',
+    about: 'Also one of your own: for the TV, the printer and whatever vacuums or heats the house. Home may reach them, and they may not reach Home.',
     builtIn: false,
-    devices: ['Robot vacuum', 'Doorbell', 'Heat pump'],
+    devices: ['Living room TV', 'Printer', 'Robot vacuum', 'Heat pump'],
     internet: 'open',
     own: 'open',
     others: 'shut',

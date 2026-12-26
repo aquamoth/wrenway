@@ -1,18 +1,11 @@
 ---
 // "Lock yourself out": a drawing of the ninety seconds, to try. The phone is drawn here, not
 // recorded, and says so; its two notices are worded as the router's own.
-import { Image } from 'astro:assets'
-import lit from '../assets/house-lit.jpg'
-import dark from '../assets/house-dark.jpg'
 ---
-<section id="undo" class="by-day bg-morning pb-24 text-bark md:pb-36">
+<section id="undo" class="by-day bg-morning pb-20 text-bark md:pb-28">
   <div class="wrap">
     <div data-slip data-state="calm" class="relative isolate overflow-hidden rounded-[2rem] bg-ink text-milk md:rounded-[2.5rem]">
-      <Image src={dark} alt="" class="absolute inset-0 -z-20 size-full object-cover object-[50%_50%]" sizes="100vw" widths={[800, 1400, 2000]} />
-      <Image src={lit} alt="" class="lights absolute inset-0 -z-10 size-full object-cover object-[50%_50%]" sizes="100vw" widths={[800, 1400, 2000]} />
-      <div class="absolute inset-0 -z-10 bg-linear-to-b from-ink/85 via-ink/45 to-ink/80 lg:bg-linear-to-r lg:from-ink/90 lg:via-ink/45 lg:to-ink/20"></div>
-
-      <div class="grid gap-10 p-6 pt-12 md:p-12 lg:min-h-[44rem] lg:grid-cols-[1fr_22rem] lg:items-center lg:gap-16 lg:p-16">
+      <div class="grid gap-10 p-6 pt-12 md:p-12 lg:grid-cols-[1fr_22rem] lg:items-center lg:gap-16 lg:p-16">
         <div class="max-w-xl">
           <h2 class="text-title leading-[0.95] font-bold">Go on. Lock yourself out.</h2>
           <p class="story mt-5 text-lede leading-snug text-milk/85">Change the Wi-Fi password, and every phone in the house falls off, yours too. Then either join again with the new one, or do nothing at all.</p>
@@ -52,8 +45,6 @@ import dark from '../assets/house-dark.jpg'
 </section>
 
 <style>
-  .lights { transition: opacity 1.4s var(--ease-wing); }
-  [data-state='waiting'] .lights { opacity: 0; transition-duration: 0.5s; }
   .strip { translate: 0 -110%; transition: translate 0.5s var(--ease-wing), background 0.3s; background: #1e293b; color: white; }
   [data-state='waiting'] .strip, [data-state='kept'] .strip { translate: 0 0; }
   [data-state='kept'] .strip { background: #dcfce7; color: #052e16; }

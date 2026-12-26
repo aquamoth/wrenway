@@ -1,6 +1,4 @@
 ---
-import { Image } from 'astro:assets'
-import dawn from '../assets/wren-dawn.jpg'
 import { RELEASES, REPO, to } from '../lib/site'
 import Button from './Button.astro'
 import Logo from './Logo.astro'
@@ -8,30 +6,28 @@ import Logo from './Logo.astro'
 interface Props { short: boolean }
 const { short } = Astro.props
 const COLUMNS = [
-  { title: 'See', links: [{ href: to('/#film'), text: 'The film' }, { href: to('/#night'), text: 'One night at home' }, { href: to('/learn/'), text: 'Learn' }] },
+  { title: 'See', links: [{ href: to('/#film'), text: 'The film' }, { href: to('/#does'), text: 'What it does' }, { href: to('/learn/'), text: 'Learn' }] },
   { title: 'Do', links: [{ href: to('/get-started/'), text: 'Get started' }, { href: RELEASES, text: 'Downloads' }, { href: `${REPO}/issues`, text: 'Report a problem' }] },
   { title: 'Know', links: [{ href: to('/questions/'), text: 'Questions' }, { href: `${REPO}/blob/main/LICENSE.md`, text: 'License' }, { href: to('/the-wren/'), text: 'The wren, and the logo' }] },
 ]
 ---
 <footer class="relative isolate overflow-hidden bg-ink text-milk">
   {!short && (
-    <div class="relative">
-      <Image src={dawn} alt="The wren on its post at first light, singing with its bill wide open." widths={[800, 1400, 2000, 2560]} sizes="100vw" class="h-[78svh] w-full object-cover object-[70%_40%] md:h-[92svh]" />
-      <div class="absolute inset-0 bg-linear-to-t from-ink via-ink/10 to-transparent"></div>
-      <div class="wrap absolute inset-x-0 bottom-0 pb-12 md:pb-20">
-        <p class="text-hero max-w-4xl leading-[0.88] font-bold tracking-[-0.045em]" data-rise>Good morning.</p>
-        <p class="story text-lede mt-6 max-w-xl leading-snug text-milk/90" data-rise>Try it from a USB stick tonight. Pull the stick out again, and your PC is as it was.</p>
-        <div class="mt-8 flex flex-wrap gap-3.5" data-rise>
-          <Button href={to('/get-started/')} big>Get started</Button>
-          <Button href={REPO} look="line" big>Read the code</Button>
-        </div>
+    <div class="wrap flex flex-wrap items-end justify-between gap-8 border-t border-milk/10 pt-16 pb-6 md:pt-24 md:pb-12">
+      <div>
+        <h2 class="text-title leading-[0.95] font-bold">Try it tonight</h2>
+        <p class="story text-lede mt-5 max-w-xl leading-snug text-milk/85">It runs from a USB stick first. Pull the stick out again, and your PC is as it was.</p>
+      </div>
+      <div class="flex flex-wrap gap-3.5">
+        <Button href={to('/get-started/')} big>Get started</Button>
+        <Button href={REPO} look="line" big>Read the code</Button>
       </div>
     </div>
   )}
   <div class:list={['wrap grid gap-12 pt-14 pb-10 md:grid-cols-[1.4fr_repeat(3,1fr)]', short && 'border-t border-milk/10']}>
     <div>
       <a href={to('/')} aria-label="Wrenway, to the start page" class="-m-2 inline-block rounded-xl p-2"><Logo /></a>
-      <p class="story mt-4 max-w-xs text-lg leading-snug text-milk/65">Router software for homes. Small bird, whole house.</p>
+      <p class="story mt-4 max-w-xs text-lg leading-snug text-milk/65">Router software for homes.</p>
     </div>
     {COLUMNS.map((c) => (
       <nav aria-label={c.title}>

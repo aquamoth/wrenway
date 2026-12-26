@@ -1,26 +1,24 @@
 ---
 import { Image } from 'astro:assets'
-import box from '../assets/wren-box.jpg'
+import box from '../assets/hardware.jpg'
 import { to } from '../lib/site'
 import Button from './Button.astro'
 ---
-<section id="hardware" class="bg-ink text-milk">
-  <div class="relative isolate flex min-h-[80svh] items-end overflow-hidden md:min-h-svh md:items-center">
-    <Image src={box} alt="The wren stands on a small dark-gray computer with two network cables, on a wooden sideboard in a living room at night." widths={[800, 1400, 2000, 2560]} sizes="100vw" class="absolute inset-0 -z-20 size-full object-cover object-[68%_50%]" />
-    <div class="absolute inset-0 -z-10 bg-linear-to-t from-ink via-ink/30 to-transparent md:bg-linear-to-r md:from-ink/85 md:via-ink/35"></div>
-    <div class="absolute inset-x-0 bottom-0 -z-10 h-1/3 bg-linear-to-t from-ink to-transparent"></div>
-    <div class="wrap pt-[48svh] pb-10 md:py-28">
-      <div class="max-w-lg" data-rise>
-        <h2 class="text-title leading-[0.95] font-bold">A computer you already have.</h2>
-        <p class="story text-lede mt-6 leading-snug text-milk/90">Wrenway is the software. The box is an old laptop or a small PC, or a Raspberry Pi 5 for a small home.</p>
-        <div class="mt-8"><Button href={to('/get-started/')} big>Get started</Button></div>
+<section id="hardware" class="by-day bg-morning py-20 text-bark md:py-28">
+  <div class="wrap">
+    <div class="flex flex-wrap items-end justify-between gap-6">
+      <div>
+        <h2 class="text-title max-w-3xl leading-[0.95] font-bold">What you need</h2>
+        <p class="story text-lede mt-5 max-w-2xl leading-snug text-bark-2">Wrenway is the software. The box is an old laptop or a mini PC, or a Raspberry Pi 5 for a small home.</p>
       </div>
+      <Button href={to('/get-started/')} look="violet" big>Get started</Button>
     </div>
+    <Image src={box} alt="A Raspberry Pi 5, a mini PC and an old laptop side by side on a wooden fence by a lake." widths={[800, 1400, 2000, 2592]} sizes="(max-width: 1344px) 100vw, 84rem" class="mt-10 aspect-[4/3] w-full rounded-[1.75rem] object-cover object-[38%_60%] sm:aspect-[21/9] sm:object-[50%_58%] md:mt-14" />
   </div>
-  <div class="wrap grid gap-12 pt-8 pb-24 md:grid-cols-3 md:gap-10 md:pb-36" data-rise>
+  <div class="wrap grid gap-12 pt-10 md:grid-cols-3 md:gap-10 md:pt-14">
     <div>
-      <h3 class="text-2xl font-bold">An old laptop or a small PC</h3>
-      <ul class="mt-5 text-lg leading-snug text-milk/80 [&>li]:border-t [&>li]:border-milk/15 [&>li]:py-3">
+      <h3 class="text-2xl font-bold">An old laptop or a mini PC</h3>
+      <ul class="mt-5 text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-3">
         <li>64-bit, UEFI, with Secure Boot off</li>
         <li>Two network ports, or one and a USB network adapter</li>
         <li>A Wi-Fi access point beside it</li>
@@ -30,7 +28,7 @@ import Button from './Button.astro'
     </div>
     <div>
       <h3 class="text-2xl font-bold">A Raspberry Pi 5</h3>
-      <ul class="mt-5 text-lg leading-snug text-milk/80 [&>li]:border-t [&>li]:border-milk/15 [&>li]:py-3">
+      <ul class="mt-5 text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-3">
         <li>A memory card of 8 GB or more</li>
         <li>Router and Wi-Fi in one, set up from a phone</li>
         <li>Its radio takes about 19 devices, so it suits a small home</li>
@@ -39,14 +37,14 @@ import Button from './Button.astro'
     </div>
     <div>
       <h3 class="text-2xl font-bold">What it can set up for you</h3>
-      <ul class="mt-5 text-lg leading-snug text-milk/80 [&>li]:border-t [&>li]:border-milk/15 [&>li]:py-3">
+      <ul class="mt-5 text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-3">
         <li>Zyxel GS1900-10HP, a switch</li>
         <li>Netgear GS108T v1, a switch</li>
         <li>Zyxel NWA50AX PRO, an access point</li>
         <li>Access points running OpenWrt 25.12</li>
-        <li class="text-milk/60">Their siblings are offered as untested. Any other switch or access point works too, but you set it up yourself.</li>
+        <li>Their siblings are offered as untested. Any other switch or access point works too, but you set it up yourself.</li>
       </ul>
     </div>
-    <p class="text-lg text-milk/80 md:col-span-3"><a href={to('/get-started/#hardware')} class="underline underline-offset-4 hover:text-milk">Everything it runs on and works with, and the limits</a></p>
+    <p class="text-lg text-bark-2 md:col-span-3"><a href={to('/get-started/#hardware')} class="underline underline-offset-4 hover:text-violet-deep">Everything it runs on and works with, and the limits</a></p>
   </div>
 </section>

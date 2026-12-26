@@ -1,6 +1,6 @@
 ---
 import { Image } from 'astro:assets'
-import look from '../assets/wren-wide.jpg'
+import look from '../assets/wren-look.jpg'
 import flight from '../assets/wren-flight.jpg'
 import dawn from '../assets/wren-dawn.jpg'
 import Button from '../components/Button.astro'
@@ -32,15 +32,15 @@ const COLORS = [
       <h1 class="text-hero leading-[0.88] font-bold tracking-[-0.045em]">Why a wren?</h1>
       <div class="story text-lede space-y-4 leading-snug text-milk/85">
         <p>It weighs about nine grams. It is in nearly every garden, and hardly anyone sees it. The male builds several nests and keeps an eye on all of them. And for its size, it has one of the loudest voices there is.</p>
-        <p>Small, always there, looking after more than one nest, and heard when it matters. We couldn’t think of a better router.</p>
+        <p>Small, always there, looking after more than one nest, and heard when it matters. That is roughly what we wanted from a router.</p>
       </div>
     </div>
   </section>
 
   <section class="bg-ink pb-20 md:pb-28">
     <div class="wrap grid gap-5 md:grid-cols-2">
-      <Image src={look} alt="The wren on its post at dusk, looking back at you." widths={[800, 1600]} sizes="(max-width: 767px) 100vw, 84rem" class="aspect-video w-full rounded-[1.75rem] object-cover md:col-span-2" />
-      <Image src={flight} alt="The wren takes off from the post towards the house." widths={[600, 1200]} sizes="(max-width: 767px) 100vw, 42rem" class="aspect-video w-full rounded-[1.75rem] object-cover" />
+      <Image src={look} alt="The wren on a bough at dusk, looking back at you." widths={[800, 1600]} sizes="(max-width: 767px) 100vw, 84rem" class="aspect-video w-full rounded-[1.75rem] object-cover md:col-span-2" />
+      <Image src={flight} alt="The wren lands on the bough, its wings still open." widths={[600, 1200]} sizes="(max-width: 767px) 100vw, 42rem" class="aspect-video w-full rounded-[1.75rem] object-cover" />
       <Image src={dawn} alt="The wren sings at first light." widths={[600, 1200]} sizes="(max-width: 767px) 100vw, 42rem" class="aspect-video w-full rounded-[1.75rem] object-cover" />
     </div>
   </section>
@@ -87,17 +87,16 @@ const COLORS = [
     <div class="wrap grid gap-12 lg:grid-cols-[1fr_1.35fr] lg:gap-20">
       <h2 class="text-title leading-[0.95] font-bold">How the pictures were made</h2>
       <div class="story text-lede space-y-4 leading-snug text-bark-2" id="credits">
-        <p>The wren isn’t a photograph. The pictures of it were made with an image model, and it was brought to life from those stills on a computer at home.</p>
-        <p>The house is a 3D model, built and lit in Blender.</p>
-        <p>Every screen of the router is the real thing: the program itself, running against a hardware simulator with a made-up family. Nothing in it is drawn or faked. Some waiting, and a few taps on the way, are cut out.</p>
-        <p>The narrator’s voice is synthetic. The music was written for the film and is played by recorded instruments. The song at the end is a real wren’s, given to the public domain by someone who stopped to listen.</p>
+        <p>The wren isn’t a photograph. It is a 3D model made in Blender, with a skeleton that moves and about 10,700 feathers. So are the house and the lake.</p>
+        <p>In the lessons, every screen of the router is the real thing: the program itself, running on a simulated network with a made-up family. Some waiting, and a few taps on the way, are cut out. In the introduction film, the phones are drawn.</p>
+        <p>The narrators’ voices are synthetic. The music in the lessons was written for them and is played by recorded instruments.</p>
         <slot name="credits" />
       </div>
     </div>
   </section>
   <section class="py-20 md:py-28">
     <div class="wrap flex flex-wrap items-center justify-between gap-8">
-      <h2 class="text-title max-w-2xl leading-[0.95] font-bold">Seen it sing yet?</h2>
+      <h2 class="text-title max-w-2xl leading-[0.95] font-bold">Seen it fly yet?</h2>
       <Button href={to('/#film')} look="violet" big>Play the film</Button>
     </div>
   </section>

@@ -1,0 +1,125 @@
+---
+// The open house: pick an hour, and the house goes there. It is one section among the others: it
+// never holds the page, and plays by itself only once, when it opens.
+import { EVENING, LENGTH } from '../data/evening'
+import { to } from '../lib/site'
+---
+<section id="evening" class="bg-ink py-20 text-milk md:py-28">
+  <div class="wrap" data-evening data-length={LENGTH}>
+    <h2 class="text-title leading-[0.95] font-bold">An evening at home</h2>
+    <div class="mt-8 grid grid-cols-1 gap-6 md:mt-12 lg:grid-cols-[1fr_1.9fr] lg:gap-10">
+      <div class="min-w-0 overflow-hidden rounded-3xl bg-night lg:order-2 lg:self-start">
+        <video data-house muted playsinline preload="none" poster={to('/media/house/evening.webp')} aria-label="A house by a lake, open like a doll’s house. Threads of light join the devices to the router." class="aspect-[4/3] w-full object-cover sm:aspect-video">
+          <source src={to('/media/house/evening.mp4')} type="video/mp4" />
+        </video>
+      </div>
+      <div class="min-w-0 lg:order-1">
+        <div role="radiogroup" aria-label="Hour" class="flex gap-2 max-lg:-mx-5 max-lg:snap-x max-lg:overflow-x-auto max-lg:px-5 max-lg:py-1 lg:flex-col lg:gap-1">
+          {EVENING.map((h, i) => (
+            <button type="button" role="radio" aria-checked={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-hour={h.id} data-at={h.at} class="flex min-h-12 shrink-0 snap-start items-baseline gap-4 rounded-2xl px-4 py-3 text-left text-lg leading-tight font-semibold whitespace-nowrap text-milk/75 transition hover:bg-milk/5 hover:text-milk aria-checked:bg-milk/10 aria-checked:text-milk">
+              <span class="text-base font-medium text-window tabular-nums">{h.time}</span>
+              {h.title}
+            </button>
+          ))}
+        </div>
+        <!-- All in one cell, so that the page doesn't move when another is picked. -->
+        <div class="mt-5 grid lg:px-4" aria-live="polite">
+          {EVENING.map((h, i) => (
+            <div data-words={h.id} class:list={['words col-start-1 row-start-1', i !== 0 && 'invisible opacity-0']}>
+              <p class="story text-xl leading-snug text-milk/90">{h.text}</p>
+              {h.clip && (
+                <figure class="mt-5">
+                  <video data-loop muted loop playsinline preload="none" poster={to(`/media/clips/${h.clip.name}.webp`)} aria-label={h.clip.label} style={`aspect-ratio:${h.clip.ratio}`} class="max-h-64 rounded-xl bg-slate-100 max-sm:w-full max-sm:object-cover max-sm:object-top">
+                    <source src={to(`/media/clips/${h.clip.name}.mp4`)} type="video/mp4" />
+                  </video>
+                  <figcaption class="mt-2 text-sm text-milk/60">The real thing, on a simulated network</figcaption>
+                </figure>
+              )}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .words { transition: opacity 0.4s var(--ease-wing); }
+</style>
+
+<script>
+  const section = document.querySelector<HTMLElement>('[data-evening]')
+  const house = section?.querySelector<HTMLVideoElement>('[data-house]')
+  if (section && house) {
+    const length = Number(section.dataset.length)
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches
+    const hours = [...section.querySelectorAll<HTMLButtonElement>('[data-hour]')]
+    const words = [...section.querySelectorAll<HTMLElement>('[data-words]')]
+    let watch = 0
+
+    /** Where the house is now, as a second of the way there: the way back mirrors it. */
+    const place = () => (house.currentTime > length / 2 ? length - house.currentTime : house.currentTime)
+
+    const go = (to: number) => {
+      cancelAnimationFrame(watch)
+      house.pause()
+      const from = place()
+      const way = Math.abs(to - from)
+      if (calm || way < 0.05) {
+        house.currentTime = to
+        return
+      }
+      const back = to < from
+      const end = back ? length - to : to
+      if (back !== house.currentTime > length / 2) house.currentTime = back ? length - from : from
+      // A long way takes about two seconds, a short one about one.
+      house.playbackRate = Math.min(4, Math.max(0.8, way / (0.8 + way * 0.35)))
+      const look = () => {
+        if (house.currentTime < end - 0.02 && !house.ended) {
+          watch = requestAnimationFrame(look)
+          return
+        }
+        house.pause()
+        house.currentTime = to
+      }
+      void house.play().then(() => (watch = requestAnimationFrame(look)), () => (house.currentTime = to))
+    }
+
+    const pick = (button: HTMLButtonElement, focus = false) => {
+      for (const h of hours) {
+        h.setAttribute('aria-checked', String(h === button))
+        h.tabIndex = h === button ? 0 : -1
+      }
+      for (const w of words) {
+        const off = w.dataset.words !== button.dataset.hour
+        w.classList.toggle('invisible', off)
+        w.classList.toggle('opacity-0', off)
+      }
+      if (focus) button.focus()
+      const row = button.parentElement
+      row?.scrollTo({ left: button.offsetLeft - (row.clientWidth - button.clientWidth) / 2, behavior: calm ? 'auto' : 'smooth' })
+      go(Number(button.dataset.at))
+    }
+    hours.forEach((h, i) => {
+      h.addEventListener('click', () => pick(h))
+      h.addEventListener('keydown', (e) => {
+        const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key]
+        const next = step === undefined ? undefined : hours[(i + step + hours.length) % hours.length]
+        if (!next) return
+        e.preventDefault()
+        pick(next, true)
+      })
+    })
+
+    // The house opens once, the first time it is seen.
+    const seen = new IntersectionObserver(
+      ([e]) => {
+        if (!e?.isIntersecting) return
+        seen.disconnect()
+        if (house.currentTime === 0 && house.paused) go(Number(hours[0]?.dataset.at))
+      },
+      { threshold: 0.5 },
+    )
+    seen.observe(house)
+  }
+</script>

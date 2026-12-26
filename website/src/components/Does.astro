@@ -1,0 +1,27 @@
+---
+import { DOES } from '../data/does'
+import { to } from '../lib/site'
+---
+<section id="does" class="by-day bg-morning py-20 text-bark md:py-28">
+  <div class="wrap">
+    <h2 class="text-title leading-[0.95] font-bold">What it does</h2>
+    <div class="mt-10 grid gap-x-12 gap-y-14 md:mt-14 lg:grid-cols-3">
+      {DOES.map((part) => (
+        <div>
+          <h3 class="text-xl font-bold text-violet-deep">{part.title}</h3>
+          <dl class="mt-4">
+            {part.features.map((f) => (
+              <div class="border-t border-bark/15 py-4">
+                <dt class="text-xl leading-tight font-bold">{f.name}</dt>
+                <dd class="mt-1 text-lg leading-snug text-bark-2">
+                  {f.text}
+                  {f.lesson && ' '}{f.lesson && <a href={to(`/learn/${f.lesson}/`)} aria-label={`${f.name}: see how`} class="font-medium whitespace-nowrap text-violet-deep underline decoration-violet/30 underline-offset-4 hover:decoration-violet">See how</a>}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ))}
+    </div>
+  </div>
+</section>

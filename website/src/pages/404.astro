@@ -1,17 +1,13 @@
 ---
-import { Image } from 'astro:assets'
-import flight from '../assets/wren-flight.jpg'
 import Button from '../components/Button.astro'
 import Page from '../layouts/Page.astro'
 import { to } from '../lib/site'
 ---
-<Page title="Flown · Wrenway" description="There is nothing at this address." shortFooter>
-  <section class="relative isolate flex min-h-svh items-end overflow-hidden">
-    <Image src={flight} alt="The wren flies off from its post, towards the house." widths={[800, 1400, 2000]} sizes="100vw" loading="eager" class="absolute inset-0 -z-20 size-full object-cover object-[60%_40%]" />
-    <div class="absolute inset-0 -z-10 bg-linear-to-t from-ink via-ink/35 to-transparent"></div>
+<Page title="Page not found · Wrenway" description="There is nothing at this address." shortFooter>
+  <section class="flex min-h-[80svh] items-center">
     <div class="wrap pt-40 pb-16">
-      <h1 class="text-hero leading-[0.9] font-bold tracking-[-0.045em]">Flown.</h1>
-      <p class="story text-lede mt-5 max-w-md leading-snug text-milk/90">There was a page here, or there never was. Either way, it isn’t on its post.</p>
+      <h1 class="text-hero leading-[0.9] font-bold tracking-[-0.045em]">Nothing here</h1>
+      <p class="story text-lede mt-5 max-w-md leading-snug text-milk/90">There is no page at this address. It may have moved.</p>
       <div class="mt-8"><Button href={to('/')} big>To the start page</Button></div>
     </div>
   </section>

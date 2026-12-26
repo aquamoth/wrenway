@@ -50,7 +50,7 @@ export const LESSONS: Lesson[] = [
     more: [
       'Kids is a group this family made earlier. To make yours, open Family and tap New group.',
       'The router enforces groups on everything that passes through it. Two devices on the same ordinary switch or access point can still reach each other: each device’s page says how well it is kept apart, Strong or Weak.',
-      'Home’s devices don’t reach the other groups’ either. Keep the printer where the people who print are.',
+      'Home may reach the devices in the other groups, and none of them may reach Home. You change that under Connections, on the Family tab.',
       'A phone that changes its private Wi-Fi address counts as a new device, and lands in Untrusted.',
     ],
   },
@@ -86,7 +86,7 @@ export const LESSONS: Lesson[] = [
     more: [
       'It places devices on the router’s own ports and Wi-Fi, and on switches and access points it can read. Where it can’t tell, it says so.',
       'A plan is a picture you already have: PNG, JPEG or WebP, up to 10 MB. Several plans lie side by side on the same map.',
-      'The router keeps amounts and speeds, never which sites or services a device used.',
+      'Which sites a group uses is counted only if you turn it on for that group. The traffic page shows amounts and speeds.',
     ],
   },
   {
