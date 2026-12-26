@@ -54,7 +54,8 @@ pub struct AccessGroup {
     // The hardware addresses of its devices.
     pub devices: Vec<String>,
     // The groups whose devices its devices may open connections to, by id; its own id when its
-    // devices may reach each other. Answers to a connection always come back.
+    // devices may reach each other. Answers to a connection always come back. Its devices find the
+    // devices of these groups too, by mDNS and SSDP, and no others'.
     pub reaches: Vec<String>,
     // Whether its devices may reach the internet.
     pub internet: bool,

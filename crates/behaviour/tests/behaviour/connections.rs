@@ -2,6 +2,9 @@
 //! loses what it had open there too, both ways, so a stream it once asked for ends though it says nothing
 //! more; between the served ports, between two groups' subnets, and on a group VLAN. A group without the
 //! internet keeps the other groups it may reach, and so does one whose internet a schedule turns off.
+//!
+//! A group finds the devices of the groups it may connect to, over mDNS and SSDP, on another subnet and on
+//! a group VLAN, and no others; and what a device sends to everyone stays in its own group.
 
 use std::time::Duration;
 
@@ -114,4 +117,120 @@ async fn a_group_whose_internet_is_off_by_its_rules_or_by_a_schedule_still_reach
     area.groups[0].internet = false;
     core.apply_reachability(area).await.expect("the reachability area converges");
     assert_eq!(bed.answered(&probes).await, [false, true], "and so do its rules");
+}
+
+/// The tablet finds the camera, by its name and by a search for what it is, as long as Home may connect to
+/// Visitors, and the camera never finds the tablet.
+async fn is_found_while_allowed(bed: &Testbed, core: &Core, tablet: &Client, camera: &Client, cameras: &str) {
+    for device in [tablet, camera] {
+        bed.has_an_mdns_name(device).await;
+        bed.answers_ssdp(device).await;
+    }
+    let cameras: std::net::Ipv4Addr = cameras.parse().unwrap();
+
+    assert_eq!(bed.look_up_mdns(tablet, "camera.local").await, Ok(vec![cameras]), "asked once");
+    assert!(bed.search_ssdp(tablet).await.contains("USN: camera"));
+    assert!(bed.look_up_mdns(camera, "tablet.local").await.is_err(), "Visitors may not connect to Home");
+    let heard = bed.search_ssdp(camera).await;
+    assert!(!heard.contains("USN: tablet"), "{heard}");
+
+    core.apply_reachability(home_reaches_visitors(false)).await.expect("the reachability area converges");
+    // The responder looks at its file once a second.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert!(bed.look_up_mdns(tablet, "camera.local").await.is_err(), "nor does Home find it any longer");
+    let heard = bed.search_ssdp(tablet).await;
+    assert!(!heard.contains("USN: camera"), "{heard}");
+}
+
+#[tokio::test]
+async fn a_group_finds_the_devices_on_another_subnet_it_may_connect_to() {
+    let (bed, core) = the_box(&[]).await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let camera = bed.plug_dhcp_client(3, "camera", CAMERA).await;
+    bed.ask_for_address(&tablet).await.expect("an address");
+    let cameras = bed.ask_for_address(&camera).await.expect("an address");
+
+    is_found_while_allowed(&bed, &core, &tablet, &camera, &cameras).await;
+}
+
+#[tokio::test]
+async fn a_group_finds_the_devices_on_a_group_vlan_it_may_connect_to() {
+    let (bed, core) = the_box(&[3]).await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let switch = bed.plug_vlan_switch(3, &[20]).await;
+    let camera = bed.plug_dhcp_client_on_vlan(&switch, "camera", CAMERA, 20).await;
+    bed.ask_for_address(&tablet).await.expect("an address");
+    let cameras = bed.ask_for_address(&camera).await.expect("an address");
+
+    is_found_while_allowed(&bed, &core, &tablet, &camera, &cameras).await;
+}
+
+#[tokio::test]
+async fn a_desktop_takes_the_name_of_a_device_in_another_group_and_of_its_own_on_its_vlan() {
+    const LAPTOP: &str = "02:00:00:00:00:03";
+    let (bed, core) = the_box(&[3]).await;
+    core.apply_reachability(reachability(&[TABLET, LAPTOP], &[CAMERA])).await.unwrap();
+    core.apply_dhcp(dhcp(&[TABLET, LAPTOP], &[CAMERA])).await.unwrap();
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let switch = bed.plug_vlan_switch(3, &[10, 20]).await;
+    let camera = bed.plug_dhcp_client_on_vlan(&switch, "camera", CAMERA, 20).await;
+    let laptop = bed.plug_dhcp_client_on_vlan(&switch, "laptop", LAPTOP, 10).await;
+    bed.ask_for_address(&tablet).await.expect("an address");
+    let cameras = bed.ask_for_address(&camera).await.expect("an address");
+    let laptops = bed.ask_for_address(&laptop).await.expect("an address");
+    bed.has_an_mdns_name(&camera).await;
+    bed.has_an_mdns_name(&laptop).await;
+
+    assert_eq!(bed.resolve_as_a_desktop(&tablet, "camera.local").await, Ok(vec![cameras.parse().unwrap()]));
+    let found = bed.resolve_as_a_desktop(&tablet, "laptop.local").await;
+    assert_eq!(found, Ok(vec![laptops.parse().unwrap()]), "one group on two networks");
+}
+
+#[tokio::test]
+async fn what_a_device_sends_to_everyone_goes_to_the_ports_its_group_is_on() {
+    const LAPTOP: &str = "02:00:00:00:00:03";
+    let (bed, core) = the_box(&[]).await;
+    let tablet = bed.plug_client(2, "tablet", TABLET, "192.168.37.10/24", LAN).await;
+    let switch = bed.plug_switch(3).await;
+    let camera = bed.plug_client_into(&switch, "camera", CAMERA, "192.168.37.11/24", LAN).await;
+    assert!(bed.ping(&camera, LAN).await);
+
+    assert_eq!(bed.broadcast_arrives(&tablet, &[&camera]).await, [false], "the camera is in Visitors");
+
+    // In Visitors, with an address in the LAN subnet still, as a device just moved has.
+    assert_eq!(bed.look_up_mdns(&camera, "router.local").await, Ok(vec![LAN.parse().unwrap()]));
+
+    core.apply_reachability(reachability(&[TABLET, LAPTOP], &[CAMERA])).await.unwrap();
+    let laptop = bed.plug_client_into(&switch, "laptop", LAPTOP, "192.168.37.12/24", LAN).await;
+    assert!(bed.ping(&laptop, LAN).await);
+    let arrives = bed.broadcast_arrives(&tablet, &[&laptop]).await;
+    assert_eq!(arrives, [true], "the laptop is in Home, on the same port as the camera");
+}
+
+#[tokio::test]
+async fn what_is_passed_on_to_a_group_goes_to_the_ports_its_devices_are_on() {
+    const LAPTOP: &str = "02:00:00:00:00:03";
+    let (bed, core) = the_box(&[3]).await;
+    let mut area = home_reaches_visitors(true);
+    // The laptop is in a third group, alone on its port, and finds nobody.
+    let things =
+        wrenway_hal::AccessGroup { id: "things".into(), devices: vec![LAPTOP.into()], ..area.groups[1].clone() };
+    area.groups.push(things);
+    core.apply_reachability(area).await.unwrap();
+    let laptop = bed.plug_dhcp_client(2, "laptop", LAPTOP).await;
+    let switch = bed.plug_vlan_switch(3, &[10, 20]).await;
+    let tablet = bed.plug_dhcp_client_on_vlan(&switch, "tablet", TABLET, 10).await;
+    let camera = bed.plug_dhcp_client_on_vlan(&switch, "camera", CAMERA, 20).await;
+    for device in [&laptop, &tablet, &camera] {
+        bed.ask_for_address(device).await.expect("an address");
+    }
+    bed.record_searches(&laptop).await;
+    bed.record_searches(&tablet).await;
+    bed.has_an_mdns_name(&camera).await;
+
+    assert!(bed.look_up_mdns(&tablet, "camera.local").await.is_ok());
+
+    assert!(bed.what_reached(&tablet).await.contains("camera.local"), "the camera's own words, passed on");
+    assert_eq!(bed.what_reached(&laptop).await, "", "the laptop hears nothing of it");
 }

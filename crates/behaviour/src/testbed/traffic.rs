@@ -127,6 +127,74 @@ impl Testbed {
         }
     }
 
+    /// `client` has a name of its own, `<its name>.local`, as a printer or a TV has: an avahi-daemon
+    /// in its namespaces tells it and answers for it, until the testbed ends.
+    pub async fn has_an_mdns_name(&self, client: &Client) {
+        let name = &client.name;
+        self.run(&format!(
+            "d={TESTBED}/{name}.avahi\n\
+             mkdir -p $d /run/avahi-daemon\n\
+             printf '[server]\\nhost-name={name}\\nuse-ipv4=yes\\nuse-ipv6=no\\nallow-interfaces=eth0\\n\
+               enable-dbus=no\\n[wide-area]\\nenable-wide-area=no\\n' > $d/avahi-daemon.conf\n\
+             systemd-run --quiet --unit=avahi-{name} nsenter --net=/run/netns/{name} unshare --mount sh -c \
+               \"mount -t tmpfs tmpfs /run/avahi-daemon && \
+                 exec avahi-daemon --no-drop-root --no-chroot --no-rlimits -f $d/avahi-daemon.conf > $d/log 2>&1\"\n\
+             for i in $(seq 100); do grep -q 'Server startup complete' $d/log 2>/dev/null && exit 0; sleep 0.1; done\n\
+             cat $d/log; exit 1\n"
+        ))
+        .await;
+    }
+
+    /// `client` answers each SSDP search as a TV does: it is at `client`'s address, by unicast to whoever asks.
+    pub async fn answers_ssdp(&self, client: &Client) {
+        let name = &client.name;
+        self.run(&format!(
+            "printf 'cat > /dev/null; printf \"HTTP/1.1 200 OK\\\\r\\\\nST: ssdp:tv\\\\r\\\\nUSN: {name}\\\\r\\\\n\\\\r\\\\n\"\\n' \
+               > {TESTBED}/{name}.ssdp\n\
+             systemd-run --quiet --unit=ssdp-{name} nsenter --net=/run/netns/{name} \
+               socat UDP4-RECVFROM:1900,ip-add-membership=239.255.255.250:eth0,fork 'EXEC:sh {TESTBED}/{name}.ssdp'\n\
+             for i in $(seq 50); do\n\
+               nsenter --net=/run/netns/{name} ss -Hlun 'sport = :1900' | grep -q . && exit 0; sleep 0.1\n\
+             done\n\
+             echo {name} never listened; exit 1\n"
+        ))
+        .await;
+    }
+
+    /// What `from` hears within two seconds of searching for a TV over SSDP.
+    pub async fn search_ssdp(&self, from: &Client) -> String {
+        let name = &from.name;
+        self.run(&format!(
+            "printf 'M-SEARCH * HTTP/1.1\\r\\nHOST: 239.255.255.250:1900\\r\\nMAN: \"ssdp:discover\"\\r\\nMX: 1\\r\\n\
+               ST: ssdp:tv\\r\\n\\r\\n' | nsenter --net=/run/netns/{name} \
+               socat -t 2 - UDP4-DATAGRAM:239.255.255.250:1900,so-bindtodevice=eth0\n"
+        ))
+        .await
+    }
+
+    /// Whether what `from` sends to everyone (`255.255.255.255`, port 9) arrives at each of `to`, which listen
+    /// for two seconds.
+    pub async fn broadcast_arrives(&self, from: &Client, to: &[&Client]) -> Vec<bool> {
+        let from = &from.name;
+        let names: Vec<&str> = to.iter().map(|c| c.name.as_str()).collect();
+        let names = names.join(" ");
+        let out = self
+            .run(&format!(
+                "d=$(mktemp -d)\n\
+                 for c in {names}; do\n\
+                   nsenter --net=/run/netns/$c timeout 2 socat -u UDP4-RECV:9 - > $d/$c 2>/dev/null &\n\
+                 done\n\
+                 sleep 0.5\n\
+                 printf x | nsenter --net=/run/netns/{from} \
+                   socat -u - UDP4-DATAGRAM:255.255.255.255:9,broadcast,so-bindtodevice=eth0 || true\n\
+                 wait\n\
+                 for c in {names}; do [ -s $d/$c ] && echo yes || echo no; done\n\
+                 rm -r $d\n"
+            ))
+            .await;
+        out.lines().map(|line| line == "yes").collect()
+    }
+
     /// Sends a query for `name` from `from`'s `eth0` to `to`, and reads the first answer, from
     /// whichever address it comes.
     async fn ask(&self, from: &Client, to: &str, name: &str) -> Result<Vec<(Ipv4Addr, u32)>, String> {

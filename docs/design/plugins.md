@@ -109,7 +109,7 @@ An id is 2 to 24 of `a-z`, `0-9` and `-`, starting with a letter (it names a use
 - **The memory:** each plugin is held to the most it says it may use, and all together to what the router has for them (above). The Raspberry Pi's firmware turns the kernel's memory limits off; its image turns them on again.
 - **The connections:** all plugins together have at most 4096 open through the firewall, so none fills the table that the whole home's connections are in. A rule of the firewall's own drops the rest.
 - **The log:** they write to a journal of their own, of 8 MiB, so none pushes out the router's.
-- **The router's own services:** a plugin can't take the ports of RADIUS, mDNS or the resolver (`SocketBindDeny=`), and all plugins together have at most 256 connections open to the router itself (below).
+- **The router's own services:** a plugin can't take the ports of RADIUS, mDNS, SSDP or the resolver (`SocketBindDeny=`), and all plugins together have at most 256 connections open to the router itself (below).
 
 **What this guards against is a plugin that goes wrong, not one that means harm** (the owner's decision). A plugin is signed with the release key, as the router's own programs are, and a hostile one on the home's network is as bad as any hostile device there. So a plugin may reach the router as a device at home may: its web UI, behind the admin password, and its resolver. That is what lets the owner manage the home from afar: tailscaled hands what comes to the router's address in the owner's network on to `127.0.0.1`, and the router has an address in every chosen subnet. What is limited is how much a plugin may use:
 

@@ -42,6 +42,9 @@
 //!   VLAN, never on the WAN: each device from the appliance's address in the device's own subnet,
 //!   with that address alone, since a device takes an mDNS answer only from an address in its own
 //!   subnet.
+//! - **A group finds the devices of the groups it reaches** ([`Reachability`]), whatever subnet or VLAN
+//!   they are on: the HAL passes mDNS and SSDP searches on to those groups, and what a group's
+//!   devices tell on to the groups that reach it. No other group hears either.
 //! - **RADIUS reaches the appliance from the LAN untagged** (UDP 1812), where the switches and access
 //!   points are: the RADIUS server answers only the clients the RADIUS area names ([`Radius`]).
 //! - **On a group VLAN, DNS to the appliance lands on its address there**, whichever of its
