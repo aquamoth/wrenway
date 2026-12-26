@@ -98,12 +98,9 @@ runs:
       with:
         path: ~/.cache/ms-playwright
         key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
+    # Without its system packages (`install-deps`): the runner has every library Chromium needs, and
+    # Ubuntu's mirror is some days slow enough to take minutes over them.
     - name: Chromium
-      if: inputs.playwright == 'true'
+      if: inputs.playwright == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: |
-        if [ "${{ steps.playwright-cache.outputs.cache-hit }}" = "true" ]; then
-          pnpm --dir web exec playwright install-deps chromium
-        else
-          pnpm --dir web exec playwright install --with-deps chromium
-        fi
+      run: pnpm --dir web exec playwright install chromium
