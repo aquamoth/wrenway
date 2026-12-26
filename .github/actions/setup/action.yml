@@ -16,9 +16,6 @@ inputs:
   images:
     description: Ensure enough disk space for image builds.
     default: "false"
-  qemu:
-    description: Install QEMU user-mode emulation for cross-arch image builds.
-    default: "false"
   rust:
     description: Install the Rust toolchain and restore its Cargo cache.
     default: "true"
@@ -51,13 +48,12 @@ runs:
         # Ubuntu 24.04 keeps unprivileged user namespaces from programs AppArmor doesn't know,
         # which rootless podman and mkosi make.
         sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-        sudo apt-get update -q
-        sudo apt-get install -y -q podman uidmap zstd
+        # The runner has all three; Ubuntu's mirror is some days slow enough to take minutes.
+        if ! type podman newuidmap zstd; then
+          sudo apt-get update -q
+          sudo apt-get install -y -q podman uidmap zstd
+        fi
         podman info --format '{{.Host.Security.Rootless}} {{.Host.CgroupsVersion}}'
-    - name: QEMU for arm64
-      if: inputs.qemu == 'true'
-      shell: bash
-      run: sudo apt-get install -y -q qemu-user-static binfmt-support
     - uses: dtolnay/rust-toolchain@stable
       if: inputs.rust == 'true'
       with:
@@ -72,10 +68,13 @@ runs:
         save-if: ${{ github.ref == 'refs/heads/main' }}
         # A test that fails says nothing against what was compiled.
         cache-on-failure: true
-    - uses: pnpm/action-setup@v4
+    # With the runner's npm: pnpm's own action takes several times as long to install it.
+    - name: pnpm
       if: inputs.web == 'true'
-      with:
-        version: 12.18.0
+      shell: bash
+      run: |
+        npm install --global --no-audit --no-fund --prefix "$RUNNER_TEMP/pnpm" pnpm@12.18.0
+        echo "$RUNNER_TEMP/pnpm/bin" >> "$GITHUB_PATH"
     - uses: actions/setup-node@v4
       if: inputs.web == 'true'
       with:
@@ -97,10 +96,10 @@ runs:
       uses: actions/cache@v4
       with:
         path: ~/.cache/ms-playwright
-        key: playwright-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
-    # Without its system packages (`install-deps`): the runner has every library Chromium needs, and
-    # Ubuntu's mirror is some days slow enough to take minutes over them.
+        key: playwright-shell-${{ runner.os }}-${{ runner.arch }}-${{ steps.playwright-version.outputs.version }}
+    # The headless shell alone, which is all the tests start, and without its system packages
+    # (`install-deps`): the runner has every library it needs.
     - name: Chromium
       if: inputs.playwright == 'true' && steps.playwright-cache.outputs.cache-hit != 'true'
       shell: bash
-      run: pnpm --dir web exec playwright install chromium
+      run: pnpm --dir web exec playwright install --only-shell chromium
