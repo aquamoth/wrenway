@@ -8,13 +8,15 @@ import { to } from '../lib/site'
 import Button from './Button.astro'
 
 const alt = 'A wren in the evening light by a lake. On the other shore stands a red house with lit windows.'
-const fill = 'absolute inset-0 size-full object-cover object-[73%_50%] md:object-[70%_50%]'
+const fill = 'absolute inset-0 size-full object-cover object-[73%_0%] md:object-[70%_0%]'
 const picture = { formats: ['avif', 'webp'] as ('avif' | 'webp')[], widths: [960, 1440, 1920, 2560], sizes: '(max-width: 767px) 180vw, 100vw' }
 ---
-<section data-hero class="relative isolate flex min-h-[min(100svh,60rem)] flex-col justify-end overflow-clip lg:justify-center">
+<section data-hero class="relative isolate flex min-h-[min(82svh,54rem)] flex-col justify-end overflow-clip lg:justify-center">
   <div class="absolute inset-0 -z-10">
-    <!-- On a phone the bird fills the upper part and the words stand below it. -->
-    <div class="absolute inset-x-0 top-0 h-[56svh] md:h-full">
+    <!-- On a phone the bird fills the upper part and the words stand below it. The scene begins a
+         little down, on its own sky's color, so that the bird's head stays clear of the menu. -->
+    <div class="absolute inset-x-0 top-0 h-7 bg-[#55459a]"></div>
+    <div class="absolute inset-x-0 top-6 h-[40svh] md:bottom-0 md:h-auto">
       <!-- The films' first picture; for someone who asked for less motion, the bird at rest. -->
       <Picture src={first} {...picture} {alt} loading="eager" fetchpriority="high" class={fill} pictureAttributes={{ class: 'motion-reduce:hidden' }} />
       <Picture src={look} {...picture} {alt} loading="lazy" class={fill} pictureAttributes={{ class: 'hidden motion-reduce:block' }} />
@@ -37,23 +39,22 @@ const picture = { formats: ['avif', 'webp'] as ('avif' | 'webp')[], widths: [960
     <div class="absolute inset-y-0 left-0 hidden w-3/4 bg-linear-to-r from-ink/85 via-ink/55 to-transparent md:block"></div>
   </div>
 
-  <div class="wrap pt-[44svh] pb-12 md:pt-28 md:pb-20">
-    <div class="max-w-[40rem]">
-      <h1 class="hero-line text-hero leading-[0.88] font-bold tracking-[-0.045em]">
-        <span class="block whitespace-nowrap">Small bird.</span>
-        <span class="block whitespace-nowrap">Whole house.</span>
+  <div class="wrap pt-[36svh] pb-9 md:pt-24 md:pb-14">
+    <div class="max-w-[44rem]">
+      <h1 class="hero-line max-w-[8.7em] text-[clamp(2.6rem,5.6vw,5.75rem)] leading-[0.95] font-bold tracking-[-0.045em]">
+        Turn an old computer into your home’s router
       </h1>
       <p class="story hero-line text-lede mt-5 max-w-[34rem] leading-snug text-milk/95 [--delay:0.15s] md:mt-7">
-        Wrenway is router software for homes. See what is on your network, give everyone their own rules, and let the router keep itself up to date.
+        Install Wrenway and manage your home network from your phone’s browser. Set an internet bedtime for the kids, see which devices are online, and choose what each one can access.
       </p>
       <div class="hero-line mt-7 flex flex-wrap items-center gap-3.5 [--delay:0.3s] md:mt-9">
         <Button href={to('/get-started/')} big>Get started</Button>
-        <Button href="#film" look="line" big data-play-film>
+        <Button href="#film" look="line" big data-play-film class="max-sm:px-5">
           <svg viewBox="0 0 16 16" class="size-4" fill="currentColor" aria-hidden="true"><path d="M4 2.3v11.4c0 .6.7 1 1.2.7l8.8-5.7c.5-.3.5-1 0-1.4L5.2 1.6C4.7 1.3 4 1.7 4 2.3Z" /></svg>
-          Play the film
+          <span>Watch the film<span class="max-sm:hidden"> · 2:22</span></span>
         </Button>
       </div>
-      <p class="hero-line mt-6 text-[0.97rem] text-milk/80 [--delay:0.4s]">Free for home use. Runs on an old laptop, a mini PC or a Raspberry Pi 5.</p>
+      <p class="hero-line mt-6 text-[0.97rem] text-milk/80 [--delay:0.4s]">Free for home use. Runs on 64-bit PCs and laptops, and on a Raspberry Pi 5. <a href="#hardware" class="underline underline-offset-4 hover:text-window">What you need</a></p>
     </div>
   </div>
 </section>

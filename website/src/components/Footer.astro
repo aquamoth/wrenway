@@ -6,17 +6,17 @@ import Logo from './Logo.astro'
 interface Props { short: boolean }
 const { short } = Astro.props
 const COLUMNS = [
-  { title: 'See', links: [{ href: to('/#film'), text: 'The film' }, { href: to('/#does'), text: 'What it does' }, { href: to('/learn/'), text: 'Learn' }] },
-  { title: 'Do', links: [{ href: to('/get-started/'), text: 'Get started' }, { href: RELEASES, text: 'Downloads' }, { href: `${REPO}/issues`, text: 'Report a problem' }] },
-  { title: 'Know', links: [{ href: to('/questions/'), text: 'Questions' }, { href: `${REPO}/blob/main/LICENSE.md`, text: 'License' }, { href: to('/the-wren/'), text: 'The wren, and the logo' }] },
+  { title: 'Product', links: [{ href: to('/#film'), text: 'The film' }, { href: to('/#does'), text: 'What it does' }, { href: to('/learn/'), text: 'Learn' }] },
+  { title: 'Start', links: [{ href: to('/get-started/'), text: 'Get started' }, { href: RELEASES, text: 'Downloads' }, { href: `${REPO}/issues`, text: 'Report a problem' }] },
+  { title: 'About', links: [{ href: to('/questions/'), text: 'Questions' }, { href: `${REPO}/blob/main/LICENSE.md`, text: 'License' }, { href: to('/the-wren/'), text: 'About the logo' }] },
 ]
 ---
 <footer class="relative isolate overflow-hidden bg-ink text-milk">
   {!short && (
     <div class="wrap flex flex-wrap items-end justify-between gap-8 border-t border-milk/10 pt-16 pb-6 md:pt-24 md:pb-12">
       <div>
-        <h2 class="text-title leading-[0.95] font-bold">Try it tonight</h2>
-        <p class="story text-lede mt-5 max-w-xl leading-snug text-milk/85">It runs from a USB stick first. Pull the stick out again, and your PC is as it was.</p>
+        <h2 class="text-title leading-[0.95] font-bold">Try it from a USB stick</h2>
+        <p class="story text-lede mt-5 max-w-xl leading-snug text-milk/85">Nothing is installed until you choose Install. To go back, shut down, remove the stick and start your PC as usual.</p>
       </div>
       <div class="flex flex-wrap gap-3.5">
         <Button href={to('/get-started/')} big>Get started</Button>
@@ -24,7 +24,7 @@ const COLUMNS = [
       </div>
     </div>
   )}
-  <div class:list={['wrap grid gap-12 pt-14 pb-10 md:grid-cols-[1.4fr_repeat(3,1fr)]', short && 'border-t border-milk/10']}>
+  <div class:list={['wrap grid grid-cols-2 gap-x-6 gap-y-9 pt-12 pb-8 md:grid-cols-[1.4fr_repeat(3,1fr)] md:gap-12 md:pt-14 md:pb-10', short && 'border-t border-milk/10']}>
     <div>
       <a href={to('/')} aria-label="Wrenway, to the start page" class="-m-2 inline-block rounded-xl p-2"><Logo /></a>
       <p class="story mt-4 max-w-xs text-lg leading-snug text-milk/65">Router software for homes.</p>
@@ -38,5 +38,5 @@ const COLUMNS = [
       </nav>
     ))}
   </div>
-  <p class="wrap pb-10 text-sm text-milk/50">Source-available under the PolyForm Noncommercial license 1.0.0. Other makers’ names are theirs, and only say what works with what.</p>
+  <p class="wrap pb-10 text-sm text-milk/50">Source-available under the PolyForm Noncommercial license 1.0.0. Other product names belong to their owners.</p>
 </footer>

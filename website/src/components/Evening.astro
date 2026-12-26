@@ -1,43 +1,50 @@
 ---
-// The open house: pick an hour, and the house goes there. It is one section among the others: it
-// never holds the page, and plays by itself only once, when it opens.
+// The open house beside the product: pick an hour, and the house and the phone go there. It is one
+// section among the others: it never holds the page, and plays by itself only once, when it opens.
+import type { ImageMetadata } from 'astro'
+import { Image } from 'astro:assets'
 import { EVENING, LENGTH } from '../data/evening'
 import { to } from '../lib/site'
+
+const screens = import.meta.glob<{ default: ImageMetadata }>('../assets/screens/*.webp', { eager: true })
+const screen = (name: string) => {
+  const picture = screens[`../assets/screens/${name}.webp`]
+  if (!picture) throw new Error(`src/assets/screens/${name}.webp is missing`)
+  return picture.default
+}
 ---
-<section id="evening" class="bg-ink py-20 text-milk md:py-28">
+<section id="evening" class="bg-ink py-16 text-milk md:py-24">
   <div class="wrap" data-evening data-length={LENGTH}>
-    <h2 class="text-title leading-[0.95] font-bold">An evening at home</h2>
-    <div class="mt-8 grid grid-cols-1 gap-6 md:mt-12 lg:grid-cols-[1fr_1.9fr] lg:gap-10">
-      <div class="min-w-0 overflow-hidden rounded-3xl bg-night lg:order-2 lg:self-start">
-        <video data-house muted playsinline preload="none" poster={to('/media/house/evening.webp')} aria-label="A house by a lake, open like a doll’s house. Threads of light join the devices to the router." class="aspect-[4/3] w-full object-cover sm:aspect-video">
-          <source src={to('/media/house/evening.mp4')} type="video/mp4" />
-        </video>
-      </div>
-      <div class="min-w-0 lg:order-1">
-        <div role="radiogroup" aria-label="Hour" class="flex gap-2 max-lg:-mx-5 max-lg:snap-x max-lg:overflow-x-auto max-lg:px-5 max-lg:py-1 lg:flex-col lg:gap-1">
+    <h2 class="text-title leading-[0.95] font-bold">An evening with Wrenway</h2>
+    <p class="story text-lede mt-4 max-w-2xl leading-snug text-milk/80">Pick a time to see what happens in the house, and what you see on your phone.</p>
+    <div class="mt-6 grid grid-cols-1 gap-4 md:mt-10 md:grid-cols-[1.4fr_1fr] md:gap-8 lg:gap-12">
+      <div class="contents md:block md:min-w-0">
+        <div class="min-w-0 overflow-hidden rounded-2xl bg-night md:rounded-3xl">
+          <video data-house muted playsinline preload="none" poster={to('/media/house/evening.webp')} aria-label="A house by a lake, open like a doll’s house. Threads of light join the devices to the router." class="aspect-video w-full object-cover">
+            <source src={to('/media/house/evening.mp4')} type="video/mp4" />
+          </video>
+        </div>
+        <!-- On a phone one short row of times; the picked one's name stands with its picture. -->
+        <div role="radiogroup" aria-label="Time" class="grid gap-1 max-md:grid-cols-5 md:mt-5">
           {EVENING.map((h, i) => (
-            <button type="button" role="radio" aria-checked={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-hour={h.id} data-at={h.at} class="flex min-h-12 shrink-0 snap-start items-baseline gap-4 rounded-2xl px-4 py-3 text-left text-lg leading-tight font-semibold whitespace-nowrap text-milk/75 transition hover:bg-milk/5 hover:text-milk aria-checked:bg-milk/10 aria-checked:text-milk">
+            <button type="button" role="radio" aria-checked={i === 0 ? 'true' : 'false'} tabindex={i === 0 ? 0 : -1} data-hour={h.id} data-at={h.at} class="min-h-12 rounded-xl text-lg leading-tight text-milk/75 transition hover:bg-milk/5 hover:text-milk aria-checked:bg-milk/15 aria-checked:text-milk max-md:ring-1 max-md:ring-milk/20 max-md:ring-inset md:grid md:grid-cols-[3.25rem_1fr] md:items-baseline md:gap-x-3 md:rounded-2xl md:px-4 md:py-2.5 md:text-left">
               <span class="text-base font-medium text-window tabular-nums">{h.time}</span>
-              {h.title}
+              <span class="font-semibold max-md:sr-only">{h.title}</span>
             </button>
           ))}
         </div>
-        <!-- All in one cell, so that the page doesn't move when another is picked. -->
-        <div class="mt-5 grid lg:px-4" aria-live="polite">
-          {EVENING.map((h, i) => (
-            <div data-words={h.id} class:list={['words col-start-1 row-start-1', i !== 0 && 'invisible opacity-0']}>
-              <p class="story text-xl leading-snug text-milk/90">{h.text}</p>
-              {h.clip && (
-                <figure class="mt-5">
-                  <video data-loop muted loop playsinline preload="none" poster={to(`/media/clips/${h.clip.name}.webp`)} aria-label={h.clip.label} style={`aspect-ratio:${h.clip.ratio}`} class="max-h-64 rounded-xl bg-slate-100 max-sm:w-full max-sm:object-cover max-sm:object-top">
-                    <source src={to(`/media/clips/${h.clip.name}.mp4`)} type="video/mp4" />
-                  </video>
-                  <figcaption class="mt-2 text-sm text-milk/60">The real thing, on a simulated network</figcaption>
-                </figure>
-              )}
+      </div>
+      <!-- All in one cell, so that the page doesn't move when another is picked. -->
+      <div class="grid min-w-0" aria-live="polite">
+        {EVENING.map((h, i) => (
+          <div data-words={h.id} class:list={['words col-start-1 row-start-1 flex flex-col', i !== 0 && 'invisible opacity-0']}>
+            <h3 class="mt-1 text-2xl leading-tight font-bold md:mt-0 md:text-3xl">{h.title}</h3>
+            <p class="story mt-1.5 min-h-[2lh] text-lg leading-snug text-milk/90 md:text-xl">{h.text}</p>
+            <div class="mt-4 w-full max-w-[25rem] overflow-hidden rounded-[1.75rem] border-8 border-night-2 bg-slate-50">
+              <Image src={screen(h.screen)} alt={h.label} widths={[412, 824]} sizes="(max-width: 767px) 92vw, 25rem" class="block w-full" />
             </div>
-          ))}
-        </div>
+          </div>
+        ))}
       </div>
     </div>
   </div>
@@ -103,8 +110,6 @@ import { to } from '../lib/site'
         w.classList.toggle('opacity-0', off)
       }
       if (focus) button.focus()
-      const row = button.parentElement
-      row?.scrollTo({ left: button.offsetLeft - (row.clientWidth - button.clientWidth) / 2, behavior: calm ? 'auto' : 'smooth' })
       go(Number(button.dataset.at))
     }
     hours.forEach((h, i) => {

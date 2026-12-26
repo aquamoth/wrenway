@@ -1,50 +1,43 @@
 ---
+// What it runs on. What it can't do yet is for those who want the details: on Get started and Questions.
 import { Image } from 'astro:assets'
 import box from '../assets/hardware.jpg'
 import { to } from '../lib/site'
 import Button from './Button.astro'
+
+const list = 'mt-4 text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-3'
+const link = 'font-semibold text-violet-deep underline decoration-violet/30 underline-offset-4 hover:decoration-violet'
 ---
-<section id="hardware" class="by-day bg-morning py-20 text-bark md:py-28">
+<section id="hardware" class="by-day bg-morning-2 py-16 text-bark md:py-24">
   <div class="wrap">
-    <div class="flex flex-wrap items-end justify-between gap-6">
+    <div class="grid items-center gap-8 lg:grid-cols-2 lg:gap-14">
       <div>
-        <h2 class="text-title max-w-3xl leading-[0.95] font-bold">What you need</h2>
-        <p class="story text-lede mt-5 max-w-2xl leading-snug text-bark-2">Wrenway is the software. The box is an old laptop or a mini PC, or a Raspberry Pi 5 for a small home.</p>
+        <h2 class="text-title leading-[0.95] font-bold">Old hardware you already have</h2>
+        <p class="story text-lede mt-5 leading-snug text-bark-2">An old laptop or a mini PC can be your router. For a small home, so can a Raspberry Pi 5. Try it from a USB stick first: the PC’s disk isn’t touched until you choose Install.</p>
+        <div class="mt-7"><Button href={to('/get-started/')} look="violet" big>Get started</Button></div>
+        <p class="mt-5 text-[1.05rem] leading-snug text-bark-2">Download Canary, the newest development version. It has everything shown here. <a href={to('/get-started/#which')} class={link}>About the versions</a></p>
       </div>
-      <Button href={to('/get-started/')} look="violet" big>Get started</Button>
+      <Image src={box} alt="A Raspberry Pi 5, a mini PC and an old laptop side by side." widths={[640, 1000, 1400]} sizes="(max-width: 1023px) 100vw, 40rem" class="aspect-[16/9] w-full rounded-[1.75rem] object-cover object-[38%_60%]" />
     </div>
-    <Image src={box} alt="A Raspberry Pi 5, a mini PC and an old laptop side by side on a wooden fence by a lake." widths={[800, 1400, 2000, 2592]} sizes="(max-width: 1344px) 100vw, 84rem" class="mt-10 aspect-[4/3] w-full rounded-[1.75rem] object-cover object-[38%_60%] sm:aspect-[21/9] sm:object-[50%_58%] md:mt-14" />
-  </div>
-  <div class="wrap grid gap-12 pt-10 md:grid-cols-3 md:gap-10 md:pt-14">
-    <div>
-      <h3 class="text-2xl font-bold">An old laptop or a mini PC</h3>
-      <ul class="mt-5 text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-3">
-        <li>64-bit, UEFI, with Secure Boot off</li>
-        <li>Two network ports, or one and a USB network adapter</li>
-        <li>A Wi-Fi access point beside it</li>
-        <li>Nothing lying around? Look for a used Intel NUC: small, quiet, and what we test on</li>
-        <li>Try it from a USB stick first: the disk isn’t touched until you choose Install</li>
-      </ul>
+
+    <div class="mt-12 grid gap-10 md:mt-16 md:grid-cols-2 lg:gap-14">
+      <div>
+        <h3 class="text-2xl font-bold">Laptop or mini PC</h3>
+        <ul class={list}>
+          <li>64-bit, UEFI, with Secure Boot off</li>
+          <li>Two network ports, or one and a USB network adapter</li>
+          <li><b class="font-semibold text-bark">You also need a Wi-Fi access point.</b> Many Wi-Fi routers can be set to work as one.</li>
+        </ul>
+      </div>
+      <div>
+        <h3 class="text-2xl font-bold">Raspberry Pi 5</h3>
+        <ul class={list}>
+          <li>A memory card of 8 GB or more</li>
+          <li>Wi-Fi is built in, for about 19 devices</li>
+          <li>You set it up from your phone</li>
+        </ul>
+      </div>
     </div>
-    <div>
-      <h3 class="text-2xl font-bold">A Raspberry Pi 5</h3>
-      <ul class="mt-5 text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-3">
-        <li>A memory card of 8 GB or more</li>
-        <li>Router and Wi-Fi in one, set up from a phone</li>
-        <li>Its radio takes about 19 devices, so it suits a small home</li>
-        <li>A tested platform, but the PC comes first</li>
-      </ul>
-    </div>
-    <div>
-      <h3 class="text-2xl font-bold">What it can set up for you</h3>
-      <ul class="mt-5 text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-3">
-        <li>Zyxel GS1900-10HP, a switch</li>
-        <li>Netgear GS108T v1, a switch</li>
-        <li>Zyxel NWA50AX PRO, an access point</li>
-        <li>Access points running OpenWrt 25.12</li>
-        <li>Their siblings are offered as untested. Any other switch or access point works too, but you set it up yourself.</li>
-      </ul>
-    </div>
-    <p class="text-lg text-bark-2 md:col-span-3"><a href={to('/get-started/#hardware')} class="underline underline-offset-4 hover:text-violet-deep">Everything it runs on and works with, and the limits</a></p>
+    <p class="mt-8 text-lg"><a href={to('/get-started/#hardware')} class={link}>Check your hardware, switches and access points</a></p>
   </div>
 </section>

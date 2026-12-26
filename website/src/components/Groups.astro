@@ -9,12 +9,12 @@ const TARGETS = [
   { key: 'others', name: 'The other groups' },
   { key: 'router', name: 'The router’s page' },
 ] as const
-const SAYS: Record<Way, string> = { open: 'Open', slow: 'A thin line, 1 Mbit/s', shut: 'Stopped' }
+const SAYS: Record<Way, string> = { open: 'Open', slow: 'Slow, 1 Mbit/s', shut: 'Stopped' }
 ---
-<section id="groups" class="by-day bg-morning py-24 text-bark md:py-36">
+<section id="groups" class="by-day bg-morning text-bark">
   <div class="wrap">
     <div class="grid gap-6 md:grid-cols-[1.25fr_1fr] md:items-end md:gap-16" data-rise>
-      <h2 class="text-title leading-[0.95] font-bold">One Wi-Fi, different rules</h2>
+      <h2 class="text-title leading-[0.95] font-bold">What each group may reach</h2>
       <p class="story text-lede leading-snug text-bark-2">Everyone joins with the same password. The group a device is in decides what it may reach. This is how they start, and you can change it.</p>
     </div>
 

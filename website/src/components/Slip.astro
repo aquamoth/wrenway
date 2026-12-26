@@ -2,19 +2,19 @@
 // "Lock yourself out": a drawing of the ninety seconds, to try. The phone is drawn here, not
 // recorded, and says so; its two notices are worded as the router's own.
 ---
-<section id="undo" class="by-day bg-morning pb-20 text-bark md:pb-28">
+<section id="undo" class="by-day bg-morning text-bark">
   <div class="wrap">
     <div data-slip data-state="calm" class="relative isolate overflow-hidden rounded-[2rem] bg-ink text-milk md:rounded-[2.5rem]">
       <div class="grid gap-10 p-6 pt-12 md:p-12 lg:grid-cols-[1fr_22rem] lg:items-center lg:gap-16 lg:p-16">
         <div class="max-w-xl">
-          <h2 class="text-title leading-[0.95] font-bold">Go on. Lock yourself out.</h2>
-          <p class="story mt-5 text-lede leading-snug text-milk/85">Change the Wi-Fi password, and every phone in the house falls off, yours too. Then either join again with the new one, or do nothing at all.</p>
+          <h2 class="text-title leading-[0.95] font-bold">Try it here</h2>
+          <p class="story mt-5 text-lede leading-snug text-milk/85">Change the Wi-Fi password, and every phone loses the Wi-Fi, yours too. Join again within 90 seconds to keep the change, or wait and see it undone.</p>
           <div class="mt-8 flex min-h-14 flex-wrap items-center gap-3">
             <button type="button" data-do="change" class="inline-flex min-h-14 items-center rounded-full bg-window px-7 text-lg font-semibold text-ink transition hover:bg-[#ffd694] active:scale-[0.98]">Change the password</button>
             <button type="button" data-do="rejoin" hidden class="inline-flex min-h-14 items-center rounded-full bg-window px-7 text-lg font-semibold text-ink transition hover:bg-[#ffd694] active:scale-[0.98]">Join again in time</button>
-            <button type="button" data-do="again" hidden class="inline-flex min-h-14 items-center rounded-full px-7 text-lg font-semibold ring-1 ring-milk/40 transition ring-inset hover:bg-milk/10">Once more</button>
+            <button type="button" data-do="again" hidden class="inline-flex min-h-14 items-center rounded-full px-7 text-lg font-semibold ring-1 ring-milk/40 transition ring-inset hover:bg-milk/10">Start over</button>
           </div>
-          <p data-says role="status" class="story mt-7 min-h-[4.5em] max-w-lg text-lg leading-snug text-milk/80">There is no “keep these settings” button in Wrenway. If it worked, it notices.</p>
+          <p data-says role="status" class="story mt-7 min-h-[4.5em] max-w-lg text-lg leading-snug text-milk/80">There is no button to confirm with: reaching the router again is enough.</p>
         </div>
 
         <div class="mx-auto w-full max-w-[19rem]" aria-hidden="true">
@@ -37,7 +37,7 @@
             </div>
             <div data-toast class="toast absolute inset-x-3 bottom-4 rounded-2xl bg-red-700 px-4 py-3 text-[0.8rem] leading-snug text-white"><b>Reverted:</b> Changed the Wi-Fi password. It wasn’t confirmed within 90 seconds.</div>
           </div>
-          <p class="mt-4 text-center text-sm text-milk/60">A drawing, ten times as fast as the real thing.</p>
+          <p class="mt-4 text-center text-sm text-milk/60">A drawing, at ten times the real speed.</p>
         </div>
       </div>
     </div>
@@ -84,7 +84,7 @@
     change?.addEventListener('click', () => {
       if (password) password.textContent = NEW
       if (strip) strip.textContent = 'Can’t reach the router · reconnecting…'
-      state('waiting', 'Everyone is off the Wi-Fi. The router doesn’t trust the change yet: it waits for a page that is signed in to reach it again.', rejoin)
+      state('waiting', 'Every phone is off the Wi-Fi. The router waits for a signed-in page to reach it again.', rejoin)
       const began = performance.now()
       const tick = () => {
         const gone = ((performance.now() - began) / 1000) * FAST
@@ -96,18 +96,18 @@
           return
         }
         if (password) password.textContent = OLD
-        state('reverted', 'Nobody came back, so it can’t have been a good idea. The old password is on again, the phones have joined again, and the page says what happened.', again)
+        state('reverted', 'No signed-in page came back, so the old password is on again and the phones have rejoined.', again)
       }
       timer = requestAnimationFrame(tick)
     })
     rejoin?.addEventListener('click', () => {
       cancelAnimationFrame(timer)
       if (strip) strip.textContent = '✅ Confirmed: Changed the Wi-Fi password'
-      state('kept', 'You joined with the new password and the page reached the router. That is all the confirming there is. The change stays.', again)
+      state('kept', 'You joined with the new password and the page reached the router, so the change stays.', again)
     })
     again?.addEventListener('click', () => {
       if (password) password.textContent = OLD
-      state('calm', 'There is no “keep these settings” button in Wrenway. If it worked, it notices.', change)
+      state('calm', 'There is no button to confirm with: reaching the router again is enough.', change)
     })
   }
 </script>

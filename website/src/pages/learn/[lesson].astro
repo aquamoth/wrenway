@@ -1,7 +1,9 @@
 ---
 import { Image } from 'astro:assets'
+import Groups from '../../components/Groups.astro'
 import LessonCard from '../../components/LessonCard.astro'
 import Player from '../../components/Player.astro'
+import Slip from '../../components/Slip.astro'
 import { LESSONS, type Lesson } from '../../data/lessons'
 import Page from '../../layouts/Page.astro'
 import { filmFacts } from '../../lib/films'
@@ -53,6 +55,8 @@ const media = to(`/media/lessons/${lesson.id}`)
         <ul class="mt-6">{lesson.more.map((m) => <li class="border-t border-bark/15 py-4 text-lg leading-snug text-bark-2">{m}</li>)}</ul>
       </aside>
     </div>
+    {lesson.id === 'groups' && <div class="mt-20"><Groups /></div>}
+    {lesson.id === 'undo' && <div class="mt-20"><Slip /></div>}
     <div class="wrap mt-20 max-w-[72rem]">
       <h2 class="text-3xl font-bold md:text-4xl">Next</h2>
       <div class="mt-6 grid gap-5 md:grid-cols-2">{after.map((l, i) => <LessonCard lesson={l} number={i} />)}</div>

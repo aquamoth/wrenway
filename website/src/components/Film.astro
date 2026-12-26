@@ -1,29 +1,30 @@
 ---
-import { CHAPTERS, FILM_LENGTH, WORDS } from '../data/film'
+import { FILM_LENGTH, WORDS } from '../data/film'
 import { to } from '../lib/site'
 import Player from './Player.astro'
 ---
-<section id="film" class="relative bg-ink pt-20 pb-28 md:pt-28 md:pb-40">
-  <div class="wrap">
-    <div class="mb-10 grid items-end gap-6 md:mb-14 md:grid-cols-[1.3fr_1fr] md:gap-16" data-rise>
+<section id="film" class="bg-ink pt-4 pb-16 text-milk md:pb-24">
+  <div class="wrap grid grid-cols-1 gap-8 border-t border-milk/10 pt-16 md:pt-24 lg:grid-cols-[1fr_1.7fr] lg:gap-14">
+    <div>
       <h2 class="text-title leading-[0.95] font-bold">See it in two minutes</h2>
-      <p class="story text-lede leading-snug text-milk/80">A Sunday at home: school tomorrow, a game that isn’t finished, a friend at the door and a TV that wants the Wi-Fi.</p>
+      <p class="story text-lede mt-5 leading-snug text-milk/80">How to set a bedtime, give 30 more minutes, let a friend on the Wi-Fi, and keep the TV away from your work computer.</p>
+      <details class="group mt-6">
+        <summary class="inline-flex min-h-11 list-none items-center gap-2 font-medium text-lilac">
+          <svg viewBox="0 0 12 12" class="size-3 transition group-open:rotate-90" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 2 4 4-4 4" /></svg>
+          Read the transcript
+        </summary>
+        <div class="story mt-3 space-y-3 text-lg leading-relaxed text-milk/80">{WORDS.map((w) => <p>{w}</p>)}</div>
+      </details>
     </div>
-    <Player
-      id="intro"
-      title="Wrenway, the film"
-      src={to('/media/film/wrenway.mp4')}
-      poster={to('/media/film/poster.jpg')}
-      captions={to('/media/film/captions.vtt')}
-      length={FILM_LENGTH}
-      chapters={CHAPTERS}
-    />
-    <details class="group mt-6 max-w-3xl">
-      <summary class="inline-flex min-h-11 list-none items-center gap-2 font-medium text-lilac">
-        <svg viewBox="0 0 12 12" class="size-3 transition group-open:rotate-90" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 2 4 4-4 4" /></svg>
-        Read it instead
-      </summary>
-      <div class="story mt-3 space-y-3 text-lg leading-relaxed text-milk/80">{WORDS.map((w) => <p>{w}</p>)}</div>
-    </details>
+    <div class="min-w-0">
+      <Player
+        id="intro"
+        title="Wrenway, the film"
+        src={to('/media/film/wrenway.mp4')}
+        poster={to('/media/film/poster.jpg')}
+        captions={to('/media/film/captions.vtt')}
+        length={FILM_LENGTH}
+      />
+    </div>
   </div>
 </section>

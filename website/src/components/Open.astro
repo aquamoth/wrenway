@@ -5,35 +5,45 @@ import Button from './Button.astro'
 const TALKS = [
   { who: 'GitHub', what: 'Every 30 seconds, one small request, to know that the internet works. At night, the list of new versions.' },
   { who: 'Zyxel and OpenWrt', what: 'At night, to look for newer firmware. Only if the router has adopted one of their switches or access points.' },
-  { who: 'Time servers', what: 'To know what time it is. Bedtime depends on it.' },
+  { who: 'Time servers', what: 'To know what time it is.' },
   { who: 'Your internet provider', what: 'Name lookups, as any router does. They are not encrypted.' },
   { who: 'Tailscale', what: 'Only if you install that plugin, to reach home from outside.' },
 ]
 ---
-<section id="open" class="by-day bg-morning py-24 text-bark md:py-36">
+<section id="open" class="by-day bg-morning py-16 text-bark md:py-24">
   <div class="wrap">
-    <h2 class="text-title max-w-4xl leading-[0.95] font-bold" data-rise>Nothing to sign up for. Nothing to take our word for.</h2>
-    <div class="mt-12 grid gap-14 lg:mt-16 lg:grid-cols-2 lg:gap-24">
-      <div data-rise>
-        <p class="story text-lede leading-snug text-bark-2">There is no account with us, no subscription and no service in the middle. The one account is the admin password you set on your own router, and the router sends us nothing about your home. We don’t even run a server for it to send it to.</p>
-        <p class="story text-lede mt-5 leading-snug text-bark-2">All of the code is there to read. It is free for homes and other noncommercial use, under the PolyForm Noncommercial license. That makes it source-available, which is not the same as open source, and we would rather say so.</p>
-        <p class="story text-lede mt-5 leading-snug text-bark-2">Underneath are parts that have carried networks for years: Debian, nftables, dnsmasq, Unbound, hostapd. More than 3,500 automated tests run before a build is published, 290 of them in a phone-sized browser.</p>
-        <div class="mt-9 flex flex-wrap gap-3">
-          <Button href={REPO} look="violet">Read the code</Button>
-          <Button href={to('/questions/')} look="bark">Questions, answered plainly</Button>
-        </div>
+    <h2 class="text-title max-w-4xl leading-[0.95] font-bold">No account and no subscription</h2>
+    <div class="mt-8 grid gap-8 md:mt-12 md:grid-cols-3 md:gap-12">
+      <div>
+        <h3 class="text-2xl font-bold">We get no data about your home</h3>
+        <p class="mt-3 text-lg leading-snug text-bark-2">The only login is the password you set on your own router. We run no server that the router could send anything to.</p>
       </div>
-      <div data-rise>
-        <h3 class="text-2xl font-bold">Who it talks to, without being asked</h3>
-        <dl class="mt-6">
-          {TALKS.map((t) => (
-            <div class="grid gap-1 border-t border-bark/15 py-4 sm:grid-cols-[11rem_1fr] sm:gap-6">
-              <dt class="text-lg font-semibold">{t.who}</dt>
-              <dd class="text-lg leading-snug text-bark-2">{t.what}</dd>
-            </div>
-          ))}
-        </dl>
+      <div>
+        <h3 class="text-2xl font-bold">Free for home use</h3>
+        <p class="mt-3 text-lg leading-snug text-bark-2">Homes and all other noncommercial use are free, under the PolyForm Noncommercial license.</p>
       </div>
+      <div>
+        <h3 class="text-2xl font-bold">The code is public</h3>
+        <p class="mt-3 text-lg leading-snug text-bark-2">Anyone can read all of it on GitHub. It is source-available, which is not the same as open source.</p>
+      </div>
+    </div>
+    <details class="group mt-10 rounded-[1.5rem] bg-white px-6 py-3 md:px-8">
+      <summary class="flex min-h-12 list-none items-center gap-3 text-lg font-semibold">
+        <svg viewBox="0 0 12 12" class="size-3.5 text-violet transition group-open:rotate-90" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 2 4 4-4 4" /></svg>
+        What the router connects to by itself
+      </summary>
+      <dl class="mt-2 mb-3">
+        {TALKS.map((t) => (
+          <div class="grid gap-1 border-t border-bark/15 py-3.5 sm:grid-cols-[13rem_1fr] sm:gap-6">
+            <dt class="text-lg font-semibold">{t.who}</dt>
+            <dd class="text-lg leading-snug text-bark-2">{t.what}</dd>
+          </div>
+        ))}
+      </dl>
+    </details>
+    <div class="mt-8 flex flex-wrap gap-3">
+      <Button href={REPO} look="bark">Read the code</Button>
+      <Button href={to('/questions/')} look="bark">Questions and answers</Button>
     </div>
   </div>
 </section>

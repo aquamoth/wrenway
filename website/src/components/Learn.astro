@@ -1,18 +1,35 @@
 ---
 import { LESSONS } from '../data/lessons'
-import { to } from '../lib/site'
+import { filmFacts } from '../lib/films'
+import { clock, to } from '../lib/site'
 import Button from './Button.astro'
-import LessonCard from './LessonCard.astro'
+
+const first = ['setup', 'bedtime', 'map'].flatMap((id) => LESSONS.filter((l) => l.id === id))
 ---
-<section id="learn" class="by-day bg-morning pb-20 text-bark md:pb-28">
+<section id="learn" class="by-day bg-morning pb-16 text-bark md:pb-24">
   <div class="wrap">
-    <div class="flex flex-wrap items-end justify-between gap-6" data-rise>
-      <h2 class="text-title max-w-3xl leading-[0.95] font-bold">Six things to learn first.</h2>
-      <Button href={to('/learn/')} look="bark">All the lessons</Button>
-    </div>
-    <p class="story text-lede mt-5 max-w-2xl leading-snug text-bark-2" data-rise>Six films of about a minute, with the steps written out below each one. They show the real product, driven for real, with a made-up family on its hardware simulator.</p>
-    <div class="mt-12 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
-      {LESSONS.map((l, i) => <LessonCard lesson={l} number={i} />)}
+    <div class="grid gap-8 border-t border-bark/15 pt-14 md:pt-20 lg:grid-cols-[1fr_1.35fr] lg:gap-20">
+      <div>
+        <h2 class="text-title leading-[0.95] font-bold">Short <span class="whitespace-nowrap">how-to</span> films</h2>
+        <p class="story text-lede mt-4 leading-snug text-bark-2">About a minute each, with written steps.</p>
+      </div>
+      <div>
+        <ul>
+          {first.map((l) => {
+            const facts = filmFacts(l.id)
+            return (
+              <li class="border-b border-bark/15 first:border-t">
+                <a href={to(`/learn/${l.id}/`)} class="group flex min-h-16 items-center gap-4 py-3 text-xl font-bold hover:text-violet-deep md:text-2xl">
+                  <span class="grid size-10 shrink-0 place-items-center rounded-full bg-ink text-window transition duration-300 ease-wing group-hover:scale-110" aria-hidden="true"><svg viewBox="0 0 16 16" class="ml-0.5 size-3.5" fill="currentColor"><path d="M4 2.3v11.4c0 .6.7 1 1.2.7l8.8-5.7c.5-.3.5-1 0-1.4L5.2 1.6C4.7 1.3 4 1.7 4 2.3Z" /></svg></span>
+                  {l.title}
+                  {facts && <span class="ml-auto text-base font-medium text-bark-2 tabular-nums">{clock(facts.length)}</span>}
+                </a>
+              </li>
+            )
+          })}
+        </ul>
+        <div class="mt-6"><Button href={to('/learn/')} look="bark">All six films</Button></div>
+      </div>
     </div>
   </div>
 </section>

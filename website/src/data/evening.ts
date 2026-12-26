@@ -7,8 +7,9 @@ export interface Hour {
   title: string
   text: string
   at: number
-  /** A silent recording of the real product (public/media/clips/<clip>.mp4), and what it shows. */
-  clip?: { name: string; label: string; ratio: string }
+  /** What the picture of the product shows (src/assets/screens/<screen>.webp). */
+  screen: string
+  label: string
 }
 
 /** The film's length, there and back, in seconds. */
@@ -20,40 +21,46 @@ export const EVENING: Hour[] = [
   {
     id: 'map',
     time: '18:05',
-    title: 'See what is online',
-    text: 'The map draws itself, and shows which port or Wi-Fi each thing is on.',
+    title: 'See which devices are online',
+    text: 'Every device in the house, and the group it is in.',
     at: frame(100),
-    clip: { name: 'map', label: 'The network map with a drawing of each floor behind it. The devices are dragged to their rooms.', ratio: '824 / 394' },
+    screen: 'devices',
+    label: 'The Devices tab: laptops, tablets, the TV, a printer and more, each online and with its group.',
   },
   {
     id: 'groups',
     time: '18:30',
-    title: 'Everyone has a group',
-    text: 'One Wi-Fi password for the whole home. The router knows each device and gives it its group’s rules.',
+    title: 'Give groups their own rules',
+    text: 'Everyone uses the same Wi-Fi password. The Kids group may connect to its own devices and the internet, nothing else.',
     at: frame(140),
-    clip: { name: 'groups', label: 'The Family tab on a phone, with a card for each group.', ratio: '824 / 992' },
+    screen: 'kids',
+    label: 'The group Kids: its schedule Bedtime, and what it may connect to, its own group and the internet.',
   },
   {
     id: 'stranger',
     time: '19:12',
-    title: 'A new phone turns up',
-    text: 'It gets slow internet and nothing else. One tap says where it belongs.',
+    title: 'An unknown phone joins',
+    text: 'The router’s Home page tells you. Until you put the phone in a group, it only gets slow internet.',
     at: frame(163),
-    clip: { name: 'stranger', label: 'An unknown phone on the Home tab, moved to Visitors with a tap.', ratio: '824 / 880' },
+    screen: 'new-on-home',
+    label: 'The Home tab with a yellow notice: 1 untrusted device, phone-3f9a.',
   },
   {
     id: 'bedtime',
     time: '20:30',
-    title: 'Bedtime, or almost',
-    text: 'The kids’ internet goes off by itself. One more episode? Give it thirty more minutes.',
+    title: 'The kids’ internet goes off',
+    text: 'By itself, on the nights you picked. The other groups stay online.',
     at: frame(186),
-    clip: { name: 'bedtime', label: 'Thirty more minutes online for a group whose bedtime has begun.', ratio: '824 / 600' },
+    screen: 'bedtime',
+    label: 'The Family tab: Kids has the internet off, Bedtime until Thursday 07:00. The other groups are online.',
   },
   {
     id: 'update',
     time: '03:00',
-    title: 'It updates while you sleep',
-    text: 'A new version has to prove itself for three minutes, with a real connection to the internet. If it doesn’t start properly, the old one returns.',
+    title: 'An update installs itself',
+    text: 'If the new version doesn’t start properly, the router goes back to the one before.',
     at: frame(240),
+    screen: 'updates',
+    label: 'The Settings tab: Wrenway is up to date, and Automatic updates is on.',
   },
 ]

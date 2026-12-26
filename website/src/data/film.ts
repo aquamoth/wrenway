@@ -1,4 +1,4 @@
-// The introduction film: its chapters, by the second they begin at, and its words.
+// The introduction film: its length and its words.
 
 export interface Chapter {
   at: number
@@ -6,17 +6,6 @@ export interface Chapter {
 }
 
 export const FILM_LENGTH = 142
-
-export const CHAPTERS: Chapter[] = [
-  { at: 0, title: 'Sunday afternoon' },
-  { at: 20, title: 'What the kids use' },
-  { at: 30, title: 'Bedtime' },
-  { at: 49, title: 'A friend comes over' },
-  { at: 63, title: 'Just one more game' },
-  { at: 78, title: 'The TV' },
-  { at: 98, title: 'While you sleep' },
-  { at: 117, title: 'Your next router' },
-]
 
 export const WORDS: string[] = [
   'There’s school tomorrow. Your kid’s in the middle of a game. And you’ve got some work to finish.',

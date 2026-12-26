@@ -1,27 +1,57 @@
 ---
-import { DOES } from '../data/does'
+// Three things people come for, each with the product's own screen. The rest is in More.astro.
+import { Image } from 'astro:assets'
+import newDevice from '../assets/screens/new-device.webp'
+import schedule from '../assets/screens/schedule.webp'
 import { to } from '../lib/site'
+
+const TASKS = [
+  {
+    title: 'Set an internet bedtime',
+    text: 'Pick a group, the nights and the times. Its internet goes off by itself and comes back in the morning. Need more time tonight? Add 30 minutes with one tap.',
+    lesson: 'bedtime',
+    picture: schedule,
+    alt: 'The schedule Bedtime on a phone: for the group Kids, Sunday to Thursday, internet off from 20:30, back on at 07:00.',
+  },
+  {
+    title: 'Choose what new devices can access',
+    text: 'A new device gets slow internet and nothing else until you put it in a group. Then it follows that group’s rules.',
+    lesson: 'groups',
+    picture: newDevice,
+    alt: 'A new phone’s page: it is in Untrusted, and can be moved to Home, Kids, Things, Visitors or Black hole.',
+  },
+]
+const link = 'font-semibold whitespace-nowrap text-violet-deep underline decoration-violet/30 underline-offset-4 hover:decoration-violet'
 ---
-<section id="does" class="by-day bg-morning py-20 text-bark md:py-28">
+<section id="does" class="by-day bg-morning py-16 text-bark md:py-24">
   <div class="wrap">
-    <h2 class="text-title leading-[0.95] font-bold">What it does</h2>
-    <div class="mt-10 grid gap-x-12 gap-y-14 md:mt-14 lg:grid-cols-3">
-      {DOES.map((part) => (
-        <div>
-          <h3 class="text-xl font-bold text-violet-deep">{part.title}</h3>
-          <dl class="mt-4">
-            {part.features.map((f) => (
-              <div class="border-t border-bark/15 py-4">
-                <dt class="text-xl leading-tight font-bold">{f.name}</dt>
-                <dd class="mt-1 text-lg leading-snug text-bark-2">
-                  {f.text}
-                  {f.lesson && ' '}{f.lesson && <a href={to(`/learn/${f.lesson}/`)} aria-label={`${f.name}: see how`} class="font-medium whitespace-nowrap text-violet-deep underline decoration-violet/30 underline-offset-4 hover:decoration-violet">See how</a>}
-                </dd>
-              </div>
-            ))}
-          </dl>
-        </div>
+    <h2 class="text-title leading-[0.95] font-bold">What Wrenway does</h2>
+    <p class="story text-lede mt-4 max-w-2xl leading-snug text-bark-2">You manage it in your phone’s browser. No app needed.</p>
+
+    <div class="mt-10 grid gap-5 md:mt-14 lg:grid-cols-2 lg:gap-7">
+      {TASKS.map((t) => (
+        <article class="flex flex-col overflow-hidden rounded-[1.75rem] bg-white">
+          <div class="p-6 pb-8 md:p-9">
+            <h3 class="text-3xl leading-tight font-bold md:text-4xl">{t.title}</h3>
+            <p class="mt-3 text-lg leading-snug text-bark-2 md:text-xl">{t.text} <a href={to(`/learn/${t.lesson}/`)} aria-label={`${t.title}: see how`} class={link}>See how</a></p>
+          </div>
+          <div class="mt-auto bg-linear-to-b from-morning-2 to-dusk/40 px-6 pt-9 md:pt-12">
+            <div class="mx-auto max-w-[24rem] overflow-hidden rounded-t-[2rem] border-8 border-b-0 border-ink bg-slate-50 shadow-[0_30px_80px_-20px_rgb(18_14_38/0.6)]">
+              <Image src={t.picture} alt={t.alt} widths={[412, 824, 1236]} sizes="(max-width: 440px) 85vw, 24rem" class="block w-full" />
+            </div>
+          </div>
+        </article>
       ))}
+
+      <article class="overflow-hidden rounded-[1.75rem] bg-white lg:col-span-2">
+        <div class="p-6 pb-7 md:p-9">
+          <h3 class="text-3xl leading-tight font-bold md:text-4xl">See every device on a map</h3>
+          <p class="mt-3 max-w-3xl text-lg leading-snug text-bark-2 md:text-xl">See which devices are online and how each one is connected. Add your own floor plan and drag each device to its room. <a href={to('/learn/map/')} aria-label="See every device on a map: see how" class={link}>See how</a></p>
+        </div>
+        <video data-loop muted loop playsinline preload="none" poster={to('/media/clips/map.webp')} aria-label="The network map with a drawing of each floor behind it. The devices are dragged to their rooms." class="block aspect-square w-full bg-slate-100 object-cover object-[6%_50%] sm:aspect-[824/394]">
+          <source src={to('/media/clips/map.mp4')} type="video/mp4" />
+        </video>
+      </article>
     </div>
   </div>
 </section>

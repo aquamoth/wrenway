@@ -8,8 +8,9 @@ const PARTS: { title: string; questions: Question[] }[] = [
   {
     title: 'What it is',
     questions: [
-      { q: 'What is Wrenway, in one breath?', a: ['Software that turns a small computer of your own into the home’s router, with a page you open on your phone to see and run the home’s network. It uses the parts Linux routers have used for years, and puts one plain face on them.'] },
-      { q: 'Is it finished?', a: ['No. It is version 0.1, first released on 21 December 2026. What the films show is there today, in the Canary build. What isn’t there is on the front page, under “Not there yet”.'] },
+      { q: 'What is Wrenway?', a: ['Software that turns a small computer of your own into the home’s router, with a page you open on your phone to see and run the home’s network. It is built on parts Linux routers have used for years.'] },
+      { q: 'Is it finished?', a: ['No. It is version 0.1, first released on 21 December 2026. What the films show is there today, in the Canary build. New versions come often.'] },
+      { q: 'What can’t it do yet?', a: ['IPv6, port forwarding and UPnP, internet connections with a login (PPPoE), WPA3, ad blocking, and VPNs other than Tailscale. There is no phone app, there are no notifications, and the pages are in English only. A mesh kit works as Wi-Fi, but Wrenway can’t set it up.'] },
       { q: 'What does it cost?', a: ['Nothing, at home or for other noncommercial use. A shop, a café or an office needs a commercial license, and so does anyone who wants to sell it or build it into a product.'] },
       { q: 'Is it open source?', a: [`No, it is source-available: you may read all of it, change it and run it, but not make money from it without asking. ${link(`${REPO}/blob/main/LICENSE.md`, 'The license')} is short and readable.`] },
     ],
@@ -27,7 +28,7 @@ const PARTS: { title: string; questions: Question[] }[] = [
     title: 'The family',
     questions: [
       { q: 'Do guests need another Wi-Fi?', a: ['No. Everyone uses the same name and password. A new device lands in Untrusted, with slow internet, until someone moves it to Visitors with a tap.'] },
-      { q: 'Can a clever child get around bedtime?', a: ['Yes, if they are determined. The router knows a device by its hardware address, and a phone can change that; it then counts as new. Let the schedule cover Untrusted too, and that way out is closed as well. We think of it as a habit the house keeps, not as a lock.'] },
+      { q: 'Can a clever child get around bedtime?', a: ['Yes, if they are determined. The router knows a device by its hardware address, and a phone can change that; it then counts as new. Let the schedule cover Untrusted too, and that way around it is closed too. It is a routine, not a lock.'] },
       { q: 'Does it show which sites someone visits?', a: ['Only if you turn it on for a group. Then the group’s page shows which sites its devices use, and roughly for how long. It never shows a page, a search or a time of day, and it stays on the router, for a year at most. For a device you have put in the Black hole, the router’s technical log records some of its attempts.'] },
       { q: 'Are the groups really kept apart?', a: ['The router lets through only what you have allowed. From the start, Home may reach the other groups, and none of them may reach Home or each other. But two devices on the same ordinary switch or access point can talk to each other without passing the router. Each device’s page says how well it is kept apart, Strong or Weak, and in most homes it says Weak for what is on Wi-Fi or behind a switch.'] },
     ],
@@ -55,11 +56,11 @@ const PARTS: { title: string; questions: Question[] }[] = [
   },
 ]
 ---
-<Page title="Questions about Wrenway" description="What it is, what it needs, what it does for the family and what it doesn’t do, answered plainly." light="day" shortFooter>
+<Page title="Questions about Wrenway" description="What it is, what it needs, what it does for the family and what it doesn’t do, answered." light="day" shortFooter>
   <section class="bg-ink pt-32 pb-16 text-milk md:pt-44 md:pb-24">
     <div class="wrap">
       <h1 class="text-hero leading-[0.9] font-bold tracking-[-0.045em]">Questions</h1>
-      <p class="story text-lede mt-6 max-w-2xl leading-snug text-milk/85">Answered as plainly as we can, the awkward ones too.</p>
+      <p class="story text-lede mt-6 max-w-2xl leading-snug text-milk/85">About the product, hardware, family rules and safety.</p>
     </div>
   </section>
   <div class="wrap py-16 md:py-24">
