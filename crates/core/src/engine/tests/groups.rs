@@ -175,6 +175,54 @@ pub(super) async fn an_owners_group_is_renamed_paused_and_given_management_acces
     assert!(routed.management && routed.reaches.contains(&"infrastructure".to_string()), "{routed:?}");
 }
 
+/// A change to which groups a group may connect to.
+fn connects_to(groups: &[&str]) -> GroupSpecPatch {
+    let reaches = groups.iter().map(|id| GroupId(id.to_string())).collect();
+    GroupSpecPatch { reaches: Some(reaches), ..Default::default() }
+}
+
+#[tokio::test]
+pub(super) async fn home_connects_to_a_new_group_until_the_owner_says_otherwise_and_a_deleted_one_is_nowhere() {
+    let (engine, mock, _tablet) = activated_with_a_tablet().await;
+    let reaches = |id: &str| routed_group(&mock, id).unwrap().reaches;
+    let things = engine.create_group(&named("Things"), root_on_the_web()).await.unwrap();
+    assert_eq!(reaches("home"), ["home", "1", "untrusted", "visitors", "infrastructure"]);
+    assert_eq!(reaches("1"), ["1"], "and it to nobody");
+
+    engine.update_group(&GroupId::visitors(), &connects_to(&["1"]), root_on_the_web(), None).await.unwrap();
+    engine.update_group(&GroupId::home(), &connects_to(&["visitors"]), root_on_the_web(), None).await.unwrap();
+
+    assert_eq!(reaches("home"), ["home", "visitors", "infrastructure"]);
+    assert_eq!((reaches("visitors"), reaches("1")), (vec!["1".to_string()], vec!["1".to_string()]));
+    assert!(engine.confirm_window().unwrap().is_none(), "it cuts nobody off from the router");
+    assert_eq!(
+        summaries(&engine)[summaries(&engine).len() - 2..],
+        [
+            "Let access group \"Visitors\" connect to Things",
+            "Stopped access group \"Home\" connecting to Things, Untrusted"
+        ]
+    );
+
+    engine.delete_group(&things.id, &GroupId::untrusted(), root_on_the_web(), None).await.unwrap();
+
+    assert!(reaches("visitors").is_empty());
+    assert!(engine.group(&GroupId::visitors()).unwrap().spec.reaches.is_empty());
+}
+
+#[tokio::test]
+pub(super) async fn a_group_connects_to_no_group_that_isnt_there_nor_to_the_black_hole() {
+    let (engine, _mock, _tablet) = activated_with_a_tablet().await;
+
+    for (group, code) in
+        [("garage", "no_such_group"), ("infrastructure", "no_such_group"), ("black_hole", "black_hole")]
+    {
+        let changed = engine.update_group(&GroupId::home(), &connects_to(&[group]), root_on_the_web(), None).await;
+        assert_eq!(refused(changed).code(), code, "for {group}");
+        let new = GroupSpecPatch { reaches: connects_to(&[group]).reaches, ..named("Things") };
+        assert_eq!(refused(engine.create_group(&new, root_on_the_web()).await).code(), code, "for {group}");
+    }
+}
+
 #[tokio::test]
 pub(super) async fn deleting_a_group_moves_its_devices_where_the_owner_said_and_drops_it_from_its_schedules() {
     let (engine, mock, tablet) = activated_with_a_tablet().await;
@@ -295,7 +343,9 @@ pub(super) async fn a_preview_shows_a_group_created_and_one_deleted() {
             _ => None,
         })
         .collect();
-    assert_eq!(groups, [("1".into(), Some("Kids".into()), None), ("2".into(), None, Some("Guests".into()))]);
+    // Home changes too: it may connect to every group.
+    let home = ("home".into(), Some("Home".into()), Some("Home".into()));
+    assert_eq!(groups, [home, ("1".into(), Some("Kids".into()), None), ("2".into(), None, Some("Guests".into()))]);
     assert_eq!(
         preview.status.summary.as_deref(),
         Some("Deleted access group \"Kids\"; Created access group \"Guests\"")

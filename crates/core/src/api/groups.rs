@@ -31,9 +31,9 @@ pub struct GroupList {
 }
 
 /// A new access group of the owner's own: its `spec`, which needs a name, and may give anything else a
-/// change to a group may (its management access, its subnet and VLAN ID, a pause, its icon). What it leaves out
-/// is a household group's: no management access, not paused, and a subnet and VLAN ID the appliance
-/// picks.
+/// change to a group may (what it may connect to, its subnet and VLAN ID, a pause, its icon). What it leaves
+/// out: it may connect to the internet but to no other group nor to the management, it isn't paused, and the
+/// appliance picks its subnet and VLAN ID.
 #[derive(Debug, Deserialize, utoipa::ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewGroup {
@@ -67,7 +67,8 @@ async fn list_groups(State(engine): State<Arc<Engine>>) -> Result<Json<GroupList
 /// Create an access group of the owner's own. It gets an id of the appliance's own (`1`, `2`, … in
 /// the order groups are made, never one a deleted group had), and a group subnet and VLAN ID picked
 /// as for any group, unless the request gives them. Its devices reach each other and the internet,
-/// with no throttle, and the appliance's management only once its management access is turned on.
+/// with no throttle, and other groups and the appliance's management only as its spec allows. Home may
+/// connect to it (`reaches`) from the start.
 /// It applies at once, and every live subscriber hears it.
 #[utoipa::path(
     post,
@@ -76,7 +77,7 @@ async fn list_groups(State(engine): State<Arc<Engine>>) -> Result<Json<GroupList
     request_body = NewGroup,
     responses(
         (status = 201, description = "The access group, created", body = Group),
-        (status = 422, description = "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)", body = ApiError)
+        (status = 422, description = "It can't be made, such as one with no name or an empty one (`invalid_name`), the name of another group (`name_taken`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole (`black_hole`), or a subnet or VLAN ID that can't be its own (`invalid_subnet`, `subnet_taken`, `invalid_vlan`, `vlan_taken`)", body = ApiError)
     )
 )]
 async fn create_group(
@@ -100,8 +101,9 @@ async fn get_group(State(engine): State<Arc<Engine>>, Path(id): Path<String>) ->
     Ok(Json(engine.group(&GroupId(id))?))
 }
 
-/// Change what people set for an access group, such as its name, or its subnet and VLAN ID. It
-/// applies at once, and every live subscriber hears the group as it is now. Visitors and Untrusted
+/// Change what people set for an access group, such as its name, what it may connect to, or its subnet
+/// and VLAN ID. It applies at once, and every live subscriber hears the group as it is now. What it may no
+/// longer connect to is cut off at once, open connections included. Visitors and Untrusted
 /// keep their names (`status.fixed`): for them only the name they have is taken. A new subnet moves
 /// the group's devices to it: a device alone on one of the box's ports at once, any other at its next
 /// renewal.
@@ -114,7 +116,7 @@ async fn get_group(State(engine): State<Arc<Engine>>, Path(id): Path<String>) ->
     responses(
         (status = 200, description = "The access group, changed", body = Group),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)", body = ApiError)
     )
 )]
 async fn update_group(

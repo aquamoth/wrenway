@@ -90,7 +90,7 @@ pub(super) fn rename(name: &str) -> DeviceSpecPatch {
 }
 
 /// The built-in groups that route, each with these hardware addresses in it, as the HAL gets
-/// them: Home reaches itself, the management, the internet and the Infrastructure network; Visitors
+/// them: Home reaches every group, the management, the internet and the Infrastructure network; Visitors
 /// and Untrusted only the internet; then the Infrastructure network, empty, with the internet.
 pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Vec<AccessGroup> {
     let group = |id: &str, devices: &[&str], reaches: &[&str], management| AccessGroup {
@@ -103,7 +103,7 @@ pub(super) fn routed(home: &[&str], visitors: &[&str], untrusted: &[&str]) -> Ve
         sites: false,
     };
     vec![
-        group("home", home, &["home", "infrastructure"], true),
+        group("home", home, &["home", "untrusted", "visitors", "infrastructure"], true),
         group("visitors", visitors, &[], false),
         group("untrusted", untrusted, &[], false),
         group("infrastructure", &[], &[], false),

@@ -22,9 +22,10 @@ async fn activated(bed: &Testbed) -> Arc<Engine> {
     engine
 }
 
+/// Turns the management access of a group on or off: Visitors', since Home's is the last there is.
 async fn management(engine: &Engine, on: bool) {
     let patch = GroupSpecPatch { management: Some(on), ..Default::default() };
-    engine.update_group(&GroupId::home(), &patch, owner(), None).await.unwrap();
+    engine.update_group(&GroupId::visitors(), &patch, owner(), None).await.unwrap();
 }
 
 #[tokio::test]
@@ -32,7 +33,7 @@ async fn the_hal_can_tell_time_but_cannot_apply_the_new_management_rule() {
     let bed = Testbed::start().await;
     let engine = activated(&bed).await;
     bed.firewall_tool_available(false).await;
-    management(&engine, false).await;
+    management(&engine, true).await;
     bed.firewall_tool_available(true).await;
     let window = engine.confirm_window().unwrap().unwrap();
     let result = engine.confirm(window.id, window.id, owner()).await;
@@ -49,9 +50,9 @@ async fn the_hal_can_tell_time_but_cannot_apply_the_new_management_rule() {
 async fn a_join_needs_a_fresh_probe_even_when_both_changes_reached_the_hal() {
     let bed = Testbed::start().await;
     let engine = activated(&bed).await;
-    management(&engine, false).await;
-    let window = engine.confirm_window().unwrap().unwrap();
     management(&engine, true).await;
+    let window = engine.confirm_window().unwrap().unwrap();
+    management(&engine, false).await;
     let result = engine.confirm(window.id, window.id, owner()).await;
     assert!(matches!(result, Err(Error::Refused(ref r)) if r.code() == "stale_revision"), "{result:?}");
     let ready = engine.window_for_probe().await.unwrap().unwrap();

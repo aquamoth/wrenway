@@ -14,21 +14,27 @@ const ACCESS: Record<Access, { dot: string; text: string }> = {
   paused: { dot: 'bg-red-500', text: 'Paused' },
 }
 
+/** One whose devices may not reach the internet at all (#454): its schedules, which only turn that off, say nothing more. */
+const NO_INTERNET = { dot: 'bg-slate-400', text: 'No internet' }
+
+const access = (group: Group) => (group.spec.internet || group.status.access === 'paused' ? ACCESS[group.status.access] : NO_INTERNET)
+
 /** The group's access as its dot alone, such as on the choice of a group whose access is stopped. */
 export function AccessDot({ group }: { group: Group }) {
-  const { dot, text } = ACCESS[group.status.access]
+  const { dot, text } = access(group)
   return <span role="img" aria-label={text} className={cx('size-2.5 shrink-0 rounded-full', dot)} />
 }
 
 /** The group's access as a dot and its words, such as under its name on the Family tab. */
 export function AccessLine({ group }: { group: Group }) {
   const schedules = useSchedules()
-  const { dot, text } = ACCESS[group.status.access]
+  const { dot, text } = access(group)
   const name = (block: Block) => schedules?.find((s) => s.id === block.schedule)?.spec.name ?? 'Schedule'
-  const { access, limited_by: limitedBy, next_block: next } = group.status
+  const { access: state, limited_by: limitedBy, next_block: next } = group.status
   const block =
-    access === 'limited' && limitedBy ? `${name(limitedBy)} until ${when(limitedBy.end)}`
-    : access === 'free' && next ? `${name(next)} ${when(next.start)}`
+    !group.spec.internet ? null
+    : state === 'limited' && limitedBy ? `${name(limitedBy)} until ${when(limitedBy.end)}`
+    : state === 'free' && next ? `${name(next)} ${when(next.start)}`
     : null
   return (
     <span className="flex items-center gap-2 text-sm">

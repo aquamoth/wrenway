@@ -1,5 +1,5 @@
 //! An access group the owner created (#222), with the areas the core works out for it: its devices
-//! get addresses in its subnet and its rules (they reach each other and the internet, not Home, and
+//! get addresses in its subnet and its rules (they reach each other and the internet, not Home, whose reach them, and
 //! not the management), and once it is deleted they follow the group the owner moved them to. The
 //! areas come from the core's own changeset and derivation, so this is what the core hands a HAL.
 
@@ -125,9 +125,19 @@ async fn a_new_groups_devices_get_its_subnet_reach_each_other_and_the_internet_n
         .await;
     assert_eq!(
         answered,
-        [true, true, false, false, false],
-        "the internet and its group-mate, not Home, not the management; and Home doesn't reach it"
+        [true, true, false, false, true],
+        "the internet and its group-mate, not Home, not the management; and Home reaches it"
     );
+
+    // The owner turns it round: the new group may connect to Home, and Home to nobody.
+    let connects =
+        |to: &[GroupId]| GroupSpecPatch { reaches: Some(to.iter().cloned().collect()), ..Default::default() };
+    let turned = made(&state, &seen, Operation::UpdateGroup { id: GroupId::home(), spec: connects(&[]) });
+    let turned = made(&turned, &seen, Operation::UpdateGroup { id: kids.clone(), spec: connects(&[GroupId::home()]) });
+    hand(&core, &turned, &seen).await;
+    let answered =
+        bed.answered(&[(&tablet, tcp(format!("{phones}:22"))), (&phone, tcp(format!("{tablets}:22")))]).await;
+    assert_eq!(answered, [true, false], "as the owner said");
 
     // Deleted, with its devices moved to Visitors: they follow when they ask again, behind Visitors' rules.
     let deleted = made(&state, &seen, Operation::DeleteGroup { id: kids, devices_to: GroupId::visitors() });
@@ -173,6 +183,10 @@ async fn moving_to_untrusted_cuts_management_before_renewal_behind_a_plain_switc
 
     hand(&core, &place(&home, "1", GroupId::untrusted()), &seen).await;
     assert_eq!(bed.address(&phone).await, Some(address));
-    assert_eq!(bed.answered(&probes).await, [false, true, false, false], "only DNS remains reachable");
+    assert_eq!(
+        bed.answered(&probes).await,
+        [false, true, false, true],
+        "only DNS remains reachable, and Home reaches it"
+    );
     assert!(session.exchange("after").await.is_err(), "the open management session is cut");
 }

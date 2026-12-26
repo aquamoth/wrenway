@@ -30,7 +30,7 @@ pub use anomalies::{AnomalyKey, AnomalyKind};
 pub use country::{Country, check_country, countries, country_name, suggested_country};
 pub use devices::{DeviceId, DeviceSpec, DeviceSpecPatch};
 pub use firmware::{FirmwareSpec, FirmwareSpecPatch, Ring};
-pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit, Reach};
+pub use groups::{GroupId, GroupSpec, GroupSpecPatch, RateLimit};
 pub use infrastructure::{
     InfrastructureId, InfrastructureIntent, InfrastructureKind, InfrastructureSpec, InfrastructureSpecPatch, ItemPort,
 };
@@ -258,6 +258,25 @@ impl Done {
         Done {
             first: format!("Turned {word} management access for {item}"),
             then: format!("turned {word} its management access"),
+        }
+    }
+
+    /// `item`'s devices may reach the internet, or no longer.
+    fn internet(item: &str, on: bool) -> Done {
+        let word = if on { "on" } else { "off" };
+        Done { first: format!("Turned {word} the internet for {item}"), then: format!("turned {word} its internet") }
+    }
+
+    /// `item`'s devices may open connections to those of `groups`, by name, or no longer.
+    fn connects(item: &str, groups: &str, on: bool) -> Done {
+        match on {
+            true => {
+                Done { first: format!("Let {item} connect to {groups}"), then: format!("let it connect to {groups}") }
+            }
+            false => Done {
+                first: format!("Stopped {item} connecting to {groups}"),
+                then: format!("stopped it connecting to {groups}"),
+            },
         }
     }
 
