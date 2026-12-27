@@ -50,7 +50,8 @@
 //!   from the openings of its connections, the answers to its lookups and the kernel's byte counts (#390).
 //! - [`disks`]: the box's disks from `lsblk`'s listing, and which one it runs from, for an install.
 //! - [`mdns`]: what the mDNS responder (`wrenway-mdns`) answers: `router.local` and `wrenway.local`
-//!   to each device from the box's address in the device's own subnet.
+//!   to each device from the box's address in the device's own subnet; and [`discovery`]: what it passes
+//!   on between the groups' networks, so that a group finds the devices it may connect to (#454).
 //! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their
 //!   decisions: the request, the tools' arguments, the phases as the unit's status, the staging tree.
 //! - [`plugins`]: what the HAL, its program for the plugins (`wrenway-plugins`) and their units agree on,
@@ -92,7 +93,7 @@
 //! - `plugin_store`: the plugins on `/var`: a plugin file unpacked there, a version checked again or
 //!   listed, and a plugin erased (Linux).
 //! - The install program, `wrenway-install` (`src/bin/`): the install itself, in the image's unit.
-//! - The mDNS responder, `wrenway-mdns` (`src/bin/`): its socket, in the image's unit, unprivileged.
+//! - The mDNS responder, `wrenway-mdns` (`src/bin/`): its sockets, in the image's unit, unprivileged.
 //! - The plugins' program, `wrenway-plugins` (`src/bin/`): the one that writes their store, in the
 //!   image's unit.
 //!
@@ -104,6 +105,7 @@ pub mod bpf;
 pub mod bus;
 pub mod clock;
 pub mod converge;
+pub mod discovery;
 pub mod disks;
 pub mod drift;
 pub mod dropped_vlans;

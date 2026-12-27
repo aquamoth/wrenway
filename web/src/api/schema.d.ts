@@ -1442,8 +1442,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change which releases the router follows (`ring`), and whether it and its plugins update by themselves
-         *     at night (`automatic`). The router never goes to an older version by itself: following releases that
+         * Change which releases the router follows (`ring`), whether it and its plugins update by themselves
+         *     (`automatic`), and from what time of day (`time`). The router never goes to an older version by itself: following releases that
          *     are behind the version running, it waits for a newer one. From Activate on it is a revision. Only the
          *     root account may.
          */
@@ -1697,6 +1697,31 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/system/time-zone": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read the time zone the appliance tells the time of day in, and those there are to choose from. It is
+         *     the browser's that saved the admin password, until the root account chooses another; null when none is
+         *     known, and the appliance then tells the time in UTC.
+         */
+        get: operations["get_time_zone"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Change the time zone the appliance tells the time of day in: schedules, usage and automatic updates
+         *     follow it from now on. From Activate on it is a revision. Only the root account may.
+         */
+        patch: operations["update_time_zone"];
         trace?: never;
     };
     "/api/v1/traffic": {
@@ -3080,6 +3105,11 @@ export interface components {
             before: components["schemas"]["FirmwareSpec"];
             /** @enum {string} */
             resource: "firmware";
+        } | {
+            after: components["schemas"]["TimeZoneSpec"];
+            before: components["schemas"]["TimeZoneSpec"];
+            /** @enum {string} */
+            resource: "time_zone";
         };
         /** @description One of a service's domains, and its part of what the service carried. */
         DomainUsed: {
@@ -3114,21 +3144,38 @@ export interface components {
             spec: components["schemas"]["FirmwareSpec"];
             status: components["schemas"]["FirmwareStatus"];
         };
-        /** @description What people set for the router's versions: which releases it follows, and whether it updates itself. */
+        /**
+         * @description What people set for the router's versions: which releases it follows, and whether and when it updates
+         *     itself.
+         */
         FirmwareSpec: {
             /**
-             * @description Whether the router and its plugins update by themselves, at night. On until the owner turns it
-             *     off.
+             * @description Whether the router and its plugins update by themselves, from `time` on. On until the owner turns
+             *     it off.
              */
             automatic?: boolean;
             /** @description Which releases the router follows. */
             ring?: components["schemas"]["Ring"];
+            /**
+             * @description The time of day from which they do, for two hours, as `HH:MM` on a 24-hour clock, by the clocks at
+             *     home (the appliance's time zone). Left out while it is 03:00, as it is until the owner chooses
+             *     another.
+             * @default 03:00
+             * @example 03:00
+             */
+            time: string;
         };
         /** @description A change to it, as a client writes it. A field left out stays as it is. */
         FirmwareSpecPatch: {
-            /** @description Whether the router and its plugins update by themselves, at night. */
+            /** @description Whether the router and its plugins update by themselves, from `time` on. */
             automatic?: boolean | null;
             ring?: components["schemas"]["Ring"] | null;
+            /**
+             * @description The time of day from which they do, as `HH:MM` on a 24-hour clock, by the clocks at home. An
+             *     update never begins because of the change: a time already past today counts from tomorrow on.
+             * @example 03:00
+             */
+            time?: string | null;
         };
         /** @description What the box runs and could run, as its HAL tells it now. Only the appliance writes it. */
         FirmwareStatus: {
@@ -3271,6 +3318,14 @@ export interface components {
              */
             count_sites: boolean;
             /**
+             * Format: int32
+             * @description The most each of its devices may receive from the internet, in kilobits per second. Left out
+             *     while that isn't limited, as it is until someone limits it. It limits neither what a device sends
+             *     nor what it receives from other devices at home.
+             * @example 20000
+             */
+            download_limit_kbps?: number | null;
+            /**
              * @description The icon it shows, by name: `tabler:` and the name of one of Tabler Icons' outline icons, such
              *     as `tabler:luggage`, or `upload:` and the hash of an image uploaded to `POST /icons`. Left out,
              *     the web UI shows its built-in look.
@@ -3322,6 +3377,14 @@ export interface components {
             subnet?: string | null;
             /**
              * Format: int32
+             * @description The most each of its devices may send to the internet, in kilobits per second. Left out while
+             *     that isn't limited, as it is until someone limits it. It limits neither what a device receives
+             *     nor what it sends to other devices at home.
+             * @example 5000
+             */
+            upload_limit_kbps?: number | null;
+            /**
+             * Format: int32
              * @description Its group VLAN's ID, technical: the VLAN that carries its devices behind a reported or
              *     adopted switch or access point. The appliance picks it by itself: 10, 20, 30 and on, in the
              *     order the groups came, never 1 (the LAN subnet's, untagged). People may change it, to fit a
@@ -3338,6 +3401,15 @@ export interface components {
              *     reaches nothing.
              */
             count_sites?: boolean | null;
+            /**
+             * Format: int64
+             * @description A new limit on what each of the group's devices may receive from the internet, in kilobits per
+             *     second, from 100 to 10000000 (refused with `invalid_download_limit` otherwise); `null` takes the
+             *     limit away. Neither Untrusted, which has the appliance's own limit (`fixed_group`), nor the Black
+             *     hole, which reaches nothing (`black_hole`), takes one.
+             * @example 20000
+             */
+            download_limit_kbps?: number | null;
             /**
              * @description A new icon, by name: `tabler:` and the name of one of Tabler Icons' outline icons (lowercase
              *     letters and digits, with single dashes between them), such as `tabler:luggage`, 64 characters
@@ -3390,6 +3462,15 @@ export interface components {
              * @example 192.168.50.0/24
              */
             subnet?: string | null;
+            /**
+             * Format: int64
+             * @description A new limit on what each of the group's devices may send to the internet, in kilobits per second,
+             *     from 100 to 10000000 (refused with `invalid_upload_limit` otherwise); `null` takes the limit
+             *     away. Neither Untrusted, which has the appliance's own limit (`fixed_group`), nor the Black hole,
+             *     which reaches nothing (`black_hole`), takes one.
+             * @example 5000
+             */
+            upload_limit_kbps?: number | null;
             /**
              * Format: int64
              * @description A new group VLAN ID, technical: from 2 to 4094 (1 is the LAN's, untagged), and no other
@@ -4247,6 +4328,10 @@ export interface components {
             /** @enum {string} */
             op: "update_firmware";
             spec: components["schemas"]["FirmwareSpecPatch"];
+        } | {
+            /** @enum {string} */
+            op: "update_time_zone";
+            spec: components["schemas"]["TimeZoneSpecPatch"];
         };
         /** @description The other slot: the version it holds and what it is to the box. */
         OtherSlot: {
@@ -5353,6 +5438,46 @@ export interface components {
              * @example 0.1.0
              */
             version: string;
+        };
+        /**
+         * @description The time zone the appliance tells the time of day in: when schedules run, which day usage counts
+         *     for, and when the router updates itself. There is one, so it has no id, at its own path.
+         */
+        TimeZone: {
+            spec: components["schemas"]["TimeZoneSpec"];
+            status: components["schemas"]["TimeZoneStatus"];
+        };
+        /** @description What people set for the time of day: the time zone the clocks at home are in. */
+        TimeZoneSpec: {
+            /**
+             * @description Its IANA name. Null while none is known: the appliance then tells the time in UTC.
+             * @example America/New_York
+             */
+            name?: string | null;
+        };
+        /** @description A change to it, as a client writes it. */
+        TimeZoneSpecPatch: {
+            /**
+             * @description Its IANA name, one the appliance knows (refused with `unknown_time_zone` otherwise).
+             * @example America/New_York
+             */
+            name: string;
+        };
+        /** @description What the appliance knows of time zones. */
+        TimeZoneStatus: {
+            /**
+             * @description Those there are to choose from, by their IANA names, in order.
+             * @example [
+             *       "Africa/Nairobi",
+             *       "America/New_York",
+             *       "UTC"
+             *     ]
+             */
+            zones: string[];
+        };
+        /** @description A change to the time zone. */
+        TimeZoneUpdate: {
+            spec: components["schemas"]["TimeZoneSpecPatch"];
         };
         /**
          * @description What can be subscribed to.
@@ -9544,6 +9669,76 @@ export interface operations {
             };
             /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    get_time_zone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeZone"];
+                };
+            };
+        };
+    };
+    update_time_zone: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TimeZoneUpdate"];
+            };
+        };
+        responses: {
+            /** @description The time zone, as `GET` answers it */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TimeZone"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The appliance knows no such time zone (`unknown_time_zone`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };

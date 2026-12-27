@@ -6,8 +6,10 @@ use crate::{
     state::State,
 };
 
-/// The rate limits area: every access group whose devices are throttled (see
-/// [`crate::state::GroupId::rate_limit`]), with its limit and who is in it. So far that is Untrusted alone.
+/// The rate limits area: every access group whose devices are limited, with its limit and who is in
+/// it: Untrusted, throttled both ways ([`crate::state::GroupId::rate_limit`]), and each group whose
+/// downloads or uploads the owner limited ([`crate::state::GroupSpec::download_limit_kbps`], #472, and
+/// [`crate::state::GroupSpec::upload_limit_kbps`], #454).
 ///
 /// Devices, switches and access points are placed as the reachability area places them (see
 /// `placed_in`): until Activate every one is in the setup group but the device driving setup, which
@@ -23,13 +25,17 @@ pub fn rate_limits(state: &State, seen: &[SeenDevice], infrastructure: &[SeenInf
         .group_ids()
         .into_iter()
         .filter_map(|id| {
-            let limit = id.rate_limit()?;
-            Some(GroupRateLimit {
-                devices: vec![],
-                download_kbps: limit.download_kbps,
-                upload_kbps: limit.upload_kbps,
-                id: id.0,
-            })
+            let (download_kbps, upload_kbps) = match id.rate_limit() {
+                Some(limit) => (Some(limit.download_kbps), Some(limit.upload_kbps)),
+                None => {
+                    let spec = state.groups.get(&id)?;
+                    (spec.download_limit_kbps, spec.upload_limit_kbps)
+                }
+            };
+            if download_kbps.is_none() && upload_kbps.is_none() {
+                return None;
+            }
+            Some(GroupRateLimit { devices: vec![], download_kbps, upload_kbps, id: id.0 })
         })
         .collect();
     for seen in seen {
@@ -63,6 +69,7 @@ mod tests {
             ip_address: None,
             hostname: None,
             first_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
+            first_leased: None,
             last_seen: "2030-01-01T00:00:00Z".parse().unwrap(),
             generation: 0,
             told: Default::default(),
@@ -81,10 +88,47 @@ mod tests {
             groups: vec![GroupRateLimit {
                 id: "untrusted".into(),
                 devices: devices.iter().map(|d| d.to_string()).collect(),
-                download_kbps: 1000,
-                upload_kbps: 1000,
+                download_kbps: Some(1000),
+                upload_kbps: Some(1000),
             }],
         }
+    }
+
+    #[test]
+    fn a_group_the_owner_limited_is_listed_with_its_devices_and_only_the_limits_it_has() {
+        let mut state = State { activated: true, ..State::default() };
+        let things = GroupId::own(1);
+        let spec = crate::state::GroupSpec {
+            name: "Things".into(),
+            download_limit_kbps: Some(20_000),
+            upload_limit_kbps: Some(5000),
+            ..GroupId::visitors().default_spec().unwrap()
+        };
+        state.groups.insert(things.clone(), spec);
+        placed(&mut state, "1", things.clone());
+        placed(&mut state, "2", GroupId::home());
+        let devices = [seen("1", &["02:00:00:00:00:01"]), seen("2", &["02:00:00:00:00:02"])];
+        let limited = |download_kbps, upload_kbps| GroupRateLimit {
+            id: "1".into(),
+            devices: vec!["02:00:00:00:00:01".into()],
+            download_kbps,
+            upload_kbps,
+        };
+
+        let first = rate_limits(&state, &devices, &[]);
+        let mut changed = |download, upload| {
+            let spec = state.groups.get_mut(&things).unwrap();
+            (spec.download_limit_kbps, spec.upload_limit_kbps) = (download, upload);
+            rate_limits(&state, &devices, &[])
+        };
+        let up_alone = changed(None, Some(300));
+        let down_alone = changed(Some(300), None);
+        let removed = changed(None, None);
+
+        assert_eq!(first.groups, [vec![limited(Some(20_000), Some(5000))], untrusted(&[]).groups].concat());
+        assert_eq!(up_alone.groups[0], limited(None, Some(300)));
+        assert_eq!(down_alone.groups[0], limited(Some(300), None));
+        assert_eq!(removed, untrusted(&[]));
     }
 
     #[test]

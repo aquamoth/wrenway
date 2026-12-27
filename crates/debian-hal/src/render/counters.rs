@@ -26,7 +26,7 @@
 //! and one on a group VLAN counts in the VLAN's group.
 //!
 //! **Nobody lists the devices**: a packet from an address not counted yet adds it. The converger and
-//! the readback leave the elements alone ([`super::nftables::Table::counted`]), and loading the rules
+//! the readback leave the elements alone ([`super::nftables::Table::filled`]), and loading the rules
 //! again keeps them, so the counts run on until the box restarts.
 //!
 //! The upload is counted before the WAN port's rate limit, whose drops count too (no hook after it
@@ -48,9 +48,9 @@ pub const UP: &str = "counted_up";
 /// The set for what they receive.
 pub const DOWN: &str = "counted_down";
 
-/// The mark of a packet routed in from the WAN port, from `forward` to the bridge's `output`: apart
-/// from the marks of the rate limits' classes ([`super::rate_limits::class_mark`]).
-const FROM_THE_WAN: u32 = 0x2_0000;
+/// The mark of a packet routed in from the WAN port, from `forward` to the bridge's `output`, by which
+/// the rate limits know a download too ([`super::rate_limits`]): apart from the marks of the rate limits' classes ([`super::rate_limits::class_mark`]).
+pub(super) const FROM_THE_WAN: u32 = 0x2_0000;
 
 /// The most devices each set counts, a device in two groups twice.
 pub const MOST_COUNTED: u32 = 4096;
@@ -174,7 +174,7 @@ mod tests {
     }
 
     fn rendered(wan: Option<&str>) -> Ruleset {
-        ruleset(wan, &LanSide { vlans: vec![(10, "home".into())] }, &reachability()).unwrap()
+        ruleset(wan, &LanSide { vlans: vec![(10, "home".into())], ..Default::default() }, &reachability()).unwrap()
     }
 
     fn chain<'a>(ruleset: &'a Ruleset, family: Family, name: &str) -> &'a Chain {
@@ -187,7 +187,7 @@ mod tests {
         let ruleset = rendered(Some("wp1"));
         let rules = ruleset.tables.iter().flat_map(|t| &t.chains).flat_map(|c| &c.rules);
 
-        let counting: Vec<_> = rules.filter(|r| r.iter().any(|e| e.get("set").is_some())).collect();
+        let counting: Vec<_> = rules.filter(|r| r.iter().any(|e| e["set"]["op"] == "add")).collect();
 
         assert_eq!(counting.len(), 2);
         for rule in counting {
@@ -221,7 +221,7 @@ mod tests {
 
         let forward = &chain(&ruleset, Family::Inet, "forward").rules;
         assert!(!forward.iter().any(|r| r.contains(&count_and_accept())));
-        assert_eq!(ruleset.counted(), rendered(Some("wp1")).counted());
+        assert_eq!(ruleset.filled(), rendered(Some("wp1")).filled());
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // One access group in a bottom sheet, grown from the group page of prototype/daily-phone-ui (variant
 // A): its head (its icon, which opens the icon picker, and its name, renamed in place unless the appliance keeps the name fixed), its pause
-// button, a word on what the group is for, a row with its traffic now, which opens its traffic (#386), one with the sites used the longest today, which opens them (#390), a row for each plugin that filters it (#383), what it may connect to (#454), its devices, each opening its own sheet over this one, and
+// button, a word on what the group is for, a row with its traffic now, which opens its traffic (#386), one with the sites used the longest today, which opens them (#390), a row for each plugin that filters it (#383), what it may connect to and how fast its devices may download and upload (#472, #454), its devices, each opening its own sheet over this one, and
 // its technical details behind a disclosure (its subnet and VLAN ID, edited in place, to fit a network
 // or a switch already set up). A group the owner created has Delete group in its action bar, which asks
 // where its devices go in a confirmation dialog before it deletes the group (./DeleteGroupDialog.tsx).
@@ -48,6 +48,8 @@ export function GroupSheet({ id, open, onClose }: SheetProps & { id: string }) {
       <GroupFilters group={group} />
       <GroupSchedules group={group} />
       <GroupConnections group={group} />
+      <GroupLimit group={group} what="download" />
+      <GroupLimit group={group} what="upload" />
       <GroupDevices group={group} />
       <GroupTechnical group={group} />
       <DeleteGroupDialog id={group.id} name={group.spec.name} open={deleting} onCancel={() => setDeleting(false)} onCloseSheet={onClose} />
@@ -93,6 +95,38 @@ function GroupAbout({ group }: { group: Group }) {
       {about}
       {group.status.fixed && ' Built in: its name is fixed.'}
     </p>
+  )
+}
+
+/** The groups whose speed isn't the owner's to limit: Untrusted keeps its throttle, and the Black hole reaches nothing. */
+const LIMITED_ALREADY = ['untrusted', 'black_hole']
+
+/** The two limits. `refused` is the appliance's words for one that isn't a limit (`invalid_download_limit` and
+ *  `invalid_upload_limit`, crates/core/src/state/groups.rs): keep the two in step. */
+const LIMITS = {
+  download: { label: 'Download limit', field: 'download_limit_kbps', refused: 'A download limit is from 0.1 to 10000 Mbit/s.' },
+  upload: { label: 'Upload limit', field: 'upload_limit_kbps', refused: 'An upload limit is from 0.1 to 10000 Mbit/s.' },
+} as const
+
+/** The most each of the group's devices may download from the internet, or upload to it; empty, that isn't limited. */
+function GroupLimit({ group: { id, spec }, what }: { group: Group; what: keyof typeof LIMITS }) {
+  if (LIMITED_ALREADY.includes(id)) return null
+  const { label, field, refused } = LIMITS[what]
+  const save = async (text: string) => {
+    const mbps = Number(text.replace(',', '.'))
+    // Only a number reaches the appliance, which says which ones it takes.
+    if (!Number.isFinite(mbps) || mbps < 0) {
+      refuse(refused)
+      return false
+    }
+    const kbps = text === '' ? null : Math.round(mbps * 1000)
+    return !(await write(api.PATCH('/api/v1/groups/{id}', { params: { path: { id } }, body: { spec: { [field]: kbps } } }))).refusal
+  }
+  const kbps = spec[field]
+  return (
+    <Section title={label}>
+      <InlineField label={label} value={kbps == null ? '' : String(kbps / 1000)} save={save} optional whole inputMode="decimal" placeholder="None" unit="Mbit/s per device" />
+    </Section>
   )
 }
 

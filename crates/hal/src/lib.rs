@@ -42,6 +42,9 @@
 //!   VLAN, never on the WAN: each device from the appliance's address in the device's own subnet,
 //!   with that address alone, since a device takes an mDNS answer only from an address in its own
 //!   subnet.
+//! - **A group finds the devices of the groups it reaches** ([`Reachability`]), whatever subnet or VLAN
+//!   they are on: the HAL passes mDNS and SSDP searches on to those groups, and what a group's
+//!   devices tell on to the groups that reach it. No other group hears either.
 //! - **RADIUS reaches the appliance from the LAN untagged** (UDP 1812), where the switches and access
 //!   points are: the RADIUS server answers only the clients the RADIUS area names ([`Radius`]).
 //! - **On a group VLAN, DNS to the appliance lands on its address there**, whichever of its
@@ -111,7 +114,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 58;
+pub const CONTRACT_VERSION: u32 = 59;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

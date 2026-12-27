@@ -259,7 +259,9 @@ async fn a_plugin_taken_off_the_list_keeps_what_it_stored_and_one_erased_doesnt(
     let core = bed.core();
     core.connect().await.unwrap();
     let file = bed.download("example", &plugin_files::example("1.0.0")).await;
-    hand(&core, 1, vec![run("example", "1.0.0", Some(&file))], PluginActivity::Running).await;
+    let states = hand(&core, 1, vec![run("example", "1.0.0", Some(&file))], PluginActivity::Running).await;
+    // It runs a moment before it has counted its start: only its answer says that it has.
+    assert_eq!(example_says(&bed, &states).await, "Hello! Started once.");
 
     core.apply_plugins(Plugins { serial: 2, ..Plugins::default() }).await.unwrap();
     let states = told(&core, 2, |s| example(s).state == PluginActivity::Stopped).await;

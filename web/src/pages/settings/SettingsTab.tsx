@@ -15,10 +15,11 @@
 //   (system/UpgradePage.tsx). Home says the same in its firmware cards (pages/home/FirmwareCards.tsx),
 //   but for a new release. Then what is set for it (#399): which releases it follows (Stable, Nightly
 //   or Canary), and Automatic updates, for the router, its plugins and the
-//   switches and access points it adopted.
+//   switches and access points it adopted, and while it is on, Update at, the time of day they do (#475).
 // - **The everyday rows** next: Download configuration, Restart, Wi-Fi country on a box with a
 //   radio of its own (#274), Plugins, which opens the list of them (#368, plugins/PluginsSheet.tsx; not on
-//   a router that takes none: one on the stick, or a small box), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,
+//   a router that takes none: one on the stick, or a small box), Time zone, the router's, which everything told by the time of day
+//   goes by (#475, system/TimeZoneField.tsx), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,
 //   ui/trafficUnit.ts).
 // - **The danger zone** last, a card outlined red that says what installing, restoring and a factory
 //   reset erase or replace before anything is tapped, with a red row for each: Install on this box
@@ -40,9 +41,11 @@ import { useLive } from '../../api/live'
 import { PluginsSheet } from '../../plugins/PluginsSheet'
 import { PLUGIN_ICON } from '../../plugins/stage'
 import { useOpenSheet } from '../../ui/sheets'
-import { AutomaticUpdates } from '../../system/AutomaticUpdates'
+import { AutomaticUpdates, UpdateTime } from '../../system/AutomaticUpdates'
 import { REFUSED, releasesLine, useFirmware, type FirmwareSpec, type Ring } from '../../system/firmware'
 import { useSystem } from '../../system/install'
+import { useTimeZone } from '../../system/timeZone'
+import { TimeZoneField } from '../../system/TimeZoneField'
 import { cx } from '../../ui/cx'
 import { usePending } from '../../ui/pending'
 import { Segmented } from '../../ui/Segmented'
@@ -129,6 +132,12 @@ function FirmwareRows({ version: told, plugins }: { version?: string; plugins: b
           <AutomaticUpdates spec={spec} save={save} />
         </li>
       )}
+      {(firmware?.upgradeable || plugins) && spec?.automatic && (
+        <li className="flex min-h-14 items-center gap-3 py-2">
+          <span className="w-8" aria-hidden="true" />
+          <UpdateTime spec={spec} save={save} />
+        </li>
+      )}
     </Rows>
   )
 }
@@ -149,6 +158,18 @@ function RingRow({ ring, save }: { ring: Ring; save: (change: Partial<FirmwareSp
         <div id={label} className="mb-2 font-medium">Releases</div>
         <Segmented aria-labelledby={label} options={RING_NAMES} value={RING_NAMES.find((name) => RINGS[name] === chosen) ?? 'Stable'} hint={hint} onChange={(name) => step(() => RINGS[name])} />
       </div>
+    </li>
+  )
+}
+
+/** The router's time zone: a picker, saved as it is chosen. */
+function TimeZoneRow() {
+  const { timeZone, save } = useTimeZone()
+  if (!timeZone) return null
+  return (
+    <li className="flex min-h-14 items-center gap-3 py-2">
+      <span className="w-8 text-center text-2xl" aria-hidden="true">{ICON.timeZone}</span>
+      <TimeZoneField timeZone={timeZone} save={save} />
     </li>
   )
 }
@@ -187,6 +208,7 @@ export function SettingsTab() {
         <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />
         {radio && <ActionRow icon={ICON.country} label="Wi-Fi country" onOpen={() => openSheet((sheet) => <CountrySheet {...sheet} />)} />}
         {plugins && <ActionRow icon={PLUGIN_ICON} label="Plugins" onOpen={() => openSheet((sheet) => <PluginsSheet {...sheet} />)} />}
+        <TimeZoneRow />
         <TrafficUnitRow />
       </Rows>
       <section aria-labelledby={heading} className="mt-8 rounded-2xl bg-white p-4 shadow-sm ring-2 ring-red-500">

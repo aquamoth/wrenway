@@ -484,7 +484,7 @@ impl Hal for DebianHal {
         for address in newly {
             wifi::drop_station(&self.sysfs, &address).await;
         }
-        Ok(())
+        self.converge_discovery(&mut areas).await
     }
 
     /// Converges the shaping (each throttled device's class on the LAN bridge and the WAN port) and

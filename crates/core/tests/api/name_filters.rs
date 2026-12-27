@@ -307,6 +307,8 @@ async fn the_newer_lists_of_a_night_are_handed_over_together() {
     }
     assert_eq!(handed(), before, "the others are still to come");
     std::io::Write::write_all(&mut held, b"b.example.com\n").unwrap();
+    // Let go only once it was read: a pipe opened after that would wait for good.
+    eventually("the second to be read", || rustix::io::ioctl_fionread(&held).unwrap() == 0).await;
     drop(held);
 
     refused(&core, "visitors", "a.example.com").await;

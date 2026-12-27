@@ -18,8 +18,10 @@ const sheet = (page: Page) => page.getByRole('dialog', { name: 'Wi-Fi' })
 async function withWifi(testbed: Testbed): Promise<Page> {
   await testbed.start()
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
-  await testbed.activate()
   const ap = await testbed.found('attic-ap')
+  // Brought in before Activate: after it, bringing it in is a revision of its own.
+  await expect.poll(async () => ((await testbed.get('/api/v1/wifi')).body as Partial<Wifi> | null)?.spec, { message: 'the Wi-Fi is brought in' }).toBeTruthy()
+  await testbed.activate()
   await testbed.setUpByHand(ap.id)
   expect((await testbed.request('POST', `/api/v1/infrastructure/${ap.id}/check`)).status).toBe(200)
   return testbed.phone({ signedIn: true })
@@ -217,9 +219,10 @@ test('an access point adopted after Activate is adopted once the Wi-Fi runs on i
 
   // Renamed, it is updated on the access point: under way, in no warning's colour, until it runs.
   expect((await testbed.request('PATCH', '/api/v1/wifi', { spec: { name: 'Attic Loft' } })).status).toBe(200)
-  await expect(wifiOf).toContainText('Wi-FiOn', { timeout: 60_000 })
+  const current = async () => ((await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item).status.adoption.radio.current
+  await expect.poll(current, { timeout: 60_000 }).toBe(true)
+  await expect(wifiOf).toContainText('Wi-FiOn')
   await expect(apSheet.getByText(/Couldn't update the Wi-Fi/)).toHaveCount(0)
-  expect(((await testbed.get(`/api/v1/infrastructure/${ap.id}`)).body as Item).status.adoption.radio.current).toBe(true)
 
   // Unplugged, it says Offline and nothing of its Wi-Fi (#260).
   await testbed.sim('leave', '02:00:00:00:00:61')

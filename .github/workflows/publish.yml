@@ -47,7 +47,8 @@ jobs:
           stable) previous='^v[0-9]+\.[0-9]+\.[0-9]+$' title="Wrenway $version" ;;
           *) echo "::error::not a ring: $RING"; exit 1 ;;
           esac
-          releases=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+          # Not a draft: a run cancelled as it published leaves one, whose tag was never made.
+          releases=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts \
             --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName')
           options=(--title "$title" --generate-notes)
           start=$(printf '%s\n' "$releases" | grep -E -- "$previous" | head -n1 || true)
@@ -65,7 +66,14 @@ jobs:
           canary) pattern='-canary$' keep=1 ;;
           nightly) pattern='-nightly\.[0-9]{8}$' keep=7 ;;
           esac
-          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 \
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft \
+            --jq '.[] | select(.isDraft) | .tagName' |
+            { grep -E -- "$pattern" || true; } |
+            while read -r tag; do
+              echo "Deleting $tag, a draft a cancelled run left"
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --yes
+            done
+          gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --exclude-drafts \
             --json tagName,createdAt --jq 'sort_by(.createdAt) | reverse | .[].tagName' |
             grep -E -- "$pattern" | tail -n +$((keep + 1)) |
             while read -r tag; do

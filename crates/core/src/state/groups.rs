@@ -145,10 +145,11 @@ impl GroupId {
         *self == GroupId::home() || self.is_own()
     }
 
-    /// How fast each of this group's devices may use the internet once the appliance is activated;
-    /// `None` when they aren't limited.
+    /// The appliance's own limit on how fast each of this group's devices may use the internet once the
+    /// appliance is activated; `None` when it has none. (The owner may limit any other group:
+    /// [`GroupSpec::download_limit_kbps`] and [`GroupSpec::upload_limit_kbps`].)
     ///
-    /// Only Untrusted is: a device the appliance doesn't recognise keeps a throttled internet
+    /// Only Untrusted has one: a device the appliance doesn't recognise keeps a throttled internet
     /// connection (`CONTEXT.md`), slow enough that nobody leaves a device there for long, and fast
     /// enough for it to show what it does. Moving the device to another group lifts the throttle.
     pub fn rate_limit(&self) -> Option<RateLimit> {
@@ -215,6 +216,18 @@ pub struct GroupSpec {
     #[serde(default)]
     #[schema(required)]
     pub count_sites: bool,
+    /// The most each of its devices may receive from the internet, in kilobits per second. Left out
+    /// while that isn't limited, as it is until someone limits it. It limits neither what a device sends
+    /// nor what it receives from other devices at home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 20000)]
+    pub download_limit_kbps: Option<u32>,
+    /// The most each of its devices may send to the internet, in kilobits per second. Left out while
+    /// that isn't limited, as it is until someone limits it. It limits neither what a device receives
+    /// nor what it sends to other devices at home.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(example = 5000)]
+    pub upload_limit_kbps: Option<u32>,
 }
 
 impl GroupSpec {
@@ -231,6 +244,8 @@ impl GroupSpec {
             vlan: None,
             icon: None,
             count_sites: false,
+            download_limit_kbps: None,
+            upload_limit_kbps: None,
         }
     }
 }
@@ -259,13 +274,29 @@ pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
         icon: Option<String>,
         #[serde(default)]
         count_sites: bool,
+        #[serde(default)]
+        download_limit_kbps: Option<u32>,
+        #[serde(default)]
+        upload_limit_kbps: Option<u32>,
     }
     let groups = std::collections::BTreeMap::<GroupId, Saved>::deserialize(saved)?;
     let own: Vec<GroupId> = groups.keys().filter(|id| id.is_own()).cloned().collect();
     Ok(groups
         .into_iter()
         .map(|(id, saved)| {
-            let Saved { name, paused, management, internet, reaches, subnet, vlan, icon, count_sites } = saved;
+            let Saved {
+                name,
+                paused,
+                management,
+                internet,
+                reaches,
+                subnet,
+                vlan,
+                icon,
+                count_sites,
+                download_limit_kbps,
+                upload_limit_kbps,
+            } = saved;
             let mut default = id.default_spec().unwrap_or_else(GroupSpec::household);
             if id == GroupId::home() {
                 default.reaches.extend(own.iter().cloned());
@@ -280,6 +311,8 @@ pub(super) fn saved_groups<'de, D: serde::Deserializer<'de>>(
                 vlan,
                 icon,
                 count_sites,
+                download_limit_kbps,
+                upload_limit_kbps,
             };
             (id, spec)
         })
@@ -345,6 +378,20 @@ pub struct GroupSpecPatch {
     /// reaches nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub count_sites: Option<bool>,
+    /// A new limit on what each of the group's devices may receive from the internet, in kilobits per
+    /// second, from 100 to 10000000 (refused with `invalid_download_limit` otherwise); `null` takes the
+    /// limit away. Neither Untrusted, which has the appliance's own limit (`fixed_group`), nor the Black
+    /// hole, which reaches nothing (`black_hole`), takes one.
+    #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, example = 20000, minimum = 100, maximum = 10000000)]
+    pub download_limit_kbps: Option<Option<u64>>,
+    /// A new limit on what each of the group's devices may send to the internet, in kilobits per second,
+    /// from 100 to 10000000 (refused with `invalid_upload_limit` otherwise); `null` takes the limit
+    /// away. Neither Untrusted, which has the appliance's own limit (`fixed_group`), nor the Black hole,
+    /// which reaches nothing (`black_hole`), takes one.
+    #[serde(default, deserialize_with = "super::icons::clearable", skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<u64>, example = 5000, minimum = 100, maximum = 10000000)]
+    pub upload_limit_kbps: Option<Option<u64>>,
 }
 
 impl GroupSpec {
@@ -383,6 +430,12 @@ impl GroupSpec {
         done.extend(icon_done(&item, &before.icon, &self.icon));
         if self.count_sites != before.count_sites {
             done.push(Done::time_per_site(&item, self.count_sites));
+        }
+        if self.download_limit_kbps != before.download_limit_kbps {
+            done.push(Done::speed_limit(&item, "download limit", self.download_limit_kbps));
+        }
+        if self.upload_limit_kbps != before.upload_limit_kbps {
+            done.push(Done::speed_limit(&item, "upload limit", self.upload_limit_kbps));
         }
         // The engine saves no change that changes nothing, so this fallback is never a revision's.
         Done::summary(&done).unwrap_or_else(|| format!("Changed {item}"))
@@ -453,6 +506,25 @@ impl GroupSpecPatch {
             }
             spec.count_sites = count_sites;
         }
+        for (change, limit, new) in [
+            (self.download_limit_kbps, &DOWNLOAD_LIMIT, &mut spec.download_limit_kbps),
+            (self.upload_limit_kbps, &UPLOAD_LIMIT, &mut spec.upload_limit_kbps),
+        ] {
+            let Some(change) = change else { continue };
+            if change.is_some() && black_hole {
+                return Err(Refusal::invalid(
+                    "black_hole",
+                    format!("{} reaches nothing: it has no {} to limit.", spec.name, limit.what),
+                ));
+            }
+            if change.is_some() && id.rate_limit().is_some() {
+                return Err(Refusal::invalid(
+                    "fixed_group",
+                    format!("{} is built in: it keeps its own limit.", spec.name),
+                ));
+            }
+            *new = change.map(|kbps| limit.checked(kbps)).transpose()?;
+        }
         Ok(spec)
     }
 }
@@ -486,7 +558,33 @@ fn group_vlan(vlan: u64) -> Result<u16, Refusal> {
     }
 }
 
-/// How fast each device of an access group may use the internet.
+/// A limit the owner may set on what each device of a group receives from the internet, or sends to it.
+struct OwnersLimit {
+    /// What it limits, as a refusal names it.
+    what: &'static str,
+    /// Why one is refused, as a code and in words.
+    refused: (&'static str, &'static str),
+}
+
+const DOWNLOAD_LIMIT: OwnersLimit = OwnersLimit {
+    what: "downloads",
+    refused: ("invalid_download_limit", "A download limit is from 0.1 to 10000 Mbit/s."),
+};
+const UPLOAD_LIMIT: OwnersLimit =
+    OwnersLimit { what: "uploads", refused: ("invalid_upload_limit", "An upload limit is from 0.1 to 10000 Mbit/s.") };
+
+impl OwnersLimit {
+    /// `kbps` as such a limit, or why it can't be: from 0.1 Mbit/s, under which hardly anything works,
+    /// to 10 Gbit/s, over any port's speed.
+    fn checked(&self, kbps: u64) -> Result<u32, Refusal> {
+        match kbps {
+            100..=10_000_000 => Ok(kbps as u32),
+            _ => Err(Refusal::invalid(self.refused.0, self.refused.1)),
+        }
+    }
+}
+
+/// How fast each device of an access group may use the internet: the appliance's own limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RateLimit {
     /// The most it may receive from the internet, in kilobits per second.
@@ -800,6 +898,87 @@ mod tests {
         let on = GroupSpec { count_sites: true, ..home() };
         assert_eq!(on.summary_since(&home(), no_name), "Turned on time per site for access group \"Home\"");
         assert_eq!(home().summary_since(&on, no_name), "Turned off time per site for access group \"Home\"");
+    }
+
+    fn down(kbps: Option<u64>) -> GroupSpecPatch {
+        GroupSpecPatch { download_limit_kbps: Some(kbps), ..Default::default() }
+    }
+
+    fn up(kbps: Option<u64>) -> GroupSpecPatch {
+        GroupSpecPatch { upload_limit_kbps: Some(kbps), ..Default::default() }
+    }
+
+    #[test]
+    fn a_groups_downloads_and_uploads_are_limited_each_on_its_own_and_a_limit_changed_and_taken_away() {
+        for id in [GroupId::home(), GroupId::visitors(), GroupId::own(1)] {
+            let spec = id.default_spec().unwrap_or_else(GroupSpec::household);
+            assert_eq!((spec.download_limit_kbps, spec.upload_limit_kbps), (None, None), "{id} starts without");
+
+            let slower = down(Some(20_000)).apply_to(&id, &spec).unwrap();
+            let both = up(Some(5000)).apply_to(&id, &slower).unwrap();
+            let left = GroupSpecPatch::default().apply_to(&id, &both).unwrap();
+
+            assert_eq!(slower, GroupSpec { download_limit_kbps: Some(20_000), ..spec.clone() });
+            assert_eq!(both, GroupSpec { upload_limit_kbps: Some(5000), ..slower.clone() });
+            assert_eq!(left, both, "a patch that says nothing of them leaves them");
+            assert_eq!(up(None).apply_to(&id, &both), Ok(slower.clone()));
+            assert_eq!(down(None).apply_to(&id, &slower), Ok(spec));
+        }
+        let written = |text: &str| serde_json::from_str::<GroupSpecPatch>(text).unwrap();
+        assert_eq!(written(r#"{"download_limit_kbps": null}"#), down(None));
+        assert_eq!(written(r#"{"download_limit_kbps": 100}"#), down(Some(100)));
+        assert_eq!(written(r#"{"upload_limit_kbps": null}"#), up(None));
+        assert_eq!(written(r#"{"upload_limit_kbps": 100}"#), up(Some(100)));
+        assert_eq!(written("{}"), GroupSpecPatch::default());
+    }
+
+    #[test]
+    fn a_limit_out_of_range_or_for_untrusted_or_the_black_hole_is_refused() {
+        type Limit = fn(Option<u64>) -> GroupSpecPatch;
+        for (limit, what, code, message) in [
+            (down as Limit, "downloads", "invalid_download_limit", "A download limit is from 0.1 to 10000 Mbit/s."),
+            (up as Limit, "uploads", "invalid_upload_limit", "An upload limit is from 0.1 to 10000 Mbit/s."),
+        ] {
+            for kbps in [0, 99, 10_000_001, u64::MAX] {
+                let refusal = limit(Some(kbps)).apply_to(&GroupId::home(), &home()).unwrap_err();
+                assert_eq!((refusal.code(), refusal.message()), (code, message));
+            }
+            assert!(limit(Some(10_000_000)).apply_to(&GroupId::home(), &home()).is_ok());
+            for (id, code, message) in [
+                (GroupId::untrusted(), "fixed_group", "Untrusted is built in: it keeps its own limit.".to_string()),
+                (
+                    GroupId::black_hole(),
+                    "black_hole",
+                    format!("Black hole reaches nothing: it has no {what} to limit."),
+                ),
+            ] {
+                let spec = id.default_spec().unwrap();
+                let refusal = limit(Some(5000)).apply_to(&id, &spec).unwrap_err();
+                assert_eq!((refusal.code(), refusal.message()), (code, message.as_str()));
+                assert_eq!(limit(None).apply_to(&id, &spec), Ok(spec), "it has none to take away");
+            }
+        }
+    }
+
+    #[test]
+    fn a_revision_says_what_a_limit_is_now() {
+        let limited = |kbps| GroupSpec { upload_limit_kbps: Some(kbps), ..home() };
+        let slower = GroupSpec { download_limit_kbps: Some(20_000), ..home() };
+
+        assert_eq!(
+            limited(5000).summary_since(&home(), no_name),
+            "Changed the upload limit of access group \"Home\" to 5 Mbit/s"
+        );
+        assert_eq!(
+            GroupSpec { paused: true, ..limited(1500) }.summary_since(&limited(5000), no_name),
+            "Paused access group \"Home\" and changed its upload limit to 1.5 Mbit/s"
+        );
+        assert_eq!(home().summary_since(&limited(5000), no_name), "Removed the upload limit of access group \"Home\"");
+        assert_eq!(
+            slower.summary_since(&home(), no_name),
+            "Changed the download limit of access group \"Home\" to 20 Mbit/s"
+        );
+        assert_eq!(home().summary_since(&slower, no_name), "Removed the download limit of access group \"Home\"");
     }
 
     fn readdress(subnet: Option<&str>, vlan: Option<u64>) -> GroupSpecPatch {

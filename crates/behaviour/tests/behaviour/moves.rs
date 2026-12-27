@@ -253,6 +253,7 @@ async fn a_tablet_alone_on_a_port_gets_its_new_address_within_seconds_and_a_port
     assert_eq!(bed.link_drops(&tablet).await, 1, "its link went down once");
     assert_eq!(bed.uplink_drops(&switch).await, 0, "the switch's cable stayed up");
     assert_eq!(bed.lease(&laptop).await, Some(laptops), "the laptop kept its lease");
+    assert_eq!(bed.broadcast_arrives(&laptop, &[&tablet]).await, [false], "its port is no longer Home's");
     assert!(core.bounce_port(1).await.is_err(), "the WAN's port is never dropped");
 }
 

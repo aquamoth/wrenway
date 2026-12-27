@@ -1,9 +1,10 @@
 # The mDNS responder: router.local and wrenway.local on the LAN side, each device answered from the
 # appliance's address in its own subnet, with that address (wrenway-mdns, crates/debian-hal/src/bin/).
+# It also passes mDNS and SSDP searches on between the access groups, to those a group may connect to.
 # It answers on the interfaces the HAL's file in the HAL's runtime directory names (the LAN bridge
 # and each group VLAN's device), which only the HAL knows. The HAL writes it, then starts the responder
-# through PID 1, and restarts it when the group VLANs change; until then (at every boot) the unit is
-# skipped. It isn't tied to the HAL, so a HAL restart keeps both names up, and systemd starts it
+# through PID 1; until then (at every boot) the unit is skipped. The responder reads the file again
+# once a second, so a change to it takes no restart. It isn't tied to the HAL, so a HAL restart keeps both names up, and systemd starts it
 # again after a crash.
 [Unit]
 Description=Wrenway mDNS responder (router.local, wrenway.local)
@@ -13,8 +14,8 @@ ConditionPathExists=/run/wrenway-hal/mdns.conf
 ExecStart=/usr/libexec/wrenway/wrenway-mdns /run/wrenway-hal/mdns.conf
 Restart=on-failure
 
-# Unprivileged: a user of its own and no capabilities. mDNS's port (5353), joining the group and
-# answering from one of the box's addresses need none.
+# Unprivileged: a user of its own and no capabilities. mDNS's port (5353), SSDP's (1900), joining their
+# groups and answering from one of the box's addresses need none.
 DynamicUser=yes
 CapabilityBoundingSet=
 NoNewPrivileges=yes
@@ -31,7 +32,7 @@ ProtectControlGroups=yes
 ProtectClock=yes
 ProtectHostname=yes
 ProtectProc=invisible
-# Its UDP socket, and netlink, which lists the interfaces' addresses.
+# Its UDP sockets, and netlink, which lists the interfaces' addresses.
 RestrictAddressFamilies=AF_INET AF_NETLINK
 RestrictNamespaces=yes
 RestrictRealtime=yes

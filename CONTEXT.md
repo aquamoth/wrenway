@@ -31,7 +31,7 @@ A phone, computer, TV or other thing of the household's that uses the network, a
 _Avoid_: client, host, station, endpoint
 
 **Access group**:
-A named set of devices that share the same network rules: which other groups they may connect to, whether they may reach the internet and the appliance's management (its **Connections**), internet schedules, filtering and speed. Every known device belongs to exactly one access group. Each has a group subnet of its own and, behind a reported or adopted switch or access point, a group VLAN. Four are built in (Home, Visitors, Untrusted and the Black hole); the owner creates others, each with a name no other group has and an id the appliance never gives again, and deletes them. A new one's devices reach each other and the internet, with no throttle, and Home may connect to them; anything else waits until the owner allows it. Deleting one moves its devices to a group the owner picks (Untrusted unless changed) in the same change, and its schedules lose it; a schedule left with no group goes with it.
+A named set of devices that share the same network rules: which other groups they may connect to, whether they may reach the internet and the appliance's management (its **Connections**), internet schedules, filtering and speed. Every known device belongs to exactly one access group. Each has a group subnet of its own and, behind a reported or adopted switch or access point, a group VLAN. Four are built in (Home, Visitors, Untrusted and the Black hole); the owner creates others, each with a name no other group has and an id the appliance never gives again, and deletes them. A new one's devices reach each other and the internet, with no throttle, no **download limit** and no **upload limit** (the most each of a group's devices may receive from the internet, and send to it, which the owner may set for every group but Untrusted and the Black hole), and Home may connect to them; anything else waits until the owner allows it. Deleting one moves its devices to a group the owner picks (Untrusted unless changed) in the same change, and its schedules lose it; a schedule left with no group goes with it.
 _Avoid_: zone, profile, network (as a synonym)
 
 **Untrusted**:
@@ -43,7 +43,7 @@ What the owner does to a device the household no longer has: everything set for 
 _Avoid_: delete, remove (the thing itself is still out there; the appliance just no longer knows it)
 
 **Connections**:
-Which access groups may connect to which, and to the internet and the router (**Management access**), as the owner allows it: a grid with a column for each group that connects and a row for what it may connect to. A check works one way: the group in the column may open connections to the one in the row, and is answered, but not the other way around. A group's own devices always may to each other, as far as the group lets them. Home may connect to everything from the start, every other group to the internet alone. The Black hole is not in it.
+Which access groups may connect to which, and to the internet and the router (**Management access**), as the owner allows it: a grid with a column for each group that connects and a row for what it may connect to. A check works one way: the group in the column may open connections to the one in the row, and is answered, but not the other way around. It also finds the devices there, such as a printer, which a group without the check doesn't. A group's own devices always may to each other, as far as the group lets them. Home may connect to everything from the start, every other group to the internet alone. The Black hole is not in it.
 _Avoid_: firewall rules, matrix, allow list
 
 **Management access**:
@@ -79,7 +79,7 @@ Moving a device from Untrusted into another access group, done by a person from 
 _Avoid_: validation, approval
 
 **Open door**:
-The few minutes in which a new device goes straight into one access group instead of Untrusted, because someone who may move devices shows that group's code ([ADR 0023](docs/adr/0023-a-groups-code-opens-the-door-for-new-devices.md)). The code is the household's ordinary Wi-Fi code; what makes it the group's is that the door is open. It lets in only devices the appliance has never seen, each as a change by whoever opened it, and it closes when the page that shows the code does, after five minutes at most. There is one at a time.
+The few minutes in which a new device goes straight into one access group instead of Untrusted, because someone who may move devices shows that group's code ([ADR 0023](docs/adr/0023-a-groups-code-opens-the-door-for-new-devices.md)). The code is the household's ordinary Wi-Fi code; what makes it the group's is that the door is open. It lets in only devices new to the appliance, which one the owner has forgotten is again, each as a change by whoever opened it, and it closes when the page that shows the code does, after five minutes at most. There is one at a time.
 _Avoid_: group code or group password (the code has nothing of the group in it), pairing, invitation
 
 **Icon**:

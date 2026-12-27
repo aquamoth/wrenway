@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { BADGE_ROOM, INTERNET, layout, lens, spokes, type Placed } from './layout'
+import { BADGE_ROOM, fit, INTERNET, layout, lens, spacing, spokes, type Placed } from './layout'
 import type { Attach, Node } from './tree'
 
 // A household as the tree has it: the router (WAN on port 2 of 5) with a desktop on port 1, the hall
@@ -129,5 +129,43 @@ describe('the focus', () => {
   it('is off on a flat map, where an item is never too small to take hold of', () => {
     const flat = { w: 400, h: 800, centre: { x: 100, y: 0 }, zoom: 0.1, flat: true }
     expect(lens(flat, { x: 5100, y: -1000 })).toEqual({ x: 700, y: 300, scale: 0.5 })
+  })
+})
+
+describe('the flat map', () => {
+  const size = { w: 400, h: 700 }
+  const items = [{ x: -300, y: 0 }, { x: 300, y: 100 }, { x: 0, y: 400 }]
+
+  it('opens showing every item and floor plan, with room for the names and at the foot', () => {
+    const corners = [{ x: -500, y: -200 }, { x: 350, y: 600 }]
+    const view = { ...size, ...fit(items, corners, size, 80), flat: true }
+    for (const [points, room] of [[items, 40], [corners, 16]] as const) {
+      for (const p of points.map((p) => lens(view, p))) {
+        expect(p.x).toBeGreaterThanOrEqual(room - 0.01)
+        expect(p.x).toBeLessThanOrEqual(size.w - room + 0.01)
+        expect(p.y).toBeGreaterThanOrEqual(room - 0.01)
+        expect(p.y).toBeLessThanOrEqual(size.h - 80 - room + 0.01)
+      }
+    }
+  })
+
+  it('never opens larger than life', () => {
+    expect(fit([{ x: 0, y: 0 }], [], size)).toEqual({ centre: { x: 0, y: 0 }, zoom: 1.2 })
+  })
+
+  it('draws items larger than the map is zoomed out, where they have the room', () => {
+    const scale = (zoom: number, spacing?: number) => lens({ ...size, centre: { x: 0, y: 0 }, zoom, flat: true, spacing }, { x: 0, y: 0 }).scale
+    expect(scale(0.4, 400)).toBe(0.7)
+    expect(scale(0.4, 120)).toBeCloseTo(0.6)
+    expect(scale(0.4, 80)).toBe(0.5)
+    expect(scale(0.4)).toBe(0.5)
+    expect(scale(0.9, 80)).toBe(0.9)
+    expect(scale(2, 80)).toBe(1.2)
+  })
+
+  it('goes by the room most items have, not by two that are side by side', () => {
+    const row = Array.from({ length: 10 }, (_, i) => ({ x: i * 100, y: 0 }))
+    expect(spacing(row)).toBe(100)
+    expect(spacing([...row, { x: 10, y: 0 }])).toBe(90)
   })
 })

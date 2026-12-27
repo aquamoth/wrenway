@@ -36,6 +36,7 @@ pub fn seen(id: &str, mac: &str) -> SeenDevice {
         ip_address: None,
         hostname: None,
         first_seen: at,
+        first_leased: None,
         last_seen: at,
         generation: 0,
         told: Default::default(),

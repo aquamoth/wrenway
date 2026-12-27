@@ -2,8 +2,10 @@
 //! an address goes straight into the access group it is open to, instead of Untrusted. The web UI
 //! opens it while it shows a group's QR code, which is the household's ordinary Wi-Fi code.
 //!
-//! - **Only a new device comes through** ([`Door::lets_in`]): one first seen since the door opened,
-//!   that nobody placed. One the appliance knew before stays where it is.
+//! - **Only a new device comes through** ([`Door::lets_in`]): one given its first address since the door
+//!   opened, that nobody placed. One the appliance gave an address before stays where it is. A forgotten
+//!   device is new again from its next lease on, though it may be heard long before that: one still
+//!   connected as it is forgotten is heard in the same second (#471).
 //! - **Its first address is the group's already** ([`Door::serve`]): newcomers are served from the
 //!   group's subnet, and RADIUS answers with its VLAN, so a new device needs no second address.
 //! - **The rules never open**: a device the appliance hasn't placed has Untrusted's rules, whichever
@@ -53,11 +55,11 @@ impl Door {
         state.activated && state.group_ids().contains(&self.group)
     }
 
-    /// Whether `seen` may come through: nobody had seen it before the door opened, and nobody placed
-    /// it since. One it let in already doesn't again: whoever took it out meant it.
+    /// Whether `seen` may come through: it had been given no address when the door opened, since it was
+    /// first seen or came back once forgotten, and nobody placed it. One it let in already doesn't again: whoever took it out meant it.
     pub fn lets_in(&self, state: &State, seen: &SeenDevice) -> bool {
         self.stands_in(state)
-            && seen.first_seen >= self.opened_at
+            && seen.first_leased.is_none_or(|at| at >= self.opened_at)
             && !state.devices.contains_key(&seen.id)
             && !state.merged_devices.contains_key(&seen.id)
             && !self.let_in.contains(&seen.id)

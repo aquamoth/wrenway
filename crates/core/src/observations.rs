@@ -24,6 +24,9 @@ pub struct SeenDevice {
     pub hostname: Option<String>,
     /// When the appliance first saw it, by the HAL's clock.
     pub first_seen: jiff::Timestamp,
+    /// When the DHCP server first granted it an address since then, by the HAL's clock; `None` until
+    /// it does. A device forgotten and heard again starts without.
+    pub first_leased: Option<jiff::Timestamp>,
     /// When the appliance last saw it, by the HAL's clock.
     pub last_seen: jiff::Timestamp,
     /// How many times it was heard again once someone forgot it (#165): each time, it is a new device

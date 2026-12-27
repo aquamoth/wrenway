@@ -8,7 +8,7 @@ A device the router doesn't know lands in Untrusted, and someone moves it from t
 
 **The price:** the router goes by when a device comes, not by which code it scanned. Any other device that is new to the router and has the Wi-Fi password, or a cable, goes into the group too if it comes in those minutes. The owner accepted that, because the page shows it at once and Undo puts it in Untrusted.
 
-What stays as it was: a device nobody lets in has Untrusted's rules, throttle and all, also while the door is open and its address is already the group's. A device the router has seen before is never moved by the door, only by hand. The next day the phone is in its group because the router knows it, not because of the code.
+What stays as it was: a device nobody lets in has Untrusted's rules, throttle and all, also while the door is open and its address is already the group's. A device the router has seen before is never moved by the door, only by hand; one the owner has forgotten is new again until it gets its next address ([#471](https://github.com/aquamoth/wrenway/issues/471)). The next day the phone is in its group because the router knows it, not because of the code.
 
 ## Considered options
 

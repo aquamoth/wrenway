@@ -33,5 +33,5 @@ An adopted switch or access point answers to the router alone, so nobody else ke
 
 - Zyxel's page may change, and then nothing newer is found until its driver is mended: the sheet says it couldn't be looked up.
 - The build service sees which packages an OpenWrt device has, and the router's public address, as it does when LuCI asks it.
-- What hangs on a device is offline while it restarts, and what a switch powers restarts with it. By itself that is between 03:00 and 05:00.
+- What hangs on a device is offline while it restarts, and what a switch powers restarts with it. By itself that is between 03:00 and 05:00, or in the two hours from the time the owner chose ([#475](https://github.com/aquamoth/wrenway/issues/475)).
 - A device that breaks while it is upgraded has to be mended by hand; the sheet says how the upgrade failed and keeps showing its password.

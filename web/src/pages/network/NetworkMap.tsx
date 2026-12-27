@@ -20,15 +20,18 @@
 // ArrangeMap.tsx), the plans are bent by the focus as the items are (PlanCanvas.tsx), and the map stays
 // where it is let go.
 //
+// With the fisheye off (`flat`, #477) the map is an ordinary flat one: it opens showing everything, stays
+// where it is let go, and zooms about the pointer, or the fingers.
+//
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is
 // `aria-current`. On a laptop the router's biggest spoke runs sideways, on a phone down.
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { Reach } from './art'
-import { layout, type Placed, type Pt } from './layout'
+import { fit, layout, spacing, type Placed, type Pt } from './layout'
 import { MapDrawing } from './MapDrawing'
 import { PlanCanvas } from './PlanCanvas'
-import { arranged, laid, spots, type FloorPlans } from './plans'
+import { arranged, corners, laid, spots, type FloorPlans } from './plans'
 import { scene, type Mark } from './scene'
 import { isHub } from './shapes'
 import type { Node } from './tree'
@@ -51,13 +54,23 @@ export type NetworkMapProps = {
   focus?: { key: string }
   /** The home's floor plans, and where the owner placed items on them (#419). */
   floorPlans?: FloorPlans
+  /** Without the fisheye (#477). */
+  flat?: boolean
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
 /** How far the map zooms out: as far as names can be read; with floor plans, far enough to see a whole home. */
 const OUT = { plain: 0.5, plans: 0.2 }
 
-export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, floorPlans, tapOpens, ticks }: NetworkMapProps) {
+const clampZoom = (z: number, out: number) => Math.min(2.4, Math.max(out, z))
+
+/** Where the view is: how far off the selected hub, on the map, and the zoom. */
+type Camera = { offset: Pt; zoom: number }
+
+/** An offset zoomed from `z` to `next` about a point of the screen, `at` from its middle: what is there stays there. */
+const about = (offset: Pt, at: Pt, z: number, next: number): Pt => ({ x: offset.x + at.x / z - at.x / next, y: offset.y + at.y / z - at.y / next })
+
+export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, floorPlans, flat = false, tapOpens, ticks }: NetworkMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
@@ -69,32 +82,42 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   const target = useMemo(() => layout(root, down, own && spots(own)), [root, down, own])
   const plans = useMemo(() => (own ? laid(own) : []), [own])
   const pos = useTweened(target)
-  const out = own ? OUT.plans : OUT.plain
-  const clampZoom = (z: number) => Math.min(2.4, Math.max(live.current.out, z))
+  // The flat map's view of everything: where it opens, and as far as it zooms out where that is further.
+  const whole = useMemo(() => fit([...target.values()], plans.flatMap(corners), size), [target, plans, size])
+  const apart = useMemo(() => spacing([...target.values()]), [target])
+  const out = Math.min(own ? OUT.plans : OUT.plain, flat ? whole.zoom / base : Infinity)
 
-  // The camera: the selected hub, how far the view is off it, and the zoom.
+  // The camera: the selected hub, how far the view is off it, and the zoom; none until it is first moved,
+  // and again once the fisheye goes on or off.
   const [anchor, setAnchor] = useState(root.key)
-  const [offset, setOffset] = useState<Pt>({ x: 0, y: 0 })
-  const [zoom, setZoom] = useState(1)
+  const [moved, setCamera] = useState<Camera>()
+  const [wasFlat, setWasFlat] = useState(flat)
+  if (flat !== wasFlat) {
+    setWasFlat(flat)
+    setCamera(undefined)
+  }
   // A hub that left the map (forgotten, or filtered away) takes the focus back to the router.
   const selected = pos.has(anchor) && target.has(anchor) ? anchor : root.key
   const at = pos.get(selected) ?? { x: 0, y: 0 }
+  const camera = moved ?? (flat ? { offset: { x: whole.centre.x - at.x, y: whole.centre.y - at.y }, zoom: whole.zoom / base } : { offset: { x: 0, y: 0 }, zoom: 1 })
+  const { offset, zoom } = camera
   const centre = { x: at.x + offset.x, y: at.y + offset.y }
-  const view = { w: size.w, h: size.h, centre, zoom: zoom * base }
+  const view = { w: size.w, h: size.h, centre, zoom: zoom * base, flat, spacing: apart }
 
   // The latest of everything, for the handlers that live across renders.
-  const live = useRef({ centre, zoom, base, pos, target, selected, out })
+  const live = useRef({ centre, camera, base, pos, target, selected, out, flat })
   useEffect(() => {
-    live.current = { centre, zoom, base, pos, target, selected, out }
+    live.current = { centre, camera, base, pos, target, selected, out, flat }
   })
 
   const glide = useRef(0)
+  useEffect(() => () => cancelAnimationFrame(glide.current), [flat])
   const settle = (from: Pt) => {
     cancelAnimationFrame(glide.current)
     const start = performance.now()
     const tick = (t: number) => {
       const k = ease(Math.min(1, (t - start) / 360))
-      setOffset({ x: from.x * (1 - k), y: from.y * (1 - k) })
+      setCamera((c = live.current.camera) => ({ ...c, offset: { x: from.x * (1 - k), y: from.y * (1 - k) } }))
       if (k < 1) glide.current = requestAnimationFrame(tick)
     }
     glide.current = requestAnimationFrame(tick)
@@ -106,12 +129,12 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     const c = live.current.centre
     setAnchor(key)
     const from = { x: c.x - p.x, y: c.y - p.y }
-    setOffset(from)
+    setCamera({ ...live.current.camera, offset: from })
     settle(from)
   }
-  /** After a drag or the wheel: the hub nearest the centre becomes the selected one. A map the owner arranged stays where it is let go, on a room with no hub in it, say. */
+  /** After a drag or the wheel: the hub nearest the centre becomes the selected one. A flat map, or one the owner arranged, stays where it is let go, on a room with no hub in it, say. */
   const snap = () => {
-    if (own) return
+    if (own || flat) return
     const c = live.current.centre
     let best = live.current.selected
     let bestD = Infinity
@@ -133,6 +156,12 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     if (focus) goRef.current(focus.key)
   }, [focus])
 
+  /** A point of the page, from the middle of the map's box. */
+  const off = (p: Pt): Pt => {
+    const { left, top, width, height } = box.current!.getBoundingClientRect()
+    return { x: p.x - left - width / 2, y: p.y - top - height / 2 }
+  }
+
   // Dragging and pinching. The pointer is captured only once it drags, so a tap stays a tap on what it is on.
   const pointers = useRef(new Map<number, Pt>())
   const gesture = useRef<{ x: number; y: number; c: Pt; d?: number; z: number } | null>(null)
@@ -143,7 +172,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     const mid = { x: ps.reduce((s, p) => s + p.x, 0) / ps.length, y: ps.reduce((s, p) => s + p.y, 0) / ps.length }
     const d = ps.length > 1 ? Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) : undefined
     const a = live.current.pos.get(live.current.selected) ?? { x: 0, y: 0 }
-    gesture.current = { ...mid, c: { x: live.current.centre.x - a.x, y: live.current.centre.y - a.y }, d, z: live.current.zoom }
+    gesture.current = { ...mid, c: { x: live.current.centre.x - a.x, y: live.current.centre.y - a.y }, d, z: live.current.camera.zoom }
   }
   const onPointerDown = (e: React.PointerEvent) => {
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
@@ -165,11 +194,13 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     let z = g.z
     if (g.d && ps.length > 1) {
       // Half as quick as the fingers part, for a finer zoom.
-      z = clampZoom(g.z * Math.sqrt(Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) / g.d))
+      z = clampZoom(g.z * Math.sqrt(Math.hypot(ps[0].x - ps[1].x, ps[0].y - ps[1].y) / g.d), live.current.out)
       dragged.current = true
-      setZoom(z)
     }
-    if (dragged.current) setOffset({ x: g.c.x - dx / (z * live.current.base), y: g.c.y - dy / (z * live.current.base) })
+    if (!dragged.current) return
+    const { base, flat } = live.current
+    const c = flat ? about(g.c, off(g), g.z * base, z * base) : g.c
+    setCamera({ zoom: z, offset: { x: c.x - dx / (z * base), y: c.y - dy / (z * base) } })
   }
   const onPointerUp = (e: React.PointerEvent) => {
     if (!pointers.current.delete(e.pointerId)) return
@@ -192,13 +223,17 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1
       const dx = e.deltaX * unit
       const dy = e.deltaY * unit
-      if (e.ctrlKey) setZoom((z) => clampZoom(z * Math.exp(-dy * 0.0015)))
-      else {
-        const z = live.current.zoom * live.current.base
+      const { camera, base, out, flat } = live.current
+      const pointer = off({ x: e.clientX, y: e.clientY })
+      setCamera((c = camera) => {
+        if (e.ctrlKey) {
+          const zoom = clampZoom(c.zoom * Math.exp(-dy * 0.0015), out)
+          return { zoom, offset: flat ? about(c.offset, pointer, c.zoom * base, zoom * base) : c.offset }
+        }
         // Shift turns the wheel sideways, where the browser hasn't already done so.
         const [px, py] = e.shiftKey && dx === 0 ? [dy, 0] : [dx, dy]
-        setOffset((o) => ({ x: o.x + px / z, y: o.y + py / z }))
-      }
+        return { ...c, offset: { x: c.offset.x + px / (c.zoom * base), y: c.offset.y + py / (c.zoom * base) } }
+      })
       clearTimeout(idle)
       idle = window.setTimeout(() => snapRef.current(), 260)
     }

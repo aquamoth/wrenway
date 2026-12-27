@@ -387,6 +387,48 @@ async fn a_group_is_paused_and_resumed_its_status_says_so_and_every_subscriber_h
     );
 }
 
+#[tokio::test]
+async fn a_groups_downloads_and_uploads_are_limited_a_limit_changed_and_removed_and_the_hal_handed_each() {
+    let core = TestCore::activated().await;
+    let (_, things) = core.post("/api/v1/groups", json!({ "spec": { "name": "Things" } })).await;
+    let id = things["id"].as_str().unwrap();
+    let path = format!("/api/v1/groups/{id}");
+    assert_eq!(things["spec"].get("upload_limit_kbps"), None, "none at first");
+    let device = core.report_lease_at("02:00:00:00:00:01", "camera", "192.0.2.10").await;
+    let device = format!("/api/v1/devices/{}", device["id"].as_str().unwrap());
+    assert_eq!(core.patch(&device, json!({ "spec": { "group": id } })).await.0, 200);
+    let handed = || {
+        let groups = core.mock.rate_limits().unwrap().groups.into_iter();
+        groups.filter(|g| g.id == id).map(|g| (g.devices, g.download_kbps, g.upload_kbps)).collect::<Vec<_>>()
+    };
+    assert_eq!(handed(), []);
+
+    for kbps in [5000, 1500] {
+        let (status, limited) = core.patch(&path, json!({ "spec": { "upload_limit_kbps": kbps } })).await;
+
+        assert_eq!((status, &limited["spec"]["upload_limit_kbps"]), (200, &json!(kbps)));
+        assert_eq!(handed(), [(vec!["02:00:00:00:00:01".to_string()], None, Some(kbps))]);
+    }
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "upload_limit_kbps": 0 } })).await;
+    assert_eq!((status, &refusal["code"]), (422, &json!("invalid_upload_limit")), "{refusal}");
+    let (status, refusal) =
+        core.patch("/api/v1/groups/untrusted", json!({ "spec": { "upload_limit_kbps": 5000 } })).await;
+    assert_eq!((status, &refusal["code"]), (422, &json!("fixed_group")), "{refusal}");
+
+    let both = json!({ "spec": { "download_limit_kbps": 20000 } });
+    let (status, limited) = core.patch(&path, both).await;
+    assert_eq!((status, &limited["spec"]["download_limit_kbps"]), (200, &json!(20000)));
+    assert_eq!(handed(), [(vec!["02:00:00:00:00:01".to_string()], Some(20000), Some(1500))]);
+    let (status, refusal) = core.patch(&path, json!({ "spec": { "download_limit_kbps": 99 } })).await;
+    assert_eq!((status, &refusal["code"]), (422, &json!("invalid_download_limit")), "{refusal}");
+
+    let none = json!({ "spec": { "download_limit_kbps": null, "upload_limit_kbps": null } });
+    let (status, free) = core.patch(&path, none).await;
+
+    assert_eq!((status, free["spec"].get("upload_limit_kbps")), (200, None));
+    assert_eq!(handed(), []);
+}
+
 // ---- the lockout rules: nobody pauses the access group the device they are using is in ----
 
 #[tokio::test]
