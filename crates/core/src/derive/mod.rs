@@ -70,7 +70,11 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Desired {
     pub onboard: bool,
+    /// The household's Wi-Fi, from Activate on.
     pub wifi: Option<crate::state::WifiSpec>,
+    /// Whether the box's own radio serves the setup Wi-Fi: before Activate only. An activated
+    /// appliance never opens it, not even with no household Wi-Fi to serve (#486).
+    pub setup_wifi: bool,
     /// Whether the box's screen shows the Wi-Fi: the household's whatever serves it, the setup Wi-Fi
     /// where the box's own radio serves it. The owner's setting, on until they turn it off.
     pub wifi_on_screen: bool,
@@ -122,8 +126,8 @@ pub fn desired(
     }
     Desired {
         onboard: false,
-        // The household's from Activate on, but while the setup Wi-Fi is back for the recovery.
-        wifi: state.wifi.clone().filter(|_| state.activated && !recovery::on_setup_wifi(state, ports, since_boot)),
+        wifi: state.wifi.clone().filter(|_| state.activated),
+        setup_wifi: !state.activated,
         wifi_on_screen: state.wifi.as_ref().is_none_or(|wifi| wifi.on_screen),
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.

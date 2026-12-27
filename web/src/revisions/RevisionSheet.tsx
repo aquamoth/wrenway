@@ -41,7 +41,7 @@ export function RevisionSheet({ id, open, onClose }: SheetProps & { id: string }
           <p className="text-xs text-slate-500">{madeWhenBy(revision)}</p>
         </div>
       </div>
-      <p className="mt-4 px-1 text-sm text-slate-600">{ruledOut ?? 'Everything set since then goes back to how it was right after this change.'}</p>
+      <p className="mt-4 px-1 text-sm text-slate-600">{ruledOut ?? 'Everything set since then, the admin password too, goes back to how it was right after this change.'}</p>
     </BottomSheet>
   )
 }

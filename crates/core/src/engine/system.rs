@@ -64,7 +64,7 @@ impl Engine {
 
     /// Whether the recovery is open to `caller`, the device a request comes from: the box booted
     /// less than 10 minutes ago, and the HAL has heard that device, and nothing else, for a minute at
-    /// least, on its ports or on the setup Wi-Fi a box with one port brought back
+    /// least, on its ports
     /// ([`recovery::alone`]). The HAL's clock is read afresh, so the ten minutes
     /// are the box's own, to the moment. `false` from no device the core can tell, while no HAL is
     /// connected, and when its clock can't be read: the recovery opens only on proof.
@@ -84,24 +84,6 @@ impl Engine {
         let Some(admitted) = recovery::alone(&state, &ports, Some(since_boot)) else { return Ok(false) };
         let device = derive::known_device(&state, &store.seen_devices()?, caller);
         Ok(device.is_some_and(|device| device.hardware_addresses.contains(&admitted)))
-    }
-
-    /// Whether `caller`, the device a request comes from, was last heard on the box's own Wi-Fi, as
-    /// far as the connected HAL told. `false` from no device the core can tell.
-    pub fn on_own_wifi(&self, caller: Option<&DeviceId>) -> Result<bool, Error> {
-        let device = match caller {
-            Some(id) => {
-                let store = self.store();
-                derive::known_device(&store.state()?, &store.seen_devices()?, id)
-            }
-            None => None,
-        };
-        // A machine is on it when any of its hardware addresses is (#287).
-        let Some(device) = device else { return Ok(false) };
-        let ports = self.ports();
-        let heard = ports.as_ref().and_then(|ports| ports.hearing.as_ref()).map(|h| h.addresses.as_slice());
-        let mine = |address: &String| device.hardware_addresses.contains(address);
-        Ok(heard.unwrap_or_default().iter().any(|a| a.port.is_none() && mine(&a.hardware_address)))
     }
 
     /// Resolves once a factory reset was asked for ([`Engine::factory_reset`]).
@@ -526,16 +508,9 @@ impl Engine {
             return Ok(Restored::StartsAgain);
         }
         let before = self.store().state()?;
+        // A file that names no internet port of this appliance keeps the one there is (#488).
         let file = wan_pick::kept_from(file, &before, self.ports().as_ref());
-        // A file from before group subnets, the RADIUS secret or the SNMP community keeps the ones
-        // there are now.
-        let state = adoption::kept_from(
-            community::kept_from(
-                radius::kept_from(group_addressing::kept_from(activated_as_activate_leaves_it(file), &before), &before),
-                &before,
-            ),
-            &before,
-        );
+        let state = kept_from(activated_as_activate_leaves_it(file), &before);
         // The icons it names come along, from the file's store, before anything names them.
         let file_store = SqliteStore::from_image(store)?;
         self.keep_restored_icons(&file_store, &state, self.now().map(|now| now.timestamp()))?;

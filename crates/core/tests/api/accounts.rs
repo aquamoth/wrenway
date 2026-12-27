@@ -194,3 +194,20 @@ async fn once_activated_the_signed_in_owner_still_changes_the_password_with_the_
     assert_eq!(answer, (200, root()));
     assert_eq!(core.anonymous().sign_in("harbor-violet-quartz-meadow-208").await.0, 204);
 }
+
+#[tokio::test]
+async fn a_page_open_elsewhere_hears_that_a_new_password_signed_it_out() {
+    let core = TestCore::activated().await;
+    let mut lost = core.anonymous();
+    assert_eq!(lost.sign_in(PASSWORD).await.0, 204);
+    // It follows nothing the change touches, so only the heartbeat reaches it.
+    let mut open = lost.live().await;
+    let mut own = core.live().await;
+
+    let new = json!({ "spec": { "password": "harbor-violet-quartz-meadow-208" }, "current_password": PASSWORD });
+    assert_eq!(core.patch("/api/v1/accounts/root", new).await.0, 200);
+
+    assert_eq!(open.closed().await, Some(4001), "its session ended");
+    own.subscribe("setup").await;
+    assert_eq!(own.next().await["topic"], "setup", "the one that changed it goes on");
+}

@@ -12,7 +12,7 @@ impl Engine {
     /// reverts unless that window is confirmed in time.
     ///
     /// Exactly as it was then means the whole state anyone set: names, groups, pauses, schedules,
-    /// the WAN, and the accounts, their passwords included. What isn't in a revision stays as it is:
+    /// the WAN, and the accounts, their passwords included, which the summary says when they change. What isn't in a revision stays as it is:
     /// who is signed in (so a rollback signs nobody out, and the client can confirm), the wizard's
     /// place, and everything the appliance only observes. Every revision holds the appliance
     /// activated, so no rollback goes back to first boot.
@@ -32,19 +32,17 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.revision_state(to)?.ok_or_else(|| no_revision(to))?)
         };
-        // A revision from before group subnets, the RADIUS secret or the SNMP community keeps the ones
-        // there are now, and one with no internet port the port there is.
+        // A revision that names no internet port of this appliance keeps the one there is (#488).
         let state = wan_pick::kept_from(state, &before, self.ports().as_ref());
-        let state = adoption::kept_from(
-            community::kept_from(radius::kept_from(group_addressing::kept_from(state, &before), &before), &before),
-            &before,
-        );
+        let state = kept_from(state, &before);
         if state == before {
             // The page rules it out, by the revision's `same_as_now`; this is the backstop.
             let message = format!("Nothing would change: the router is already set up as at revision {}.", to.0);
             return Err(Refusal::invalid("already_there", message).into());
         }
-        let summary = format!("Rolled back to revision {}", to.0);
+        // The admin password goes back too, which nobody who rolls back another change may expect.
+        let password = if state.accounts == before.accounts { "" } else { " and its admin password" };
+        let summary = format!("Rolled back to revision {}{password}", to.0);
         let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };
         self.make(&mut conn, change, &[], None).await?;
         self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))
@@ -187,13 +185,7 @@ impl Engine {
             let after = store
                 .revision_state(reverts_to)?
                 .ok_or_else(|| StoreError::new(format!("revision {} to revert to is gone", reverts_to.0)))?;
-            let after = adoption::kept_from(
-                community::kept_from(
-                    radius::kept_from(group_addressing::kept_from(after, &current), &current),
-                    &current,
-                ),
-                &current,
-            );
+            let after = kept_from(after, &current);
             let last = window.status.revisions.last().map_or(window.id, |revision| revision.id);
             let summary = revert_summary(window.id, last, why);
             let made = RevisionStatus { made_at: at, made_by: None, summary, same_as_now: true };
