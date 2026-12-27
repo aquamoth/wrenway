@@ -131,7 +131,7 @@ test('Roll back is ruled out for a revision the router is already set up as, suc
 
   await open('4')
   await expect(rollBack('4')).not.toHaveAttribute('aria-disabled')
-  await expect(sheet('4')).toContainText('Everything set since then goes back to how it was right after this change.')
+  await expect(sheet('4')).toContainText('Everything set since then, the admin password too, goes back to how it was right after this change.')
   await rollBack('4').click()
   await expect(rows.first()).toHaveText(/^Revision 6 Rolled back to revision 4/)
 

@@ -18,6 +18,8 @@
 // - **Go back to 1.1.0** (while the other slot holds the version the box ran before) says "Settings
 //   changed since the upgrade are lost.", or, while the version running is on trial, "The router
 //   restarts.": "Go back", red when settings are lost; then "Restarting…" as Restart's sheet does.
+// - **Change admin password** (#489) asks for the current one and the new one: "Change password". The
+//   sheet closes, this browser stays signed in, and every other one signs in again.
 // - **Wi-Fi country** (only on a box with a radio of its own, #274) shows the country the box is in, or
 //   the one the time zone suggests, in a picker: "Change country" sends another, which the router's own
 //   radio follows at once, under the confirm window, and closes the sheet.
@@ -39,6 +41,7 @@
 // field red and says so over the screen ("Incorrect admin password."), as every refusal does
 // (api/write.ts), and the sheet stays open.
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react'
+import { changePassword, isLongEnough, MIN_PASSWORD } from '../../api/account'
 import { api, isUnreachable } from '../../api/client'
 import { useLive, useReachable } from '../../api/live'
 import { IN_PLACE, write, type Refusal } from '../../api/write'
@@ -56,7 +59,7 @@ import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { CountryPicker } from '../../wifi/CountryPicker'
 
 /** Each action's icon, on its row and at the head of its sheet. */
-export const ICON = { download: '💾', restart: '🔄', version: '📦', upgrade: '⬆️', goBack: '↩️', releases: '📡', automatic: '🌙', country: '🌍', timeZone: '🕒', traffic: '📶', install: '💽', restore: '📥', factoryReset: '🗑️' }
+export const ICON = { download: '💾', restart: '🔄', password: '🔑', version: '📦', upgrade: '⬆️', goBack: '↩️', releases: '📡', automatic: '🌙', country: '🌍', timeZone: '🕒', traffic: '📶', install: '💽', restore: '📥', factoryReset: '🗑️' }
 
 /** A sheet's head (the action's icon and name), what the action does (unless its fields say it), its fields, and what is pinned over its action bar (`bar`). */
 function Sheet({ icon, label, says, actions, bar, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; bar?: ReactNode; children?: ReactNode }) {
@@ -213,6 +216,44 @@ export function GoBackSheet({ version, trial, open, onClose }: SheetProps & { ve
   const says = trial ? 'The router restarts.' : 'Settings changed since the upgrade are lost.'
   return (
     <Sheet open={open} onClose={restarting ? () => {} : onClose} icon={ICON.goBack} label={`Go back to ${version}`} says={says} actions={restarting ? [RESTARTING] : [go, CANCEL]} />
+  )
+}
+
+export function ChangePasswordSheet({ open, onClose }: SheetProps) {
+  const [current, setCurrent] = useState('')
+  const [password, setPassword] = useState('')
+  const [refused, setRefused] = useState<'current' | 'new' | null>(null)
+  const [pending, setPending] = useState(false)
+  const long = isLongEnough(password)
+
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!current || !long || pending) return
+    setPending(true)
+    try {
+      const { refusal } = await write(changePassword(password, current))
+      if (!refusal) return onClose()
+      if (refusal.code === 'wrong_password') setRefused('current')
+      else if (refusal.code.startsWith('password_')) setRefused('new')
+    } finally {
+      setPending(false)
+    }
+  }
+  const typed = (set: (value: string) => void) => (value: string) => {
+    set(value)
+    setRefused(null)
+  }
+
+  const needs = !current ? ' · needs the current one' : !long ? ` · needs ${MIN_PASSWORD} characters` : ''
+  const change: Action = { label: `Change password${needs}`, primary: true, disabled: !!needs, pending, form: 'change-password' }
+  return (
+    <Sheet open={open} onClose={onClose} icon={ICON.password} label="Change admin password" says="Every other browser is signed out." actions={[change, CANCEL]}>
+      <form id="change-password" onSubmit={submit} className="flex flex-col gap-3">
+        <AccountName />
+        <PasswordField label="Current password" placeholder="Current password" value={current} onChange={typed(setCurrent)} autoComplete="current-password" invalid={refused === 'current'} />
+        <PasswordField label="New password" placeholder="New password" value={password} onChange={typed(setPassword)} autoComplete="new-password" invalid={refused === 'new'} />
+      </form>
+    </Sheet>
   )
 }
 

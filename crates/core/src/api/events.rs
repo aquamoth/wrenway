@@ -260,9 +260,13 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
                 Err(RecvError::Lagged(_)) => topics.iter().map(|t| snapshot(&engine, *t)).collect(),
                 Err(RecvError::Closed) => return,
             },
-            // It carries nothing of the household, so it needs no session: it is sent as it is, not
-            // checked below.
+            // It carries nothing of the household, so a socket without a session gets it too. One whose
+            // session ended is told so here, should nothing else be sent to it.
             _ = heartbeat.tick() => {
+                if token.is_some() && !session::admitted(&engine, token.as_deref()).unwrap_or(true) {
+                    let _ = socket.send(Message::Close(Some(session_ended()))).await;
+                    return;
+                }
                 let text = serde_json::to_string(&ServerMessage::Heartbeat { now: deadline::now() }).expect("a heartbeat serialises");
                 if socket.send(Message::text(text)).await.is_err() {
                     return;
@@ -277,7 +281,7 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
         // browser is signed out.
         if outgoing.iter().any(Option::is_some) && !session::admitted(&engine, token.as_deref()).unwrap_or(false) {
             let frame = match token {
-                Some(_) => CloseFrame { code: SESSION_ENDED, reason: "The session ended: sign in again.".into() },
+                Some(_) => session_ended(),
                 None => {
                     CloseFrame { code: close_code::POLICY, reason: "Sign in with the admin password first.".into() }
                 }
@@ -292,6 +296,11 @@ async fn serve(mut socket: WebSocket, engine: Arc<Engine>, token: Option<String>
             }
         }
     }
+}
+
+/// What closes a socket whose session ended: its browser is signed out.
+fn session_ended() -> CloseFrame {
+    CloseFrame { code: SESSION_ENDED, reason: "The session ended: sign in again.".into() }
 }
 
 /// A topic's every item as it is now; `None` when the store can't be read, which is logged.

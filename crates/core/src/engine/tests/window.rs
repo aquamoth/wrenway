@@ -76,6 +76,22 @@ pub(super) async fn a_confirmed_rollback_stays_past_its_deadline_and_rolling_bac
 }
 
 #[tokio::test]
+pub(super) async fn a_rollback_that_brings_back_another_admin_password_says_so() {
+    let (engine, _mock, _tablet) = with_three_revisions().await;
+    let new = "harbor-violet-quartz-meadow-208";
+    engine.change_password(&AccountId::root(), new, Some(PASSWORD), root_on_the_web(), None).await.unwrap();
+
+    engine.roll_back(RevisionId(3), root_on_the_web(), None).await.unwrap();
+
+    assert_eq!(summaries(&engine).last().unwrap(), "Rolled back to revision 3, with the admin password from then");
+    assert!(engine.sign_in(&AccountId::root(), PASSWORD, None).await.is_ok());
+    assert!(engine.sign_in(&AccountId::root(), new, None).await.is_err());
+
+    engine.roll_back(RevisionId(2), root_on_the_web(), None).await.unwrap();
+    assert_eq!(summaries(&engine).last().unwrap(), "Rolled back to revision 2", "the password stays as it is");
+}
+
+#[tokio::test]
 pub(super) async fn with_no_confirm_the_rollback_reverts_when_the_hals_clock_reaches_its_deadline_as_a_revision_of_its_own()
  {
     let (engine, mock, tablet) = with_three_revisions().await;
