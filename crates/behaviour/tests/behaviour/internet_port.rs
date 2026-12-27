@@ -63,7 +63,8 @@ async fn activated_with_no_wan_the_internet_side_gets_no_address_and_no_page_bef
 
     bed.plug_isp_into(&outside).await;
     let answered = |o: &wrenway_hal::Observation| o.upstream.as_ref().is_some_and(|u| u.port == 1 && u.lease.is_some());
-    let answer = core.heard(0, Duration::from_secs(30), answered).await.expect("the provider's lease");
+    // The box has asked there without an answer since it started, so it asks about once a minute by now.
+    let answer = core.heard(0, Duration::from_secs(120), answered).await.expect("the provider's lease");
     let lease = answer.upstream.and_then(|u| u.lease).unwrap();
     hand(&core, &state, &seen).await;
 
