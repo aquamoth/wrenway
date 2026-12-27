@@ -23,6 +23,7 @@ mod handover;
 mod heard;
 mod heard_on_ports;
 mod infrastructure;
+mod internet_port;
 mod kept_password;
 mod lan;
 mod logging;
@@ -146,7 +147,7 @@ pub(super) fn leasing() -> Dhcp {
     Dhcp { lan_lease_seconds: Some(120), group_lease_seconds: Some(240), ..Dhcp::default() }
 }
 
-/// The DHCP area from Activate on, on the mock's box (every port served, none the WAN): these
+/// The DHCP area from Activate on, on the mock's box, with the WAN on port 1: these
 /// hardware addresses served from Home's, Visitors' and Untrusted's subnets, nobody from the Black
 /// hole's or the Infrastructure network's, and newcomers from Untrusted's (#206); every other DHCP
 /// server blocked (#312).
@@ -156,7 +157,7 @@ pub(super) fn served_from(home: &[&str], visitors: &[&str], untrusted: &[&str]) 
         devices: devices.iter().map(|d| d.to_string()).collect(),
     };
     Dhcp {
-        ports: BOX.to_vec(),
+        ports: vec![2, 3, 4],
         groups: vec![
             group("home", home),
             group("visitors", visitors),

@@ -1,8 +1,9 @@
 // The check page: is there internet? It follows the one WAN live. The appliance picks the WAN port
-// by itself, so the owner is never asked which port to use; the row names it, and opens a bottom
-// sheet where the owner can make another port the WAN by hand, with the WAN's address and upstream
-// gateway. Grown from the check page on prototype/first-boot-journey. Under the internet check is
-// the firmware row: the installed version alone, until signed release metadata exists.
+// by itself, so the owner isn't asked which port to use here: Ready asks, while it has found none. The
+// row names it, and opens a bottom sheet where the owner can make another port the WAN by hand, with
+// the WAN's address and upstream gateway. Grown from the check page on prototype/first-boot-journey.
+// Under the internet check is the firmware row: the installed version alone, until signed release
+// metadata exists.
 //
 // It is the wizard's first step, before the admin password, so it works with no session. Next
 // moves on to the password whatever the check says: a router may run without internet, in a lab

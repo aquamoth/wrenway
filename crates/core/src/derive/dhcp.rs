@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use wrenway_hal::{Dhcp, DhcpGroup};
 
 use super::{devices, infrastructure, own_vlans, servers_on_the_lan, servers_on_vlans, wan_port};
@@ -43,6 +45,10 @@ use crate::{
 /// the port, often the whole LAN, out of the LAN. It is still named among the other routers
 /// ([`super::other_routers`]).
 ///
+/// **While an activated appliance doesn't know its internet port** ([`super::internet_port_unknown`],
+/// #488), any port may be the one the internet comes in on, so it serves only the ports its owner is
+/// on ([`owners_ports`]), until someone sets the WAN.
+///
 /// **From Activate on, each device is served from its access group's subnet** (`groups`), by its
 /// hardware address: the group it is placed in, as every area places it, if that group has a
 /// subnet. Every access group is listed, even with no devices.
@@ -77,7 +83,11 @@ pub fn dhcp(
     let (seen, items) = (super::known_devices(state, seen), super::known_infrastructure(state, items));
     let (seen, items) = (seen.as_ref(), items.as_ref());
     let wan = wan_port(state, Some(&ports.leases));
-    let settled = |port: &u32| state.activated || ports.listened.contains(port);
+    let owners = super::internet_port_unknown(state, ports).then(|| owners_ports(state, ports, seen));
+    let settled = |port: &u32| match &owners {
+        Some(owners) => owners.contains(port),
+        None => state.activated || ports.listened.contains(port),
+    };
     let served = ports.all.iter().copied().filter(|p| Some(*p) != wan && settled(p));
     let others = servers_on_the_lan(state, Some(&ports.leases));
     let private = |port: &u32| {
@@ -127,6 +137,21 @@ pub fn dhcp(
         listen_vlans: if state.activated { Vec::new() } else { own_vlans(state) },
         quiet_everywhere: !servers_on_vlans(state, Some(ports)).is_empty(),
     }
+}
+
+/// The ports that are surely part of the home network, though nobody said which one is the
+/// internet's: where the HAL last heard a device someone signed in on, or a switch or an access point
+/// the appliance adopted. A device's access group doesn't tell: one found during setup is in Home
+/// whatever port it was on. Nor does being the one device the recovery would admit: one alone may be
+/// on the internet side.
+fn owners_ports(state: &State, ports: &Ports, seen: &[SeenDevice]) -> BTreeSet<u32> {
+    let signed_in = seen.iter().filter(|device| device.told.user_agent.is_some());
+    let owners: BTreeSet<&str> = signed_in
+        .flat_map(|device| device.hardware_addresses.iter().map(String::as_str))
+        .chain(state.adopted.keys().map(String::as_str))
+        .collect();
+    let heard = ports.heard();
+    heard.iter().filter(|h| owners.contains(h.hardware_address.as_str())).filter_map(|h| h.port).collect()
 }
 
 #[cfg(test)]
@@ -275,6 +300,32 @@ mod tests {
         assert_eq!(area.ports, vec![2, 3, 4]);
         assert!(area.block_other_servers);
         assert_eq!(super::super::other_routers(&fixed, Some(&ports(&[1, 3]).leases)), vec![3], "still named");
+    }
+
+    #[test]
+    fn activated_with_no_wan_a_device_alone_with_the_box_opens_its_port_only_if_someone_signed_in_on_it() {
+        let heard_before = vec![wrenway_hal::HeardAddress::on_port("02:00:00:00:00:01", 3)];
+        let ports = Ports { heard_before, ..ports(&[]) };
+
+        let mut laptop = SeenDevice {
+            id: DeviceId("1".into()),
+            hardware_addresses: vec!["02:00:00:00:00:01".into()],
+            ip_address: None,
+            hostname: None,
+            first_seen: "2030-01-01T10:00:00Z".parse().unwrap(),
+            first_leased: None,
+            last_seen: "2030-01-01T10:00:00Z".parse().unwrap(),
+            generation: 0,
+            told: Default::default(),
+        };
+        let served = |laptop: &SeenDevice| {
+            let admitted = Some("02:00:00:00:00:01");
+            dhcp(&activated(), &ports, std::slice::from_ref(laptop), &[], admitted).ports
+        };
+
+        assert_eq!(served(&laptop), Vec::<u32>::new());
+        laptop.told.user_agent = Some("A browser".into());
+        assert_eq!(served(&laptop), vec![3]);
     }
 
     #[test]

@@ -32,6 +32,8 @@ impl Engine {
             let store = self.store();
             (store.state()?, store.revision_state(to)?.ok_or_else(|| no_revision(to))?)
         };
+        // A revision that names no internet port of this appliance keeps the one there is (#488).
+        let state = wan_pick::kept_from(state, &before, self.ports().as_ref());
         let state = kept_from(state, &before);
         if state == before {
             // The page rules it out, by the revision's `same_as_now`; this is the backstop.

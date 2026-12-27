@@ -28,7 +28,8 @@ pub struct Wan {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct WanSpec {
     /// The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set
-    /// one by hand, and no port has a lease.
+    /// one by hand, and no port had a lease until Activate. An activated appliance then serves only
+    /// the ports its owner's devices are on.
     #[schema(example = 2)]
     pub port: Option<u32>,
 }

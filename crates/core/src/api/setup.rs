@@ -81,9 +81,11 @@ async fn take_over(
     Ok(Json(caller.mark_setup(engine.take_over(caller.device.as_ref()).await?)))
 }
 
-/// Activate the appliance: the end of first boot, once. It needs only the admin password: no
-/// internet, no WAN. From then on every device is routed as its access group says, the WAN stays
-/// where it is now and no longer moves by itself, and the wizard is gone. It makes revision 1, so
+/// Activate the appliance: the end of first boot, once. It needs only the admin password, no
+/// internet. From then on every device is routed as its access group says, the WAN stays
+/// where it is now and no longer moves by itself, and the wizard is gone. Set the WAN's port first
+/// when it is null: with none, the appliance serves only the ports its owner's devices are on until
+/// it is set. It makes revision 1, so
 /// history starts with a working network; nothing saved before it is a revision.
 #[utoipa::path(
     post,

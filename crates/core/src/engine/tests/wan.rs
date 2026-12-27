@@ -175,6 +175,11 @@ pub(super) fn by_hand(port: u32) -> WanSpecPatch {
     WanSpecPatch { port: Some(port) }
 }
 
+/// The owner made port 1 the WAN, with no lease on it.
+pub(super) async fn the_wan_is_port_1(engine: &Engine) {
+    engine.update_wan(&WanId::first(), &by_hand(1), None, None).await.unwrap();
+}
+
 #[tokio::test]
 pub(super) async fn the_owner_can_make_a_port_with_no_lease_the_wan() {
     let (engine, mock) = connected_engine().await;
