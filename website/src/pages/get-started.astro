@@ -1,10 +1,10 @@
 ---
 import Button from '../components/Button.astro'
 import Page from '../layouts/Page.astro'
-import { RELEASES, REPO, to } from '../lib/site'
+import { DOWNLOADS, REPO, to } from '../lib/site'
 
 const PC = [
-  { title: 'Get the file', text: 'On the releases page, open the newest Canary build and download the file that ends in x86-64.img.zst. No sign-in is needed. SHA256SUMS beside it lets you check the download.' },
+  { title: 'Get the file', text: 'On the downloads page, take the file that ends in x86-64.img.zst. If there are several, take the one with the highest number. No sign-in is needed. SHA256SUMS beside it lets you check the download.' },
   { title: 'Write it to a USB stick', text: 'With Raspberry Pi Imager or Rufus, onto a stick of 1 GB or more. Everything on the stick is lost.' },
   { title: 'Start the PC from it', text: 'Plug in a screen and a keyboard for this one step. In the firmware’s setup: UEFI, Secure Boot off, start from USB.' },
   { title: 'Plug in the cables', text: 'The modem in one network port, your computer, switch or access point in the other. You don’t have to know which is which.' },
@@ -13,7 +13,7 @@ const PC = [
   { title: 'Activate', text: 'Follow the pages: a password, your network, your devices. Then press Activate. Wrenway is now your router.' },
 ]
 const PI = [
-  { title: 'Get the file', text: 'On the releases page, open the newest Canary build and download the file that ends in rpi5.img.zst.' },
+  { title: 'Get the file', text: 'On the downloads page, take the file that ends in rpi5.img.zst. If there are several, take the one with the highest number.' },
   { title: 'Write it to the card', text: 'With Raspberry Pi Imager on a computer, onto a memory card of 8 GB or more. Everything on the card is lost.' },
   { title: 'Internet cable, then power', text: 'It restarts once by itself on the first start.' },
   { title: 'Join its Wi-Fi with your phone', text: 'It is called wrenway- and six characters, and has no password yet, so do the setup in one go. If the setup doesn’t open by itself, go to http://router.home.arpa and accept the certificate warning.' },
@@ -32,9 +32,9 @@ const BESIDE = [
   { name: 'Anything else', text: 'Other switches and access points work, but you set them up yourself, and the router can’t keep your groups fully apart behind them.' },
 ]
 const RINGS = [
-  { name: 'Canary', text: 'Built from every change that is merged. It has everything the films show, and it is the one to take today. New builds can have faults.' },
-  { name: 'Nightly', text: 'Once a day, when there is something new.' },
-  { name: 'Stable', text: 'The only one so far, 0.1.0, is older than most of what you see here, and can’t be upgraded: it has to be written afresh. Wait for the next.' },
+  { name: 'Stable', text: 'The one to take. Your router installs a new release three days after it comes out, and security fixes the next night. If you have version 0.1.0, write the new one to the stick or card and set it up again.' },
+  { name: 'Nightly', text: 'Built once a day, when something has changed.' },
+  { name: 'Canary', text: 'Built from every change. New features come here first, and so do new faults.' },
 ]
 ---
 <Page title="Get started with Wrenway" description="What you need, and how to put Wrenway on an old laptop, a small PC or a Raspberry Pi 5, step by step." light="day" shortFooter>
@@ -43,7 +43,7 @@ const RINGS = [
       <h1 class="text-hero leading-[0.9] font-bold tracking-[-0.045em]">Get started</h1>
       <p class="story text-lede mt-6 max-w-2xl leading-snug text-milk/85">You need an old computer and about an evening. Keep your current router: put its cables back, and you have your old internet again.</p>
       <div class="mt-9 flex flex-wrap gap-3.5">
-        <Button href={RELEASES} big>To the downloads</Button>
+        <Button href={DOWNLOADS} big>To the downloads</Button>
         <Button href={to('/learn/setup/')} look="line" big>Watch the first start</Button>
       </div>
     </div>
@@ -93,7 +93,7 @@ const RINGS = [
     <div class="wrap grid gap-12 lg:grid-cols-[1fr_1.35fr] lg:gap-20">
       <div>
         <h2 class="text-title leading-[0.95] font-bold">Which one to take</h2>
-        <p class="story text-lede mt-5 leading-snug text-bark-2">Wrenway is new. Take Canary for now. The router follows the kind you choose under Settings, Releases, and updates itself at night.</p>
+        <p class="story text-lede mt-5 leading-snug text-bark-2">Take Stable. You can change to another kind later, in Settings under Releases. The router then updates itself from that one.</p>
       </div>
       <dl>
         {RINGS.map((r) => (

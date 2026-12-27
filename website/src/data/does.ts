@@ -12,8 +12,8 @@ export const MORE: Feature[] = [
   { name: 'See time spent per site', text: 'Which sites a group uses, and roughly for how long. Off until you turn it on.' },
   { name: 'Block adult sites', text: 'For the groups you choose, with a plugin.' },
   { name: 'Keep devices apart', text: 'Use the TV from your phone, but block the TV from your work computer. Devices on the same ordinary switch or access point can still reach each other.' },
-  { name: 'Automatic updates', text: 'Installed at night. If a new version doesn’t start properly, the old one comes back.' },
-  { name: 'Test your speed', text: 'And see which device is using the most right now.' },
+  { name: 'Automatic updates', text: 'Installed at night, or at the time you choose. If a new version doesn’t start properly, the old one comes back.' },
+  { name: 'Test and limit speed', text: 'See which device is using the most right now, and set a speed limit for the devices in a group.' },
   { name: 'Undo', text: 'Go back to how things were before any of the last hundred changes.' },
   { name: 'Connect to your home from outside', text: 'Through Tailscale, with a plugin. No port is opened.' },
 ]

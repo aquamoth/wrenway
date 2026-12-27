@@ -1,6 +1,9 @@
 /** The public repository: the one address the site names. */
 export const REPO = 'https://github.com/aquamoth/wrenway'
-export const RELEASES = `${REPO}/releases`
+/** The newest Stable release, with its files. */
+export const DOWNLOADS = `${REPO}/releases/latest`
+/** GitHub's form for a security problem, which only the maintainer can read. */
+export const SECURITY_FORM = `${REPO}/security/advisories/new`
 
 /** Where a security problem is reported: a mailbox at the address the site is built for (`SITE_URL`). */
 export const SECURITY_EMAIL = `security@${new URL(import.meta.env.SITE).hostname.replace(/^www\./, '')}`

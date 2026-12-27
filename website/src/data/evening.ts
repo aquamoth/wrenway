@@ -61,6 +61,6 @@ export const EVENING: Hour[] = [
     text: 'If the new version doesn’t start properly, the router goes back to the one before.',
     at: frame(240),
     screen: 'updates',
-    label: 'The Settings tab: Wrenway is up to date, and Automatic updates is on.',
+    label: 'The Settings tab: Wrenway is up to date, and Automatic updates is on, at 03:00.',
   },
 ]

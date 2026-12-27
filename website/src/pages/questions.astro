@@ -1,6 +1,6 @@
 ---
 import Page from '../layouts/Page.astro'
-import { RELEASES, REPO, SECURITY_EMAIL, to } from '../lib/site'
+import { DOWNLOADS, REPO, SECURITY_EMAIL, SECURITY_FORM, to } from '../lib/site'
 
 interface Question { q: string; a: string[]; /** So that a link can open it. */ id?: string }
 const link = (href: string, text: string) => `<a href="${href}">${text}</a>`
@@ -9,7 +9,7 @@ const PARTS: { title: string; questions: Question[] }[] = [
     title: 'What it is',
     questions: [
       { q: 'What is Wrenway?', a: ['Software that turns a small computer of your own into the home’s router, with a page you open on your phone to see and run the home’s network. It is built on parts Linux routers have used for years.'] },
-      { q: 'Is it finished?', a: ['No. It is version 0.1, first released on 21 December 2026. What the films show is there today, in the Canary build. New versions come often.'] },
+      { q: 'Is it finished?', a: ['No. The first release came on 21 December 2026, and new ones come often. What the films show is there today.'] },
       { q: 'What can’t it do yet?', a: ['IPv6, port forwarding and UPnP, internet connections with a login (PPPoE), WPA3, ad blocking, and VPNs other than Tailscale. There is no phone app, there are no notifications, and the pages are in English only. A mesh kit works as Wi-Fi, but Wrenway can’t set it up.'] },
       { q: 'What does it cost?', a: ['Nothing, at home or for other noncommercial use. A shop, a café or an office needs a commercial license, and so does anyone who wants to sell it or build it into a product.'] },
       { q: 'Is it open source?', a: [`No, it is source-available: you may read all of it, change it and run it, but not make money from it without asking. ${link(`${REPO}/blob/main/LICENSE.md`, 'The license')} is short and readable.`] },
@@ -38,11 +38,11 @@ const PARTS: { title: string; questions: Question[] }[] = [
     questions: [
       { q: 'Can someone get in from the internet?', a: ['As it comes, nothing on the internet can start a connection to your home or to the router. If you want a way in for yourself, there is a plugin for Tailscale, and it opens no port.'] },
       { q: 'What does it send home?', a: ['Nothing about your home, and there is nowhere to send it: we run no servers. The router asks GitHub every 30 seconds whether the internet works, and at night whether there is a new version. If it has adopted a switch or an access point, it also asks the maker’s site for newer firmware. They see your address then, as any site you visit does.'] },
-      { q: 'Do I have to keep it up to date?', a: ['No, it does so by itself, between three and five at night, unless you turn that off. Security fixes are looked for every day and come as versions of their own. The switches and access points it has adopted get newer firmware the same way, when the router knows how to install it. The stable release takes part from its next version.'] },
+      { q: 'Do I have to keep it up to date?', a: ['No, it does so by itself, between three and five at night. You can choose another time, or turn it off. Security fixes are looked for every day and come as versions of their own. The switches and access points it has adopted get newer firmware the same way, when the router knows how to install it.'] },
       { q: 'What if an update breaks it?', a: ['A new version gets one try. It is kept only after three healthy minutes and a real connection to the internet and back. If it doesn’t start properly, the router goes back by itself. If it starts but the internet doesn’t work, restart the router, and the old version is back.'] },
       { q: 'Why does the browser warn me?', a: ['The page is encrypted with a certificate the router made for itself, and a browser can only vouch for certificates it knows. You accept it once in each browser.'] },
-      { q: 'Has anyone outside checked it?', a: ['Not yet. More than 3,500 automated tests run on every build, among them 159 that send real traffic through the real parts, but no outside security review has been made.'] },
-      { id: 'security', q: 'How do I report a security problem?', a: [`Email ${link(`mailto:${SECURITY_EMAIL}`, SECURITY_EMAIL)}. Don’t post it on GitHub, where everyone can read it. Say which version you run, what you did and what happened. Leave out your passwords.`] },
+      { q: 'Has anyone outside checked it?', a: ['Not yet. More than 3,500 automated tests run on every build, among them more than 150 that send real traffic through the real parts, but no outside security review has been made.'] },
+      { id: 'security', q: 'How do I report a security problem?', a: [`Email ${link(`mailto:${SECURITY_EMAIL}`, SECURITY_EMAIL)}, or use ${link(SECURITY_FORM, 'the private form on GitHub')}. Don’t open an issue about it: everyone can read those. Say which version you run, what you did and what happened. Leave out your passwords.`] },
       { q: 'Who can reset it?', a: ['Anyone who can touch it: in the first ten minutes after a restart, one computer connected alone may erase the router without the password. That is how you get back in when the password is forgotten. It can’t be used to read your settings.'] },
     ],
   },
@@ -51,8 +51,8 @@ const PARTS: { title: string; questions: Question[] }[] = [
     questions: [
       { q: 'Is there an app?', a: ['No. It is a page, made for the phone first. Add it to your home screen, if you like.'] },
       { q: 'Can I control it from my own programs?', a: ['Yes. Everything the page does goes through a REST API, and the router serves its own description of it (OpenAPI).'] },
-      { q: 'Where do I ask something or report a problem?', a: [`${link(`${REPO}/issues`, 'On GitHub')}, where the code and the releases are too. Say which version you run: it is under Settings. Leave out names, addresses and passwords, since everyone can read it. A security problem goes ${link('#security', 'by email')} instead.`] },
-      { q: 'Where are the downloads?', a: [`${link(RELEASES, 'On GitHub')}. ${link(to('/get-started/#which'), 'Which one to take')}.`] },
+      { q: 'Where do I ask something or report a problem?', a: [`${link(`${REPO}/issues`, 'On GitHub')}, where the code and the releases are too. Say which version you run: it is under Settings. Leave out names, addresses and passwords, since everyone can read it. A security problem is ${link('#security', 'reported privately')} instead.`] },
+      { q: 'Where are the downloads?', a: [`${link(DOWNLOADS, 'On GitHub')}. ${link(to('/get-started/#which'), 'Which one to take')}.`] },
     ],
   },
 ]
