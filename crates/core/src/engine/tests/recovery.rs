@@ -254,46 +254,47 @@ fn heard_on_wifi(addresses: &[&str]) -> Observation {
     })
 }
 
-/// Port 1 runs at `speed_mbps` (`None`: it has no link), on a NIC that tells its speeds.
-fn port_runs_at(speed_mbps: Option<u32>) -> Observation {
-    let advertised_mbps = vec![1000, 100, 10];
-    Observation::port_speed(wrenway_hal::PortSpeed { port: 1, speed_mbps, advertised_mbps, partner_mbps: vec![] })
+/// `port` has no link, on a NIC that tells its speeds.
+fn no_link(port: u32) -> Observation {
+    Observation::port_speed(wrenway_hal::PortSpeed { port, advertised_mbps: vec![1000, 100, 10], ..Default::default() })
 }
 
-/// An appliance on a box with one port and a radio that serves one network at a time, activated with
-/// the modem in its port, so that port is the WAN, and the household's Wi-Fi on its radio.
-async fn activated_on_one_port() -> (Arc<Engine>, Arc<MockHal>) {
+/// An appliance on a box with these `ports` and a radio that serves one network at a time, activated
+/// with the modem in port 1, so that port is the WAN, and then started again 30 seconds ago at noon
+/// with nothing in any port and the phone, a new device, alone on its Wi-Fi: the phone's id.
+async fn started_with_nothing_in_its_ports(ports: &[u32]) -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
     let mock = MockHal::new();
     engine.handshake_has_radio(super::wifi::one_network_radio());
-    engine.connected(mock.clone(), vec![1]).await.unwrap();
+    engine.connected(mock.clone(), ports.to_vec()).await.unwrap();
     engine.save_password(PASSWORD, None, None).await.unwrap();
-    engine.observed(port_runs_at(Some(1000))).await.unwrap();
     engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
     let activated = engine.activate(root_on_the_web()).await.unwrap();
     // The owner's phone reached the router over the household's Wi-Fi.
     engine.confirm(activated.id, activated.id, root_on_the_web()).await.unwrap();
     assert_eq!(mock.networks().unwrap().wan, Some(1));
-    assert_eq!(mock.wifi(), Some(Some(engine.wifi().unwrap().unwrap().spec.name)), "the household's Wi-Fi");
-    (engine, mock)
-}
-
-/// That box, started again 30 seconds ago at noon with nothing in its port.
-async fn started_with_nothing_in_its_port() -> (Arc<Engine>, Arc<MockHal>) {
-    let (engine, mock) = activated_on_one_port().await;
+    assert_eq!(mock.wifi(), household_wifi(&engine));
     engine.disconnected().await;
-    engine.connected(mock.clone(), vec![1]).await.unwrap();
+    let handed = mock.calls().len();
+    engine.connected(mock.clone(), ports.to_vec()).await.unwrap();
     woken(&engine, &mock, "2030-01-07T12:00:00Z", secs(30)).await;
     engine.observed(heard_on_wifi(&[])).await.unwrap();
-    engine.observed(port_runs_at(None)).await.unwrap();
-    (engine, mock)
-}
-
-/// That box with the phone, a new device, on its setup Wi-Fi: the phone's id.
-async fn phone_on_the_setup_wifi(engine: &Engine) -> DeviceId {
+    for port in ports {
+        engine.observed(no_link(*port)).await.unwrap();
+    }
     engine.observed(heard_on_wifi(&[PHONE])).await.unwrap();
     engine.observed(lease(PHONE, "phone")).await.unwrap();
-    engine.devices().unwrap().into_iter().find(|d| d.spec.name == "phone").unwrap().id
+    let phone = engine.devices().unwrap().into_iter().find(|d| d.spec.name == "phone").unwrap().id;
+    woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
+    woken(&engine, &mock, "2030-01-07T12:09:30Z", secs(600 - 1)).await;
+    let wifis: Vec<Call> =
+        mock.calls().split_off(handed).into_iter().filter(|c| matches!(c, Call::ApplyWifi(..))).collect();
+    assert!(!wifis.is_empty(), "its radio was handed the Wi-Fi as it started");
+    assert!(
+        wifis.iter().all(|c| matches!(c, Call::ApplyWifi(name, ..) if Some(name) == household_wifi(&engine).as_ref())),
+        "{wifis:?}"
+    );
+    (engine, mock, phone)
 }
 
 fn household_wifi(engine: &Engine) -> Option<Option<String>> {
@@ -301,134 +302,21 @@ fn household_wifi(engine: &Engine) -> Option<Option<String>> {
 }
 
 #[tokio::test]
-async fn a_box_with_one_port_started_with_nothing_in_it_serves_its_setup_wifi_and_admits_the_one_device_on_it() {
-    let (engine, mock) = started_with_nothing_in_its_port().await;
-    assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi, in place of the household's");
-    assert_eq!(
-        mock.alarm().unwrap().wake_at,
-        Some(Time("2030-01-07T12:09:30Z".parse().unwrap())),
-        "the core is woken when the ten minutes are up, whether anyone comes or not"
-    );
+async fn an_activated_box_started_with_no_link_serves_the_household_wifi_only_and_admits_nobody_on_it() {
+    for ports in [&[1][..], BOX] {
+        let (engine, mock, phone) = started_with_nothing_in_its_ports(ports).await;
 
-    let phone = phone_on_the_setup_wifi(&engine).await;
-    assert_eq!(recovery_group(&mock), None, "not before a minute of listening");
-    assert!(!engine.recovery_open(Some(&phone)).await.unwrap());
-
-    woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
-
-    assert_eq!(
-        recovery_group(&mock).map(|g| (g.devices, g.management, g.internet)),
-        Some((vec![PHONE.into()], true, false))
-    );
-    assert!(engine.recovery_open(Some(&phone)).await.unwrap());
-    assert_eq!(mock.wifi(), Some(None), "still the setup Wi-Fi");
-}
-
-#[tokio::test]
-async fn the_household_wifi_is_back_ten_minutes_after_boot_and_the_recovery_closed() {
-    let (engine, mock) = started_with_nothing_in_its_port().await;
-    let phone = phone_on_the_setup_wifi(&engine).await;
-    woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
-    assert!(engine.recovery_open(Some(&phone)).await.unwrap());
-
-    woken(&engine, &mock, "2030-01-07T12:09:30Z", secs(600)).await;
-
-    assert_eq!(mock.wifi(), household_wifi(&engine));
-    assert_eq!(recovery_group(&mock), None);
-    assert!(!engine.recovery_open(Some(&phone)).await.unwrap());
-}
-
-#[tokio::test]
-async fn the_household_wifi_is_back_for_good_the_moment_the_port_gets_a_link() {
-    let (engine, mock) = started_with_nothing_in_its_port().await;
-    let phone = phone_on_the_setup_wifi(&engine).await;
-    woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
-    assert!(engine.recovery_open(Some(&phone)).await.unwrap());
-
-    engine.observed(port_runs_at(Some(1000))).await.unwrap();
-
-    assert_eq!(mock.wifi(), household_wifi(&engine), "the cable is in");
-    assert_eq!(recovery_group(&mock), None);
-    assert!(!engine.recovery_open(Some(&phone)).await.unwrap());
-
-    engine.observed(port_runs_at(None)).await.unwrap();
-
-    assert_eq!(mock.wifi(), household_wifi(&engine), "pulled again: closed until the box starts again");
-    assert!(!engine.recovery_open(Some(&phone)).await.unwrap());
-}
-
-#[tokio::test]
-async fn a_second_device_on_the_setup_wifi_brings_the_household_wifi_back_and_closes_the_recovery() {
-    let (engine, mock) = started_with_nothing_in_its_port().await;
-    let phone = phone_on_the_setup_wifi(&engine).await;
-    woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
-    assert!(engine.recovery_open(Some(&phone)).await.unwrap());
-
-    engine.observed(heard_on_wifi(&[PHONE, "02:00:00:00:00:06"])).await.unwrap();
-
-    assert_eq!(mock.wifi(), household_wifi(&engine));
-    assert_eq!(recovery_group(&mock), None);
-    assert!(!engine.recovery_open(Some(&phone)).await.unwrap());
-}
-
-#[tokio::test]
-async fn started_with_the_modem_in_its_port_the_box_with_one_port_keeps_the_household_wifi_and_admits_nobody() {
-    let (engine, mock) = activated_on_one_port().await;
-    engine.disconnected().await;
-    engine.connected(mock.clone(), vec![1]).await.unwrap();
-    woken(&engine, &mock, "2030-01-07T12:00:00Z", secs(30)).await;
-    engine.observed(heard_on_wifi(&[])).await.unwrap();
-    engine.observed(port_runs_at(Some(1000))).await.unwrap();
-    let phone = phone_on_the_setup_wifi(&engine).await;
-
-    woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
-
-    assert_eq!(mock.wifi(), household_wifi(&engine));
-    assert_eq!(recovery_group(&mock), None, "alone on the household Wi-Fi proves nothing");
-    assert!(!engine.recovery_open(Some(&phone)).await.unwrap());
-}
-
-#[tokio::test]
-async fn signing_in_on_the_phone_alone_on_the_setup_wifi_moves_it_into_home_and_it_may_factory_reset_without_the_password()
- {
-    let (engine, mock) = started_with_nothing_in_its_port().await;
-    let phone = phone_on_the_setup_wifi(&engine).await;
-    woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
-
-    engine.sign_in(&AccountId::root(), PASSWORD, Some(&phone)).await.unwrap();
-
-    assert_eq!(engine.device(&phone).unwrap().spec.group, GroupId::home());
-    assert_eq!(
-        engine.revisions().unwrap().last().unwrap().status.summary,
-        "Moved device \"phone\" to Home, signing in on it alone with the router"
-    );
-    assert_eq!(mock.wifi(), Some(None), "the setup Wi-Fi stays until the recovery closes");
-    assert!(engine.factory_reset_alone(Some(&phone)).await.is_ok(), "the factory reset is under way");
-}
-
-#[tokio::test]
-async fn a_box_with_several_ports_and_a_radio_keeps_the_household_wifi_and_admits_nobody_on_it() {
-    let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
-    let mock = MockHal::new();
-    engine.handshake_has_radio(super::wifi::one_network_radio());
-    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-    engine.save_password(PASSWORD, None, None).await.unwrap();
-    engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
-    let activated = engine.activate(root_on_the_web()).await.unwrap();
-    engine.confirm(activated.id, activated.id, root_on_the_web()).await.unwrap();
-    engine.disconnected().await;
-    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
-    woken(&engine, &mock, "2030-01-07T12:00:00Z", secs(30)).await;
-    engine.observed(heard_on_wifi(&[])).await.unwrap();
-    for port in BOX {
-        let speed = wrenway_hal::PortSpeed { port: *port, advertised_mbps: vec![1000], ..Default::default() };
-        engine.observed(Observation::port_speed(speed)).await.unwrap();
+        assert_eq!(mock.wifi(), household_wifi(&engine));
+        assert_eq!(recovery_group(&mock), None, "alone on the Wi-Fi proves nothing");
+        assert!(!engine.recovery_open(Some(&phone)).await.unwrap());
+        for refused in [
+            engine.factory_reset_alone(Some(&phone)).await,
+            engine.restore_alone(Some(&phone), vec![], PASSWORD, true).await.map(|_| ()),
+        ] {
+            let Err(Error::Refused(refusal)) = refused else { panic!("{refused:?}") };
+            assert_eq!(refusal.code(), "not_alone");
+        }
+        engine.sign_in(&AccountId::root(), PASSWORD, Some(&phone)).await.unwrap();
+        assert_eq!(engine.device(&phone).unwrap().spec.group, GroupId::untrusted(), "an ordinary sign-in");
     }
-    let phone = phone_on_the_setup_wifi(&engine).await;
-
-    woken(&engine, &mock, "2030-01-07T12:01:00Z", secs(90)).await;
-
-    assert_eq!(mock.wifi(), household_wifi(&engine), "never the setup Wi-Fi again");
-    assert_eq!(recovery_group(&mock), None);
-    assert!(!engine.recovery_open(Some(&phone)).await.unwrap(), "alone, but on the Wi-Fi");
 }
