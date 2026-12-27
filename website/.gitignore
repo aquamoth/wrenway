@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.astro/
+.env*
+
+# Films, clips and the night scroll: large, and still changing. Kept outside git until they are approved.
+public/media/

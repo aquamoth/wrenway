@@ -1,0 +1,29 @@
+---
+import type { HTMLAttributes } from 'astro/types'
+
+type Look = 'window' | 'line' | 'violet' | 'bark'
+type Props = { look?: Look; big?: boolean; class?: string } & (
+  | ({ href: string } & HTMLAttributes<'a'>)
+  | ({ href?: undefined } & HTMLAttributes<'button'>)
+)
+const { look = 'window', big = false, class: cls, href, ...rest } = Astro.props
+const LOOKS: Record<Look, string> = {
+  window: 'bg-window text-ink hover:bg-[#ffd694] shadow-[0_0_40px_-6px_rgb(255_197_107/0.55)]',
+  line: 'text-milk ring-1 ring-inset ring-milk/35 hover:bg-milk/10 hover:ring-milk/60 backdrop-blur-sm',
+  violet: 'bg-violet text-white hover:bg-violet-deep',
+  bark: 'text-bark ring-1 ring-inset ring-bark/25 hover:bg-bark/5 hover:ring-bark/50',
+}
+const classes = [
+  'inline-flex items-center justify-center gap-2.5 rounded-full font-semibold whitespace-nowrap transition duration-300 active:scale-[0.98]',
+  big ? 'min-h-14 px-7 text-lg' : 'min-h-11 px-5 text-base',
+  LOOKS[look],
+  cls,
+]
+---
+{
+  href !== undefined ? (
+    <a href={href} class:list={classes} {...(rest as HTMLAttributes<'a'>)}><slot /></a>
+  ) : (
+    <button type="button" class:list={classes} {...(rest as HTMLAttributes<'button'>)}><slot /></button>
+  )
+}

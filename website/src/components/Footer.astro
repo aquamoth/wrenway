@@ -1,0 +1,42 @@
+---
+import { DOWNLOADS, REPO, to } from '../lib/site'
+import Button from './Button.astro'
+import Logo from './Logo.astro'
+
+interface Props { short: boolean }
+const { short } = Astro.props
+const COLUMNS = [
+  { title: 'Product', links: [{ href: to('/#film'), text: 'The film' }, { href: to('/#does'), text: 'What it does' }, { href: to('/learn/'), text: 'Learn' }] },
+  { title: 'Start', links: [{ href: to('/get-started/'), text: 'Get started' }, { href: DOWNLOADS, text: 'Downloads' }, { href: `${REPO}/issues`, text: 'Report a problem' }, { href: to('/questions/#security'), text: 'Report a security problem' }] },
+  { title: 'About', links: [{ href: to('/questions/'), text: 'Questions' }, { href: `${REPO}/blob/main/LICENSE.md`, text: 'License' }, { href: to('/the-wren/'), text: 'About the logo' }, { href: REPO, text: 'Contact' }] },
+]
+---
+<footer class="relative isolate overflow-hidden bg-ink text-milk">
+  {!short && (
+    <div class="wrap flex flex-wrap items-end justify-between gap-8 border-t border-milk/10 pt-16 pb-6 md:pt-24 md:pb-12">
+      <div>
+        <h2 class="text-title leading-[0.95] font-bold">Try it from a USB stick</h2>
+        <p class="story text-lede mt-5 max-w-xl leading-snug text-milk/85">Nothing is installed until you choose Install. To go back, shut down, remove the stick and start your PC as usual.</p>
+      </div>
+      <div class="flex flex-wrap gap-3.5">
+        <Button href={to('/get-started/')} big>Get started</Button>
+        <Button href={REPO} look="line" big>Read the code</Button>
+      </div>
+    </div>
+  )}
+  <div class:list={['wrap grid grid-cols-2 gap-x-6 gap-y-9 pt-12 pb-8 md:grid-cols-[1.4fr_repeat(3,1fr)] md:gap-12 md:pt-14 md:pb-10', short && 'border-t border-milk/10']}>
+    <div>
+      <a href={to('/')} aria-label="Wrenway, to the start page" class="-m-2 inline-block rounded-xl p-2"><Logo /></a>
+      <p class="story mt-4 max-w-xs text-lg leading-snug text-milk/65">Router software for homes.</p>
+    </div>
+    {COLUMNS.map((c) => (
+      <nav aria-label={c.title}>
+        <h2 class="text-sm font-semibold tracking-normal text-milk/55">{c.title}</h2>
+        <ul class="mt-3">
+          {c.links.map((l) => <li><a href={l.href} class="inline-flex min-h-10 items-center text-lg text-milk/90 underline-offset-4 hover:text-window hover:underline">{l.text}</a></li>)}
+        </ul>
+      </nav>
+    ))}
+  </div>
+  <p class="wrap pb-10 text-sm text-milk/50">Source-available under the PolyForm Noncommercial license 1.0.0. Other product names belong to their owners.</p>
+</footer>

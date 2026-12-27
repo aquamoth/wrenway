@@ -1,0 +1,16 @@
+---
+import { MORE } from '../data/does'
+---
+<section id="more" class="by-day bg-morning py-16 text-bark md:py-20">
+  <div class="wrap">
+    <h2 class="text-3xl leading-tight font-bold md:text-5xl">More features</h2>
+    <dl class="mt-6 grid gap-x-10 sm:grid-cols-2 md:mt-9 lg:grid-cols-3">
+      {MORE.map((f) => (
+        <div class="border-t border-bark/15 py-3.5 md:py-4">
+          <dt class="text-lg leading-tight font-bold md:text-xl">{f.name}</dt>
+          <dd class="mt-1 text-[1.05rem] leading-snug text-bark-2">{f.text}</dd>
+        </div>
+      ))}
+    </dl>
+  </div>
+</section>

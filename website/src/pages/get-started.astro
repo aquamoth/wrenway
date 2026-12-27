@@ -1,0 +1,129 @@
+---
+import Button from '../components/Button.astro'
+import Page from '../layouts/Page.astro'
+import { DOWNLOADS, REPO, to } from '../lib/site'
+
+const PC = [
+  { title: 'Get the file', text: 'On the downloads page, take the file that ends in x86-64.img.zst. If there are several, take the one with the highest number. No sign-in is needed. SHA256SUMS beside it lets you check the download.' },
+  { title: 'Write it to a USB stick', text: 'With Raspberry Pi Imager or Rufus, onto a stick of 1 GB or more. Everything on the stick is lost.' },
+  { title: 'Start the PC from it', text: 'Plug in a screen and a keyboard for this one step. In the firmware’s setup: UEFI, Secure Boot off, start from USB.' },
+  { title: 'Plug in the cables', text: 'The modem in one network port, your computer, switch or access point in the other. You don’t have to know which is which.' },
+  { title: 'Open the setup', text: 'On that computer, go to http://router.home.arpa. The browser warns about the certificate, because the router makes its own: accept it.' },
+  { title: 'Try it, or install it', text: 'Try it first runs from the stick and leaves the PC’s disk alone; pull the power and it is gone. Install on this box erases the disk it names, of 8 GB or more.' },
+  { title: 'Activate', text: 'Follow the pages: a password, your network, your devices. Then press Activate. Wrenway is now your router.' },
+]
+const PI = [
+  { title: 'Get the file', text: 'On the downloads page, take the file that ends in rpi5.img.zst. If there are several, take the one with the highest number.' },
+  { title: 'Write it to the card', text: 'With Raspberry Pi Imager on a computer, onto a memory card of 8 GB or more. Everything on the card is lost.' },
+  { title: 'Internet cable, then power', text: 'It restarts once by itself on the first start.' },
+  { title: 'Join its Wi-Fi with your phone', text: 'It is called wrenway- and six characters, and has no password yet, so do the setup in one go. If the setup doesn’t open by itself, go to http://router.home.arpa and accept the certificate warning.' },
+  { title: 'Activate', text: 'Follow the pages: the internet, a password, your Wi-Fi, your devices. Then press Activate, and join your new Wi-Fi.' },
+]
+const HARDWARE = [
+  { name: 'An old laptop', text: 'Close the lid and leave it on a shelf. Its battery keeps it running through a short power cut. Most have one network port, so add a USB network adapter. Its own Wi-Fi isn’t used, so you need an access point.' },
+  { name: 'A small PC', text: 'If you have to find one, look for a used Intel NUC: small, quiet, and what we test on. One with a single network port needs a USB network adapter too.' },
+  { name: 'Raspberry Pi 5', text: 'Router and Wi-Fi in one, for a small home. Its radio takes about 19 devices, on one band at a time. No other Raspberry Pi works.' },
+  { name: 'A home router', text: 'Through OpenWrt, one model so far: Linksys EA7500 v2. It is an experiment that hasn’t run on a real one yet. You build the file yourself, there are no plugins, and the traffic history is gone when it restarts.' },
+]
+const BESIDE = [
+  { name: 'OpenWrt access points', text: 'Models that run OpenWrt 25.12, tried on one so far. The router sets it up for you. A device that changes group drops off its Wi-Fi for a moment.' },
+  { name: 'Zyxel NWA50AX PRO', text: 'An access point, set up for you on Zyxel’s own firmware.' },
+  { name: 'Zyxel GS1900-10HP, Netgear GS108T v1', text: 'Switches, set up for you.' },
+  { name: 'Anything else', text: 'Other switches and access points work, but you set them up yourself, and the router can’t keep your groups fully apart behind them.' },
+]
+const RINGS = [
+  { name: 'Stable', text: 'The one to take. Your router installs a new release three days after it comes out, and security fixes the next night. If you have version 0.1.0, write the new one to the stick or card and set it up again.' },
+  { name: 'Nightly', text: 'Built once a day, when something has changed.' },
+  { name: 'Canary', text: 'Built from every change. New features come here first, and so do new faults.' },
+]
+---
+<Page title="Get started with Wrenway" description="What you need, and how to put Wrenway on an old laptop, a small PC or a Raspberry Pi 5, step by step." light="day" shortFooter>
+  <section class="bg-ink pt-32 pb-16 text-milk md:pt-44 md:pb-24">
+    <div class="wrap">
+      <h1 class="text-hero leading-[0.9] font-bold tracking-[-0.045em]">Get started</h1>
+      <p class="story text-lede mt-6 max-w-2xl leading-snug text-milk/85">You need an old computer and about an evening. Keep your current router: put its cables back, and you have your old internet again.</p>
+      <div class="mt-9 flex flex-wrap gap-3.5">
+        <Button href={DOWNLOADS} big>To the downloads</Button>
+        <Button href={to('/learn/setup/')} look="line" big>Watch the first start</Button>
+      </div>
+    </div>
+  </section>
+
+  <section class="py-20 md:py-28">
+    <div class="wrap grid gap-20 lg:grid-cols-2 lg:gap-16">
+      {[{ id: 'pc', name: 'On a laptop or small PC', need: 'You need a 64-bit laptop or PC with UEFI and two network ports (a USB network adapter counts as one), a USB stick, and a Wi-Fi access point.', steps: PC }, { id: 'pi', name: 'On a Raspberry Pi 5', need: 'You need the board, its power supply, a memory card and a phone. It is router and Wi-Fi in one, for a small home: its radio takes about 19 devices, on one band at a time.', steps: PI }].map((way) => (
+        <div id={way.id}>
+          <h2 class="text-4xl leading-none font-bold md:text-5xl">{way.name}</h2>
+          <p class="story mt-4 text-xl leading-snug text-bark-2">{way.need}</p>
+          <ol class="mt-8">
+            {way.steps.map((s, i) => (
+              <li class="grid grid-cols-[2.75rem_1fr] border-t border-bark/15 py-5">
+                <span class="text-2xl leading-tight font-bold text-violet tabular-nums" aria-hidden="true">{i + 1}</span>
+                <div>
+                  <h3 class="text-xl leading-tight font-bold">{s.title}</h3>
+                  <p class="mt-1.5 text-lg leading-snug text-bark-2">{s.text}</p>
+                </div>
+              </li>
+            ))}
+          </ol>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section id="hardware" class="pb-20 md:pb-28">
+    <div class="wrap grid gap-16 lg:grid-cols-2 lg:gap-16">
+      {[{ title: 'What it runs on', rows: HARDWARE }, { title: 'What it works with', rows: BESIDE }].map((part) => (
+        <div>
+          <h2 class="text-4xl leading-none font-bold md:text-5xl">{part.title}</h2>
+          <dl class="mt-8">
+            {part.rows.map((h) => (
+              <div class="border-t border-bark/15 py-5">
+                <dt class="text-xl leading-tight font-bold">{h.name}</dt>
+                <dd class="mt-1.5 text-lg leading-snug text-bark-2">{h.text}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ))}
+    </div>
+  </section>
+
+  <section id="which" class="bg-morning-2 py-20 md:py-28">
+    <div class="wrap grid gap-12 lg:grid-cols-[1fr_1.35fr] lg:gap-20">
+      <div>
+        <h2 class="text-title leading-[0.95] font-bold">Which one to take</h2>
+        <p class="story text-lede mt-5 leading-snug text-bark-2">Take Stable. You can change to another kind later, in Settings under Releases. The router then updates itself from that one.</p>
+      </div>
+      <dl>
+        {RINGS.map((r) => (
+          <div class="grid gap-1.5 border-t border-bark/15 py-5 sm:grid-cols-[8rem_1fr] sm:gap-6">
+            <dt class="text-2xl leading-tight font-bold">{r.name}</dt>
+            <dd class="text-lg leading-snug text-bark-2">{r.text}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  </section>
+
+  <section class="py-20 md:py-28">
+    <div class="wrap grid gap-12 lg:grid-cols-[1fr_1.35fr] lg:gap-20">
+      <h2 class="text-title leading-[0.95] font-bold">Check these first</h2>
+      <ul class="text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-4">
+        <li>Your internet connection has to hand out an address by itself, as cable and most fiber connections do. One with a login (PPPoE) doesn’t work yet.</li>
+        <li>Only firmware for Realtek network chips is included. Most small PCs’ wired ports work; a PC’s built-in Wi-Fi doesn’t, which is why it needs an access point.</li>
+        <li>It has only been tested on a few real machines so far.</li>
+        <li>Nothing can be reached from outside: there is no port forwarding yet. To reach home from outside, install the Tailscale plugin.</li>
+        <li>IPv6, WPA3 and ad blocking aren’t there yet. <a href={to('/questions/')} class="underline underline-offset-4 hover:text-violet-deep">All it can’t do yet</a></li>
+        <li>If you forget the password: unplug everything, the internet cable too, restart, and connect one computer. It may then start over. So may anyone else who can touch the box.</li>
+      </ul>
+    </div>
+    <div class="wrap mt-20 md:mt-28">
+      <div class="rounded-[2rem] bg-ink p-8 text-milk md:p-14">
+        <h2 class="text-4xl leading-[0.95] font-bold md:text-5xl">Or try it without a router</h2>
+        <p class="story text-lede mt-5 max-w-2xl leading-snug text-milk/85">If you are used to a terminal, build it from the source and run the real pages on your own computer, against a simulated router with devices you make up.</p>
+        <div class="mt-8"><Button href={`${REPO}/blob/main/docs/development.md`}>How to build and run it</Button></div>
+      </div>
+    </div>
+  </section>
+</Page>

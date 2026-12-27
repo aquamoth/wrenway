@@ -1,0 +1,100 @@
+---
+import Page from '../layouts/Page.astro'
+import { DOWNLOADS, REPO, SECURITY_EMAIL, SECURITY_FORM, to } from '../lib/site'
+
+interface Question { q: string; a: string[]; /** So that a link can open it. */ id?: string }
+const link = (href: string, text: string) => `<a href="${href}">${text}</a>`
+const PARTS: { title: string; questions: Question[] }[] = [
+  {
+    title: 'What it is',
+    questions: [
+      { q: 'What is Wrenway?', a: ['Software that turns a small computer of your own into the home’s router, with a page you open on your phone to see and run the home’s network. It is built on parts Linux routers have used for years.'] },
+      { q: 'Is it finished?', a: ['No. The first release came on 21 December 2026, and new ones come often. What the films show is there today.'] },
+      { q: 'What can’t it do yet?', a: ['IPv6, port forwarding and UPnP, internet connections with a login (PPPoE), WPA3, ad blocking, and VPNs other than Tailscale. There is no phone app, there are no notifications, and the pages are in English only. A mesh kit works as Wi-Fi, but Wrenway can’t set it up.'] },
+      { q: 'What does it cost?', a: ['Nothing, at home or for other noncommercial use. A shop, a café or an office needs a commercial license, and so does anyone who wants to sell it or build it into a product.'] },
+      { q: 'Is it open source?', a: [`No, it is source-available: you may read all of it, change it and run it, but not make money from it without asking. ${link(`${REPO}/blob/main/LICENSE.md`, 'The license')} is short and readable.`] },
+    ],
+  },
+  {
+    title: 'Hardware',
+    questions: [
+      { q: 'What do I need?', a: [`An old laptop or a small PC, 64-bit and with two network ports, and a Wi-Fi access point. Or a Raspberry Pi 5 for a small home. ${link(to('/get-started/'), 'The details, and the steps')}.`] },
+      { q: 'Can I keep my Wi-Fi equipment?', a: ['Yes. Any access point works as long as it only does the Wi-Fi: its own router part and its handing out of addresses have to be off. Wrenway can set up a few models by itself. A mesh kit works as Wi-Fi, but you run it from its own app.'] },
+      { q: 'How fast is it?', a: ['We haven’t measured enough to promise you a number, so we don’t. You can measure your own: the Speed card on the page tests your internet, against a server of Cloudflare’s, and the way to an access point it knows how to test. Only when you ask it to.'] },
+      { q: 'Does it need the internet to work?', a: ['No. The page, the groups and the map are on the router itself, and even the first setup works without a connection.'] },
+    ],
+  },
+  {
+    title: 'The family',
+    questions: [
+      { q: 'Do guests need another Wi-Fi?', a: ['No. Everyone uses the same name and password. A new device lands in Untrusted, with slow internet, until someone moves it to Visitors with a tap.'] },
+      { q: 'Can a clever child get around bedtime?', a: ['Yes, if they are determined. The router knows a device by its hardware address, and a phone can change that; it then counts as new. Let the schedule cover Untrusted too, and that way around it is closed too. It is a routine, not a lock.'] },
+      { q: 'Does it show which sites someone visits?', a: ['Only if you turn it on for a group. Then the group’s page shows which sites its devices use, and roughly for how long. It never shows a page, a search or a time of day, and it stays on the router, for a year at most. For a device you have put in the Black hole, the router’s technical log records some of its attempts.'] },
+      { q: 'Are the groups really kept apart?', a: ['The router lets through only what you have allowed. From the start, Home may reach the other groups, and none of them may reach Home or each other. But two devices on the same ordinary switch or access point can talk to each other without passing the router. Each device’s page says how well it is kept apart, Strong or Weak, and in most homes it says Weak for what is on Wi-Fi or behind a switch.'] },
+    ],
+  },
+  {
+    title: 'Safety',
+    questions: [
+      { q: 'Can someone get in from the internet?', a: ['As it comes, nothing on the internet can start a connection to your home or to the router. If you want a way in for yourself, there is a plugin for Tailscale, and it opens no port.'] },
+      { q: 'What does it send home?', a: ['Nothing about your home, and there is nowhere to send it: we run no servers. The router asks GitHub every 30 seconds whether the internet works, and at night whether there is a new version. If it has adopted a switch or an access point, it also asks the maker’s site for newer firmware. They see your address then, as any site you visit does.'] },
+      { q: 'Do I have to keep it up to date?', a: ['No, it does so by itself, between three and five at night. You can choose another time, or turn it off. Security fixes are looked for every day and come as versions of their own. The switches and access points it has adopted get newer firmware the same way, when the router knows how to install it.'] },
+      { q: 'What if an update breaks it?', a: ['A new version gets one try. It is kept only after three healthy minutes and a real connection to the internet and back. If it doesn’t start properly, the router goes back by itself. If it starts but the internet doesn’t work, restart the router, and the old version is back.'] },
+      { q: 'Why does the browser warn me?', a: ['The page is encrypted with a certificate the router made for itself, and a browser can only vouch for certificates it knows. You accept it once in each browser.'] },
+      { q: 'Has anyone outside checked it?', a: ['Not yet. More than 3,500 automated tests run on every build, among them more than 150 that send real traffic through the real parts, but no outside security review has been made.'] },
+      { id: 'security', q: 'How do I report a security problem?', a: [`Email ${link(`mailto:${SECURITY_EMAIL}`, SECURITY_EMAIL)}, or use ${link(SECURITY_FORM, 'the private form on GitHub')}. Don’t open an issue about it: everyone can read those. Say which version you run, what you did and what happened. Leave out your passwords.`] },
+      { q: 'Who can reset it?', a: ['Anyone who can touch it: in the first ten minutes after a restart, one computer connected alone may erase the router without the password. That is how you get back in when the password is forgotten. It can’t be used to read your settings.'] },
+    ],
+  },
+  {
+    title: 'The rest',
+    questions: [
+      { q: 'Is there an app?', a: ['No. It is a page, made for the phone first. Add it to your home screen, if you like.'] },
+      { q: 'Can I control it from my own programs?', a: ['Yes. Everything the page does goes through a REST API, and the router serves its own description of it (OpenAPI).'] },
+      { q: 'Where do I ask something or report a problem?', a: [`${link(`${REPO}/issues`, 'On GitHub')}, where the code and the releases are too. Say which version you run: it is under Settings. Leave out names, addresses and passwords, since everyone can read it. A security problem is ${link('#security', 'reported privately')} instead.`] },
+      { q: 'Where are the downloads?', a: [`${link(DOWNLOADS, 'On GitHub')}. ${link(to('/get-started/#which'), 'Which one to take')}.`] },
+    ],
+  },
+]
+---
+<Page title="Questions about Wrenway" description="What it is, what it needs, what it does for the family and what it doesn’t do, answered." light="day" shortFooter>
+  <section class="bg-ink pt-32 pb-16 text-milk md:pt-44 md:pb-24">
+    <div class="wrap">
+      <h1 class="text-hero leading-[0.9] font-bold tracking-[-0.045em]">Questions</h1>
+      <p class="story text-lede mt-6 max-w-2xl leading-snug text-milk/85">About the product, hardware, family rules and safety.</p>
+    </div>
+  </section>
+  <div class="wrap py-16 md:py-24">
+    {PARTS.map((p) => (
+      <section class="grid gap-x-16 gap-y-4 pb-16 lg:grid-cols-[1fr_2.2fr]">
+        <h2 class="text-3xl font-bold md:text-4xl lg:sticky lg:top-24 lg:self-start">{p.title}</h2>
+        <div>
+          {p.questions.map((q) => (
+            <details id={q.id} class="group border-t border-bark/15">
+              <summary class="flex min-h-16 list-none items-center justify-between gap-6 py-4 text-xl leading-tight font-semibold md:text-2xl">
+                {q.q}
+                <svg viewBox="0 0 16 16" class="size-5 shrink-0 text-violet transition duration-300 ease-wing group-open:rotate-45" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M8 2v12M2 8h12" /></svg>
+              </summary>
+              <div class="answer story max-w-2xl pb-7 text-xl leading-normal text-bark-2">{q.a.map((a) => <p set:html={a} />)}</div>
+            </details>
+          ))}
+        </div>
+      </section>
+    ))}
+  </div>
+</Page>
+<script>
+  // A link to one question opens it.
+  function open() {
+    const asked = location.hash && document.getElementById(location.hash.slice(1))
+    if (asked instanceof HTMLDetailsElement) asked.open = true
+  }
+  open()
+  addEventListener('hashchange', open)
+</script>
+<style>
+  .answer :global(a) { color: var(--color-violet-deep); text-decoration: underline; text-underline-offset: 3px; }
+  details { interpolate-size: allow-keywords; }
+  details::details-content { block-size: 0; opacity: 0; overflow: clip; transition: block-size 0.45s var(--ease-wing), opacity 0.45s, content-visibility 0.45s allow-discrete; }
+  details[open]::details-content { block-size: auto; opacity: 1; }
+</style>
