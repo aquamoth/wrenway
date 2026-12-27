@@ -276,7 +276,7 @@ impl Engine {
         }
         if let Some(speed) = observation.port_speed {
             changed.extend(self.change_ports(|known| {
-                known.get_or_insert_with(Ports::default).runs_at(speed);
+                known.get_or_insert_with(Ports::default).speeds.insert(speed.port, speed);
             })?);
         }
         if let Some(held) = observation.held {

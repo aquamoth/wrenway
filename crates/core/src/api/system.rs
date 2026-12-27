@@ -341,8 +341,7 @@ async fn get_recovery(
     Extension(caller): Extension<Caller>,
 ) -> Result<Json<Recovery>, Rejection> {
     let open = engine.recovery_open(caller.device.as_ref()).await?;
-    let on_wifi = open && engine.on_own_wifi(caller.device.as_ref())?;
-    Ok(Json(Recovery { status: RecoveryStatus { open, on_wifi } }))
+    Ok(Json(Recovery { status: RecoveryStatus { open } }))
 }
 
 /// Read whether this request came to the router's old address (#320): the address it
