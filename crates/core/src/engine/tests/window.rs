@@ -376,7 +376,7 @@ pub(super) async fn after_activate_the_wan_set_by_hand_and_a_groups_management_a
     let window = engine.confirm_window().unwrap().expect("pending");
     assert_eq!(window.status.revisions[0].status.summary, "Set the WAN to port 4");
     clock_at(&engine, &mock, "2030-01-07T12:01:30Z").await;
-    assert_eq!(wan_port(&mock), None, "reverted: activated with no WAN");
+    assert_eq!(wan_port(&mock), Some(1), "reverted");
 
     let on = GroupSpecPatch { management: Some(true), ..Default::default() };
     engine.update_group(&GroupId::visitors(), &on, root_on_the_web(), None).await.unwrap();
@@ -445,7 +445,7 @@ pub(super) async fn a_rollback_made_while_a_change_is_pending_answers_the_window
     assert_eq!(summaries(&engine).last().unwrap(), "Rolled back to revision 2", "nothing reverted");
     assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Home", "the rollback stays");
     assert_eq!(engine.device(&tablet).unwrap().spec.group, GroupId::home());
-    assert_eq!(wan_port(&mock), None, "revision 2 had no WAN: the rollback set none");
+    assert_eq!(wan_port(&mock), Some(1), "revision 2 had it on port 1");
 }
 
 #[tokio::test]

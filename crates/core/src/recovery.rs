@@ -37,7 +37,7 @@
 //! admitted, by the rule above. It ends as the rule does, and the moment the port gets a link: the
 //! household Wi-Fi is back, and the recovery stays closed until the box starts again. Any other box
 //! recovers on a cable, and so does this one while its port is served (before Activate, or
-//! activated with no WAN). The last resort on it is its card, flashed again.
+//! activated with no WAN, #488). The last resort on it is its card, flashed again.
 //!
 //! The HAL only reports facts (how long since boot, every address it heard and where, what each
 //! port runs at), as it does the internet check; the rule, and its times, are the core's.

@@ -8,8 +8,10 @@
 // Under what was set is Automatic updates (#399), on unless the owner turns it off here,
 // and Time zone while the router knows none (#475).
 //
-// Activate needs only the admin password: internet is not required, since a router may run in a
-// lab without it, and neither is a WAN. But while another router hands out addresses on the LAN, the
+// Activate needs only the admin password and the internet port: internet itself is not required, since
+// a router may run in a lab without it, or its modem come up later. While the router has found no
+// internet port, the page has the owner choose one, so that port is never part of the home network
+// from Activate on (#488). And while another router hands out addresses on the LAN, the
 // appliance refuses it (#318): the button is disabled, and an orange warning card at the top of the
 // page names that router, in one line, by the name the map gives it, or by its port while the
 // appliance knows it by nothing else. So it does while a DHCP server answers on one of the router's
@@ -18,7 +20,7 @@
 // appliance says it is activated, the wizard asks where setup is again, and the app leaves it for
 // the daily view.
 import { useRef, useState } from 'react'
-import { api, isUnreachable } from '../../api/client'
+import { api, isUnreachable, type Wan } from '../../api/client'
 import { useLive } from '../../api/live'
 import { IN_PLACE, write } from '../../api/write'
 import { ROUTER } from '../../pages/network/tree'
@@ -26,20 +28,23 @@ import { AutomaticUpdates } from '../../system/AutomaticUpdates'
 import { useFirmware } from '../../system/firmware'
 import { useTimeZone } from '../../system/timeZone'
 import { TimeZoneField } from '../../system/TimeZoneField'
+import { CHOOSE_PORT, portUnknown, WanPorts } from '../../wan/WanPorts'
 import { useOnePort } from '../onePort'
 import { StepActions, type StepProps } from '../step'
 
 export function ReadyStep({ setup, refresh }: StepProps) {
-  const online = useLive('wans')?.[0]?.status.internet ?? false
+  const wan = useLive('wans')?.[0]
+  const online = wan?.status.internet ?? false
   // The Wi-Fi, once there is one to configure: the wizard then has its step too.
   const wifi = useLive('wifi')?.[0]
   const onePort = useOnePort()
   const { firmware, spec, save } = useFirmware()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
-  // Activate needs only the admin password.
   const canActivate = setup.status.password_saved
   const heldBack = useHeldBack()
+  // On a box with one port, that port is the internet's.
+  const needsPort = !!wan && !onePort && portUnknown(wan)
 
   const activate = async () => {
     if (busy) return
@@ -60,6 +65,7 @@ export function ReadyStep({ setup, refresh }: StepProps) {
   return (
     <>
       {heldBack && <HeldBack>{heldBack}</HeldBack>}
+      {wan && <InternetPort wan={wan} asks={needsPort} />}
       <ul className="divide-y divide-slate-200">
         <Line done={online}>{online ? 'Internet' : 'No internet yet'}</Line>
         <Line done={canActivate}>Admin password</Line>
@@ -74,8 +80,21 @@ export function ReadyStep({ setup, refresh }: StepProps) {
       {wifi && onePort && <p className="my-3 text-sm text-slate-600">After Activate, join the Wi-Fi {wifi.spec.name}, then come back to this page.</p>}
       {wifi && !onePort && <p className="my-3 text-sm text-slate-600">After activation, you can change your Wi-Fi in <strong>Home → Wi-Fi</strong>.</p>}
       {wifi?.status.access_points.includes(ROUTER) && !onePort && <p className="my-3 text-sm text-slate-600">If you joined the router’s setup Wi-Fi, switch to {wifi.spec.name} after Activate and reopen Wrenway. Unless a signed-in device reaches Wrenway within 6½ minutes, setup Wi-Fi returns. A wired device can stay connected.</p>}
-      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || !!heldBack, pending: busy, onClick: activate }]} />
+      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || !!heldBack || needsPort, pending: busy, onClick: activate }]} />
     </>
+  )
+}
+
+/** The internet port, when the router had found none as this was first shown: it stays once one is chosen, to choose again. */
+function InternetPort({ wan, asks }: { wan: Wan; asks: boolean }) {
+  const asked = useRef(false)
+  asked.current ||= asks
+  if (!asked.current) return null
+  return (
+    <section aria-labelledby="internet-port" className="mb-4">
+      <h2 id="internet-port" className="mb-2 font-semibold">{CHOOSE_PORT}</h2>
+      <WanPorts wan={wan} labelledBy="internet-port" />
+    </section>
   )
 }
 

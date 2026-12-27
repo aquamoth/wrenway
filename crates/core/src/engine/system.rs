@@ -526,14 +526,12 @@ impl Engine {
             return Ok(Restored::StartsAgain);
         }
         let before = self.store().state()?;
+        let file = wan_pick::kept_from(file, &before, self.ports().as_ref());
         // A file from before group subnets, the RADIUS secret or the SNMP community keeps the ones
         // there are now.
         let state = adoption::kept_from(
             community::kept_from(
-                radius::kept_from(
-                    group_addressing::kept_from(activated_as_activate_leaves_it(file, self.ports().as_ref()), &before),
-                    &before,
-                ),
+                radius::kept_from(group_addressing::kept_from(activated_as_activate_leaves_it(file), &before), &before),
                 &before,
             ),
             &before,
@@ -601,11 +599,11 @@ pub(super) fn readable_state(store: &[u8]) -> Result<state::State, Error> {
 }
 
 /// A restored file's state as a revision holds it on an activated router: as it is when the file was
-/// saved after Activate, and otherwise as Activate leaves it, with the WAN fixed where it was picked
-/// (by the leases on `ports`, should the file have none) and nobody driving setup.
-pub(super) fn activated_as_activate_leaves_it(mut state: state::State, ports: Option<&Ports>) -> state::State {
+/// saved after Activate, and otherwise as Activate leaves it, with nobody driving setup. Its WAN is the
+/// file's or the router's own ([`wan_pick::kept_from`]), never one picked from the leases now: on an
+/// activated router a port with a lease may be a travel router's.
+pub(super) fn activated_as_activate_leaves_it(mut state: state::State) -> state::State {
     if !state.activated {
-        state.wan_port = derive::wan_port(&state, ports.map(|ports| &ports.leases));
         state.activated = true;
         state.driving_setup = None;
     }

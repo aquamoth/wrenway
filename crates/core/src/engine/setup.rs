@@ -71,7 +71,8 @@ impl Engine {
     /// Activates the appliance: the end of first boot. It needs only the admin password, and runs
     /// once. `by` is who asks; `None` when nobody is signed in, which is refused.
     ///
-    /// In one step it fixes the WAN where it is now (the port set by hand or picked, or none), keeps
+    /// In one step it fixes the WAN where it is now (the port set by hand or picked, or the only one;
+    /// with none, the appliance serves only its owner's ports until someone sets one, #488), keeps
     /// every device found during setup that nobody placed in Home (#203), marks the state activated, and saves that state as revision 1, stamped by the HAL's clock: history
     /// starts here, with a working network. Then the HAL is handed what follows: every device routed
     /// as its access group says. The revision is saved even when the HAL can't take it now; a HAL
@@ -92,8 +93,13 @@ impl Engine {
             // the LAN subnet they were served from, so none of them moves. Only one the owner placed
             // in another group does.
             let mut state = derive::kept_where_found(before.clone(), &store.seen_devices()?);
-            let leases = self.ports().as_ref().map(|ports| ports.leases.clone()).unwrap_or_default();
-            state.wan_port = derive::wan_port(&state, Some(&leases));
+            let (all, leases) = self.ports().as_ref().map(|p| (p.all.clone(), p.leases.clone())).unwrap_or_default();
+            // On a box with one port and a radio of its own, that port is the internet's (#278).
+            let only = match all[..] {
+                [port] if self.onboard() => Some(port),
+                _ => None,
+            };
+            state.wan_port = derive::wan_port(&state, Some(&leases)).or(only);
             state.activated = true;
             // First boot is over: nobody drives setup, and the device that did is routed as its
             // group says, in Home unless someone moved it.

@@ -170,6 +170,7 @@ use crate::{
     },
     store::{SqliteStore, Store, StoreError, WindowAfter},
     usage::Tally,
+    wan_pick,
     wiring::Wiring,
 };
 

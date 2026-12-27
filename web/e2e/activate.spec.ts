@@ -19,6 +19,13 @@ async function toReady(page: Page, password?: string) {
   await expect(page.getByRole('heading', { name: 'Ready' })).toBeVisible()
 }
 
+/** Chooses port `port` as the internet port on the Ready page, which asks for one while the router has found none (#488). */
+async function choosePort(page: Page, port: number) {
+  const ports = page.getByRole('radiogroup', { name: 'Choose the port for the internet cable.' })
+  await ports.getByRole('radio', { name: `Port ${port}` }).click()
+  await expect(ports.getByRole('radio', { name: `Port ${port}` })).toBeChecked()
+}
+
 /** The warning card at the top of Ready that says what to do before Activate (#318, #319). */
 const heldBack = (page: Page) => page.getByRole('alert').filter({ hasText: 'DHCP' }).getByRole('paragraph')
 /** The daily view, which the web UI opens on once the appliance is activated: its four tabs. */
@@ -75,6 +82,7 @@ test('Activate on the Ready page needs no internet, leaves the wizard for the da
   await automatic.click()
   await expect.poll(() => page.evaluate(async () => (await (await fetch('/api/v1/system/firmware')).json()).spec.automatic)).toBe(false)
 
+  await choosePort(page, 1)
   await page.getByRole('button', { name: 'Activate', exact: true }).click()
 
   await expect(daily(page)).toBeVisible()
@@ -203,6 +211,7 @@ test('devices placed on the Devices step are routed by their groups once Activat
   expect((await areas(testbed)).reachability).toEqual(inSetup(every))
   await page.getByRole('button', { name: 'Next', exact: true }).click()
 
+  await choosePort(page, 1)
   await page.getByRole('button', { name: 'Activate', exact: true }).click()
 
   await expect(daily(page)).toBeVisible()

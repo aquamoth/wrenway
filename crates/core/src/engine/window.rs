@@ -33,7 +33,8 @@ impl Engine {
             (store.state()?, store.revision_state(to)?.ok_or_else(|| no_revision(to))?)
         };
         // A revision from before group subnets, the RADIUS secret or the SNMP community keeps the ones
-        // there are now.
+        // there are now, and one with no internet port the port there is.
+        let state = wan_pick::kept_from(state, &before, self.ports().as_ref());
         let state = adoption::kept_from(
             community::kept_from(radius::kept_from(group_addressing::kept_from(state, &before), &before), &before),
             &before,

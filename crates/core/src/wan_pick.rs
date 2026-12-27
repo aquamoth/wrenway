@@ -2,7 +2,10 @@
 //! input (when each port got its lease, and when it first reached the internet, both by the HAL's
 //! clock), so every rule is a plain unit test. The rules are The WAN in `docs/design/first-boot.md`.
 
-use crate::observations::PortLeases;
+use crate::{
+    observations::{PortLeases, Ports},
+    state::State,
+};
 
 /// The WAN port, or `None` when no port has a lease.
 ///
@@ -20,6 +23,17 @@ pub fn pick(leases: &PortLeases) -> Option<u32> {
     let first_online = leases.iter().filter_map(|(port, lease)| Some((lease.reached_internet?, *port))).min();
     let first_leased = || leases.iter().map(|(port, lease)| (lease.obtained, *port)).min();
     first_online.or_else(first_leased).map(|(_, port)| port)
+}
+
+/// `state` with the internet port `current` has when it names none of the box's `ports` (`None`
+/// while no HAL is connected): a rollback or a restore to a state with no WAN, or with one another
+/// box had, never leaves an activated appliance without the port it knows (#488).
+pub fn kept_from(mut state: State, current: &State, ports: Option<&Ports>) -> State {
+    let names_one = |wan: u32| ports.is_none_or(|ports| ports.all.contains(&wan));
+    if !state.wan_port.is_some_and(names_one) {
+        state.wan_port = current.wan_port.or(state.wan_port);
+    }
+    state
 }
 
 #[cfg(test)]

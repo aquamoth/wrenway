@@ -21,6 +21,7 @@ pub(super) fn leased(mac: &str, hostname: &str, ip_address: &str) -> Observation
 /// found later, so in Untrusted: two devices under one hostname. Gives both ids, cable first.
 async fn a_laptop_as_two_devices() -> (Arc<Engine>, Arc<MockHal>, DeviceId, DeviceId) {
     let (engine, mock) = engine_with_password().await;
+    the_wan_is_port_1(&engine).await;
     engine.activate(root_on_the_web()).await.unwrap();
     engine.observed(leased(CABLE, "laptop", "192.0.2.10")).await.unwrap();
     let cable = engine.devices().unwrap()[0].id.clone();
