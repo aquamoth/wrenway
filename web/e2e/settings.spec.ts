@@ -29,7 +29,7 @@ test('one page that scrolls as a whole: the everyday rows first, the danger zone
   const page = await settingsTab(testbed)
 
   const rows = page.getByRole('main').getByRole('button')
-  await expect(rows).toHaveText(['Stable', 'Nightly', 'Canary', /Download configuration/, /Restart/, /Plugins/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
+  await expect(rows).toHaveText(['Stable', 'Nightly', 'Canary', /Download configuration/, /Restart/, /Change admin password/, /Plugins/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
   const zone = page.getByRole('region', { name: 'Danger zone' })
   await expect(zone.getByRole('button')).toHaveText([/Restore a configuration/, /Factory reset/])
   await expect(page.getByRole('main').getByRole('link'), 'the licences, under it all').toHaveText(['Open-source licences'])
@@ -52,7 +52,7 @@ test('a router too small for plugins has no Plugins row', async ({ testbed }) =>
   const page = await settingsTab(testbed)
 
   const rows = page.getByRole('main').getByRole('button')
-  await expect(rows).toHaveText(['Stable', 'Nightly', 'Canary', /Download configuration/, /Restart/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
+  await expect(rows).toHaveText(['Stable', 'Nightly', 'Canary', /Download configuration/, /Restart/, /Change admin password/, 'Mbit/s', 'MB/s', /Restore a configuration/, /Factory reset/])
   await screenshot(page, 'settings-no-plugins')
 })
 
@@ -99,6 +99,54 @@ test('closing a sheet changes nothing, and opening it again starts afresh', asyn
 /** Whether the page was loaded afresh since `mark(page)`. */
 const mark = (page: Page) => page.evaluate(() => Object.assign(window, { notReloaded: true }))
 const loadedAfresh = (page: Page) => page.evaluate(() => !('notReloaded' in window))
+
+test('the admin password is changed with the current one: this browser stays signed in, and every other signs in again (#489)', async ({ testbed }) => {
+  const NEW = 'harbor-violet-quartz-meadow-208'
+  await testbed.start()
+  await testbed.activate()
+  const page = await settingsTab(testbed)
+  const other = await testbed.phone({ signedIn: true })
+  await other.goto('/#family')
+  await expect(other.getByRole('heading', { name: 'Family', level: 1 })).toBeVisible()
+
+  await page.getByRole('button', { name: 'Change admin password' }).click()
+  const sheet = page.getByRole('dialog', { name: 'Change admin password' })
+  const current = sheet.getByLabel('Current password')
+  const fresh = sheet.getByLabel('New password')
+  const change = sheet.getByRole('button', { name: /^Change password/ })
+  // What a password manager goes by.
+  await expect(sheet.locator('input[autocomplete="username"]')).toHaveValue('root')
+  await expect(current).toHaveAttribute('autocomplete', 'current-password')
+  await expect(fresh).toHaveAttribute('autocomplete', 'new-password')
+
+  await expect(change).toHaveText('Change password · needs the current one')
+  await current.fill('not-the-password')
+  await fresh.fill('too-short')
+  await expect(change).toHaveText('Change password · needs 12 characters')
+  await expect(change).toBeDisabled()
+  await fresh.fill(NEW)
+  await change.click()
+  await expect(current, 'a wrong password outlines the field red').toHaveAttribute('aria-invalid', 'true')
+  await expect(fresh).toHaveAttribute('aria-invalid', 'false')
+  await expect(page.getByRole('alert')).toHaveText('Incorrect admin password.')
+  await expect(other.getByRole('heading', { name: 'Family', level: 1 }), 'nothing changed').toBeVisible()
+  await screenshot(page, 'change-password-wrong')
+
+  await current.fill(PASSWORD)
+  await change.click()
+  await expect(sheet).toHaveCount(0)
+
+  // The other browser hears it with no tap, and only the new password signs it in.
+  await expect(other.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await other.getByLabel('Admin password').fill(PASSWORD)
+  await other.getByRole('button', { name: 'Sign in' }).click()
+  await expect(other.getByRole('alert')).toHaveText('Incorrect admin password.')
+  await other.getByLabel('Admin password').fill(NEW)
+  await other.getByRole('button', { name: 'Sign in' }).click()
+  await expect(other.getByRole('heading', { name: 'Family', level: 1 })).toBeVisible()
+  await page.reload()
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 }), 'still signed in').toBeVisible()
+})
 
 test('restart asks once, says Restarting… while the box is down, and loads the Home tab afresh once the router is back', async ({ testbed }) => {
   await testbed.start()
