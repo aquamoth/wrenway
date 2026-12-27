@@ -8,7 +8,7 @@ const adoption = (state: Adoption['state'], more: Partial<Adoption> = {}): Adopt
 const item = (adoption: Adoption | null, status: Partial<Infrastructure['status']> = {}, spec: Partial<Infrastructure['spec']> = {}): Infrastructure => ({
   id: '2',
   spec: { poe_off: [], kind: 'switch', name: 'Hall switch', black_hole: false, trusted: true, ...spec },
-  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, ports: [], check: 'unchecked', adoption, ...status },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, needs_trust: false, online: true, ports: [], check: 'unchecked', adoption, ...status },
 })
 
 describe('stageOf', () => {

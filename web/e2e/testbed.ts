@@ -434,7 +434,7 @@ export class Testbed {
    * a `kind` of `model` named `name`, with the hardware address `hardwareAddress`, does
    * (`wrenway-sim snmp`). It never asks for an address, but the core hears it online at `ipAddress`,
    * and asks it there what it is, until `testbed.sim('leave', hardwareAddress)` unplugs it: a switch
-   * or an access point shows up by itself, untrusted. `await testbed.answering('switch', '127.0.3.10',
+   * or an access point shows up by itself. `await testbed.answering('switch', '127.0.3.10',
    * '02:00:00:00:00:21', 'hall-switch', 'Example GS-8')`.
    */
   async answering(kind: 'switch' | 'access-point' | 'printer', ipAddress: string, hardwareAddress: string, name: string, model: string) {
@@ -479,6 +479,17 @@ export class Testbed {
     const named = async () => ((await this.get('/api/v1/infrastructure')).body as { items?: Item[] }).items?.find((i) => i.spec.name === name)
     await expect.poll(named, { message: `${name} is found` }).toBeTruthy()
     return (await named())!
+  }
+
+  /**
+   * The owner trusts the switch or access point named `name`, once it is found: from Activate on a new
+   * one waits for that (#487). Resolves with its id.
+   */
+  async trust(name: string): Promise<string> {
+    const { id } = await this.found(name)
+    const { status } = await this.request('PATCH', `/api/v1/infrastructure/${id}`, { spec: { trusted: true } })
+    if (status !== 200) throw new Error(`trusting ${name} answered ${status}`)
+    return id
   }
 
   /**

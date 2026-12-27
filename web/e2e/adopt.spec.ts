@@ -14,7 +14,8 @@
 // goes on from where it failed and adopts it. An access point plugged in behind an adopted GS1900
 // (#259) gets a trunk there from the router itself, with nothing to do by hand, and is offered Adopt.
 // On an adopted GS1900 the owner turns PoE off and on per port from its port panel (#237), with a tap on
-// the switch itself alone, and nothing on the sheet moves meanwhile (#364).
+// the switch itself alone, and nothing on the sheet moves meanwhile (#364). From Activate on a new one
+// waits for the owner's trust first (#487): Home names it, and its sheet has Trust, then Adopt there.
 import type { Locator, Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -45,6 +46,28 @@ async function checked(testbed: Testbed, hardware_address: string) {
   const check = async () => ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items.find((i) => i.status.hardware_address === hardware_address)?.status.check
   await expect.poll(check, { timeout: 30_000 }).toBe('passed')
 }
+
+test('after Activate a new switch waits on Home: a tap opens its sheet, Trust, then Adopt in the same place (#487)', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.activate()
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await expect(page.getByRole('button', { name: /online/ })).toBeVisible()
+  const card = page.getByRole('button', { name: /to trust/ })
+  await expect(card).toHaveCount(0)
+
+  await testbed.sim('gs1900', '127.0.3.41', GS1900, '--port', '3')
+  await expect(card).toContainText(/^1 switch to trustGS1900/)
+  await card.click()
+
+  const sheet = page.getByRole('dialog', { name: /GS1900/ })
+  await expect(foot(sheet)).toHaveText(['Move to the Black hole'])
+  await sheet.getByRole('button', { name: 'Trust', exact: true }).click()
+  await expect(foot(sheet)).toHaveText(['Adopt', 'Set up by hand', 'Move to the Black hole', 'Untrust'])
+  await expect(card).toHaveCount(0)
+  await button(page, 'Adopt').click()
+  await expect(sheet.getByRole('region', { name: 'Details' })).toContainText('SetupAdopted ✓', { timeout: 60_000 })
+})
 
 test('a factory GS1900 is adopted from its sheet: a ring shows how far it is, its admin password shows only when asked, and its check passes', async ({ testbed }) => {
   await testbed.start()

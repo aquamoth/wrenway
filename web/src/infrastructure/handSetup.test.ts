@@ -10,7 +10,7 @@ const item = (ports: { port: number; wifi?: boolean }[], setup: Setup, kind: 'sw
   status: {
     dhcp_server: false,
     adoptable: false,
-    over_wifi: false,
+    over_wifi: false, needs_trust: false,
     shown: true,
     online: true,
     ports: ports.map(({ port, wifi }) => ({ port, wan: false, wifi: !!wifi })),

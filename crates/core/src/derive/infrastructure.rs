@@ -50,6 +50,7 @@ fn item(
         status: InfrastructureStatus {
             shown: online || spec.trusted || spec.black_hole,
             waits_for: None,
+            needs_trust: online && needs_trust(state, seen),
             model: seen.model.clone(),
             hardware_address: Some(seen.hardware_address.clone()),
             ip_address: seen.ip_address.clone(),
@@ -269,6 +270,7 @@ pub fn appliance(state: &State, wiring: &Wiring, hal: bool) -> Infrastructure {
         status: InfrastructureStatus {
             shown: true,
             waits_for: None,
+            needs_trust: false,
             model: None,
             hardware_address: None,
             ip_address: state.lan.map(|lan| lan.address().to_string()),
@@ -320,6 +322,7 @@ fn inferred(
         status: InfrastructureStatus {
             shown: true,
             waits_for: None,
+            needs_trust: false,
             model: None,
             hardware_address: None,
             ip_address: None,
@@ -384,7 +387,7 @@ pub fn wiring(
         .filter(|seen| asked.contains_key(&seen.id))
         .map(|seen| (seen.id.clone(), from_mac_auth(catalog.mac_authentication(seen.model.as_deref()))))
         .collect();
-    let mut wiring = wiring::wire(Facts {
+    let facts = Facts {
         ports: &ports.all,
         wan: super::wan_port(state, Some(&ports.leases)),
         heard: &heard,
@@ -397,7 +400,11 @@ pub fn wiring(
         black_holed: &black_holed,
         readings,
         asked_radius: &asked_radius,
-    });
+    };
+    let mut wiring = wiring::wire(facts);
+    if !untrusted.is_empty() {
+        wiring.without_untrusted = Some(Box::new(wiring::wire(Facts { untrusted: &[], ..facts })));
+    }
     // A direct neighbour may tell us this end even before we can read its
     // ports. Never supply port roles or override the switch's own table.
     for link in &mut wiring.links {
@@ -475,13 +482,17 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
 
 /// A switch's or an access point's spec: its kind, as it answered over SNMP, and what someone set
 /// for it, or else the default: the name it gave for itself (or one after its kind and the end of
-/// its hardware address when it gave none), out of the Black hole, and trusted when it is reached by
-/// cable (#203).
+/// its hardware address when it gave none), out of the Black hole, and trusted as below.
 ///
-/// **One reached by cable is trusted unless the owner untrusted it**: Wrenway is home-first, a switch
-/// or an access point on a cable in the home is unlikely to be a threat. A stored `trusted: false` was
+/// **From Activate on, a new one waits for the owner's trust** (#487, ADR 0026,
+/// [`SeenInfrastructure::found_after_activate`]): anything can say it is a switch. One the router
+/// adopted, or began to (#258), is trusted whenever it was found, as after a restore, which keeps the
+/// adoption but not a trust from after the file was made: the owner chose to adopt it.
+///
+/// **One found during setup and reached by cable is trusted unless the owner untrusted it** (#203), so
+/// first boot has no step for each. A stored `trusted: false` was
 /// never a choice the owner made (an intent is stored when the owner renames an item or moves it to
-/// the Black hole), so it counts for nothing on one reached by cable; the owner's Untrust is
+/// the Black hole), so it counts for nothing there; the owner's Untrust is
 /// `untrusted` (#208), which stays until the owner trusts it again. Whether one is reached by cable
 /// isn't known as it is found: an extender's traffic reaches the box's port as a cabled one's does,
 /// and only an access point's reading of its Wi-Fi clients tells it apart. So each counts as reached
@@ -490,8 +501,18 @@ pub fn links(wiring: &Wiring) -> Vec<Link> {
 /// the owner trusts it, as before.
 pub fn spec(state: &State, seen: &SeenInfrastructure) -> InfrastructureSpec {
     let intent = state.infrastructure.get(&seen.id).cloned().unwrap_or_else(|| default_intent(seen));
-    let trusted = intent.trusted || (!seen.over_wifi && !intent.untrusted);
+    let address = seen.hardware_address.to_ascii_lowercase();
+    let ours =
+        !seen.found_after_activate || state.adopted.contains_key(&address) || state.retries.contains_key(&address);
+    let trusted = intent.trusted || (ours && !seen.over_wifi && !intent.untrusted);
     InfrastructureSpec::of(seen.kind, InfrastructureIntent { trusted, ..intent })
+}
+
+/// Whether `seen` waits for the owner to decide whether to trust it (#487): nobody trusted it, nor
+/// untrusted it, nor put it in the Black hole.
+fn needs_trust(state: &State, seen: &SeenInfrastructure) -> bool {
+    let spec = spec(state, seen);
+    !spec.trusted && !spec.black_hole && !state.infrastructure.get(&seen.id).is_some_and(|intent| intent.untrusted)
 }
 
 /// Whether someone put switch or access point `seen` in the Black hole: it is read no more, the
@@ -505,8 +526,8 @@ pub fn black_holed(state: &State, seen: &SeenInfrastructure) -> bool {
 ///
 /// - one trusted is in the Infrastructure network ([`GroupId::infrastructure`]), before Activate as
 ///   after, so that its hand setup, which moves its management onto the Infrastructure VLAN, keeps
-///   it reachable during first boot; one reached by cable is trusted from the moment it is found
-///   ([`spec`]), so it takes its address there at once and never changes it at Trust (#201, #203);
+///   it reachable during first boot; one found then and reached by cable is trusted from the moment it
+///   is found ([`spec`]), so it takes its address there at once and never changes it (#201, #203);
 /// - one nobody trusted yet has Untrusted's rules for its own traffic from Activate on;
 /// - one in the Black hole is black-holed from Activate on, trusted or not;
 ///
@@ -568,6 +589,7 @@ mod tests {
             radius_asked: None,
             connected_unasked: None,
             over_wifi: false,
+            found_after_activate: false,
             generation: 0,
         }
     }

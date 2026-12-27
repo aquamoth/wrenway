@@ -17,7 +17,8 @@
 // Where it is in getting set up (`stageOf`) decides what is at its foot, and nothing there is for
 // another state:
 //
-// - **Not trusted**, one reached over Wi-Fi (#170) or one the owner untrusted (#208): Trust.
+// - **Not trusted**, one found from Activate on (#487), one reached over Wi-Fi (#170) or one the owner
+//   untrusted (#208): Trust.
 // - **Offered** for adoption, or waiting to be: Adopt (Adopt.tsx), or Set up by hand, the steps in a
 //   sheet of their own (HandSetupSheet). While it is adopted, how far that is, and nothing else. Once
 //   that failed, Try again where the router can.

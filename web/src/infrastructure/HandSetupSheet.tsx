@@ -11,8 +11,9 @@
 // router hands it one and follows it, since its lease moves it: `record_lease`), or fixed. Last, since
 // it moves it off the LAN once its way up carries that VLAN.
 //
-// One reached by cable is trusted from the moment it is found and has these steps at once (#203); one
-// reached over Wi-Fi gets them once the owner trusts it (#170). They are in a sheet of their own, over
+// One reached by cable during setup is trusted from the moment it is found and has these steps at once
+// (#203); one found from Activate on (#487) or reached over Wi-Fi gets them once the owner trusts it
+// (#170). They are in a sheet of their own, over
 // the item's (#364), with Open settings and Check settings at its foot (CheckSettings.tsx): the check
 // confirms them, and what isn't set as they say shows above them too, as the item's anomalies. It reads
 // the item live by id, so the steps follow the links.

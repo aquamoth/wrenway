@@ -500,8 +500,10 @@ impl Operation {
                     }
                 }
                 let summary = spec.summary_since(&current, &group_name(state, &GroupId::black_hole()));
-                // Untrusted by the owner, one reached by cable stays so: heard again, or after a restart (#208).
-                let untrusted = !spec.trusted && !seen.over_wifi;
+                // Untrusted by the owner, one reached by cable stays so: heard again, or after a restart
+                // (#208). One that waits for its first Trust (#487) isn't one the owner untrusted.
+                let was_untrusted = state.infrastructure.get(id).is_some_and(|intent| intent.untrusted);
+                let untrusted = !spec.trusted && !seen.over_wifi && (current.trusted || was_untrusted);
                 after.infrastructure.insert(id.clone(), InfrastructureIntent { untrusted, ..spec.intent() });
                 // The first access point trusted, out of the Black hole, gives the appliance Wi-Fi to
                 // configure: it comes in with a suggestion, saved once, so every client shows the same.

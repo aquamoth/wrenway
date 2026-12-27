@@ -7,7 +7,7 @@ const adoption = (radio?: Radio): Schemas['Adoption'] => ({ state: 'adopted', re
 const ap = (radio?: Radio, online = true): Infrastructure => ({
   id: '3',
   spec: { poe_off: [], kind: 'access_point', name: 'Attic AP', black_hole: false, trusted: true },
-  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online, ports: [], adoption: adoption(radio) },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, needs_trust: false, online, ports: [], adoption: adoption(radio) },
 })
 const radio = (more: Partial<Radio> = {}): Radio => ({ current: true, updating: false, restored: false, ...more })
 const texts = (item: Infrastructure) => wifiRows(item).map(({ label, value }) => `${label}: ${value.text}`)

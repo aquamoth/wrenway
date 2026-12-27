@@ -320,6 +320,17 @@ async fn a_gs108t_with_no_snmp_is_found_before_activate_without_trying_a_passwor
     assert_eq!(gone["status"]["adoptable"], false);
 }
 
+/// Has the owner trust the GS108T once it is found, which one found from Activate on waits for (#487).
+async fn trust_netgear(core: &TestCore) {
+    let netgear = |list: &Value| {
+        let items = list["items"].as_array().unwrap().clone();
+        items.into_iter().find(|i| i["status"]["hardware_address"] == NETGEAR)
+    };
+    let list = until(core, "/api/v1/infrastructure", |list| netgear(list).is_some()).await;
+    let path = format!("/api/v1/infrastructure/{}", netgear(&list).unwrap()["id"].as_str().unwrap());
+    assert_eq!(core.patch(&path, json!({ "spec": { "trusted": true } })).await.0, 200);
+}
+
 async fn adopt_netgear(core: &TestCore) -> (String, Value) {
     let list = until(core, "/api/v1/infrastructure", |list| {
         list["items"]
@@ -597,6 +608,7 @@ async fn a_restore_keeps_what_try_again_needs_as_the_device_is_now() {
     let (_, before_failure, _) = core.client.download(PASSWORD).await;
     let switch = core.gs108t(NETGEAR, true, 2).await;
     switch.hold_lease();
+    trust_netgear(&core).await;
     let (path, status) = adopt_netgear(&core).await;
     assert_eq!(status["step"], "reached", "{status}");
     let failed = until(&core, &path, |i| i["status"]["adoption"]["retry"] == true).await;

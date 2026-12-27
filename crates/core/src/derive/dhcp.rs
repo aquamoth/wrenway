@@ -506,6 +506,7 @@ mod tests {
             connected_unasked: None,
             // Reached over Wi-Fi, so trusted only as the owner says (#203).
             over_wifi: true,
+            found_after_activate: false,
             generation: 0,
         }
     }

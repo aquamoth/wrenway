@@ -62,6 +62,7 @@ async fn a_switch_and_an_access_point_heard_on_the_network_are_listed_as_they_an
                 "dhcp_server": false,
                 "shown": true,
                 "waits_for": null,
+                "needs_trust": false,
                 "over_wifi": false,
                 "adoptable": false,
                 "adoption": null,
@@ -239,6 +240,12 @@ async fn a_switch_found_by_cable_is_trusted_and_checked_with_no_trust_first() {
     assert_eq!(core.get(&path).await.1, checked);
 }
 
+/// Has the owner trust the item at `path`, which one found from Activate on waits for (#487).
+async fn trust(core: &TestCore, path: &str) {
+    let (status, trusted) = core.patch(path, json!({ "spec": { "trusted": true } })).await;
+    assert_eq!((status, &trusted["spec"]["trusted"]), (200, &json!(true)), "{trusted}");
+}
+
 /// Sets the switch at `127.0.5.2` up by hand with the community its steps at `path` show.
 async fn set_up_by_its_steps(core: &TestCore, path: &str) {
     let steps = core.get(path).await.1["status"]["hand_setup"].clone();
@@ -246,13 +253,13 @@ async fn set_up_by_its_steps(core: &TestCore, path: &str) {
 }
 
 #[tokio::test]
-async fn a_switch_found_by_cable_is_served_from_the_infrastructure_network_at_once_which_home_reaches() {
+async fn a_switch_is_served_from_the_infrastructure_network_once_trusted_which_home_reaches() {
     let mut core = TestCore::activated().await;
     let (_, path) = found_switch(&mut core).await;
+    trust(&core, &path).await;
     let switch = vec!["02:00:00:00:00:21".to_string()];
     let group = |id: &str| core.mock.reachability().unwrap().groups.into_iter().find(|g| g.id == id).unwrap();
 
-    // Trusted from the moment it is found (#203), so it never changes address at Trust (#201).
     let infrastructure = group("infrastructure");
     assert_eq!(infrastructure.devices, switch);
     assert!(infrastructure.internet && !infrastructure.management, "{infrastructure:?}");
@@ -310,12 +317,13 @@ async fn the_check_of_a_switch_that_no_longer_answers_fails() {
 async fn the_check_fails_while_the_management_of_a_trusted_switch_is_on_the_lan_untagged_and_passes_once_on_the_vlan() {
     let mut core = TestCore::activated().await;
     let (_, path) = found_switch(&mut core).await;
+    trust(&core, &path).await;
     let id = path.rsplit('/').next().unwrap().to_string();
     let anomaly = format!("management_vlan:{id}");
     let listed = |list: &Value| list["items"].as_array().unwrap().iter().any(|a| a["id"] == anomaly.as_str());
     assert!(!listed(&core.get("/api/v1/anomalies").await.1), "no fault while it is offline");
-    // Online, it answers the box on the LAN untagged, as switches come: trusted by cable (#203), its
-    // last step moves it.
+    // Online, it answers the box on the LAN untagged, as switches come: its last
+    // step moves it.
     core.mock.report(Observation::presence(Presence::online("02:00:00:00:00:21", Some("127.0.5.2".into()))));
     let list = core.get_until("/api/v1/anomalies", listed).await;
     let fault = list["items"].as_array().unwrap().iter().find(|a| a["id"] == anomaly.as_str()).unwrap();
@@ -551,14 +559,15 @@ async fn an_access_point_that_asked_for_an_address_is_listed_only_as_infrastruct
 }
 
 #[tokio::test]
-async fn a_switch_found_by_cable_is_untrusted_on_request_as_a_risky_change_stays_so_heard_again_and_trust_brings_it_back()
+async fn a_switch_reached_by_cable_is_untrusted_on_request_as_a_risky_change_stays_so_heard_again_and_trust_brings_it_back()
  {
     let mut core = TestCore::activated().await;
     let (switch, path) = found_switch(&mut core).await;
     core.mock.report(Observation::presence(Presence::online(HALL_SWITCH, Some("127.0.5.2".into()))));
     core.mock.report(heard(&[(HALL_SWITCH, 3)]));
     core.get_until(&path, |item| item["status"]["online"] == true).await;
-    assert_eq!(core.mock.networks().unwrap().trunks, [3], "trusted by cable (#203)");
+    trust(&core, &path).await;
+    assert_eq!(core.mock.networks().unwrap().trunks, [3]);
     let operations = json!([{ "op": "update_infrastructure", "id": switch["id"], "spec": { "trusted": false } }]);
 
     let (status, preview) =
@@ -572,6 +581,7 @@ async fn a_switch_found_by_cable_is_untrusted_on_request_as_a_risky_change_stays
     let (status, untrusted) = core.patch(&path, json!({ "spec": { "trusted": false } })).await;
     assert_eq!((status, &untrusted["spec"]["trusted"]), (200, &json!(false)), "{untrusted}");
     assert_eq!(untrusted["status"]["hand_setup"], Value::Null, "no steps while it is untrusted (#191)");
+    assert_eq!(untrusted["status"]["needs_trust"], false, "the owner decided");
     assert_eq!(core.mock.networks().unwrap().trunks, Vec::<u32>::new(), "its port loses the trunk");
     let (_, window) = core.get("/api/v1/changesets/pending").await;
     let (status, _) = core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;

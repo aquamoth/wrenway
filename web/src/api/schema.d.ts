@@ -3684,9 +3684,10 @@ export interface components {
             /**
              * @description Whether a switch or an access point is trusted, and so Reported: the household's, so the
              *     appliance relies on what it reads from it, answers its RADIUS requests and puts it in the
-             *     Infrastructure network, with an address in its subnet. One reached by cable is trusted from the
-             *     moment it is found (#203), until the owner untrusts it (`false`), which stays until the owner
-             *     trusts it again, heard again or after a restart (#208). One reached over Wi-Fi
+             *     Infrastructure network, with an address in its subnet. One found during setup and reached
+             *     by cable is trusted from the moment it is found (#203); one found from Activate on is trusted
+             *     only once the owner trusts it (#487). The owner can untrust any (`false`), which stays until the
+             *     owner trusts it again, heard again or after a restart (#208). One reached over Wi-Fi
              *     (`status.over_wifi`: an extender, or behind one) is trusted only once the owner trusts it,
              *     then set up by hand, then checked. The appliance shows it and reports what it can read from
              *     it, but never configures it. One nobody trusted yet is read too, but only to place it. Trust
@@ -3780,6 +3781,11 @@ export interface components {
              */
             model?: string | null;
             /**
+             * @description Whether it is reachable and waits for the owner to trust it (#487): a switch or an access point
+             *     nobody trusted, untrusted or put in the Black hole yet.
+             */
+            needs_trust: boolean;
+            /**
              * @description Whether it is reachable now: the appliance sees a switch's or an access point's hardware
              *     address on the network, as it sees a device's (`online` of a device), or, for one at no
              *     address, hears it on a box port by its LLDP or its tagged frames; an inferred switch while
@@ -3789,8 +3795,8 @@ export interface components {
             online: boolean;
             /**
              * @description Whether the appliance ever reached a switch or an access point over an access point's Wi-Fi
-             *     (#203): it is an extender, or behind one. Only such a one waits for the owner's trust; one
-             *     reached by cable is trusted from the moment it is found. Whether one is reached by cable isn't
+             *     (#203): it is an extender, or behind one. Such a one waits for the owner's trust whenever it was
+             *     found; one reached by cable only when it was found from Activate on. Whether one is reached by cable isn't
              *     known as it is found, so this is false until an access point lists it, or one on its way up,
              *     among its Wi-Fi clients, and stays true from then on. False for the appliance and an inferred
              *     switch.

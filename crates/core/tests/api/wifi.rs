@@ -5,8 +5,8 @@ use serde_json::{Value, json};
 
 use crate::support::{Kind, TestCore};
 
-/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, reached by cable, so trusted at
-/// once (#203; trusting it again changes nothing), sets it up by hand with the SNMP community its steps
+/// Has the appliance hear the access point `attic-ap` at `127.0.5.3`, reached by cable, trusts it
+/// (which changes nothing before Activate, where it is trusted at once, #203), sets it up by hand with the SNMP community its steps
 /// show and checks it, and gives its path.
 async fn trusted_access_point(core: &mut TestCore) -> String {
     core.answering("127.0.5.3", Kind::AccessPoint, "02:00:00:00:00:22", "attic-ap", "Example AP-2").await;
@@ -199,7 +199,7 @@ async fn after_activate_a_change_to_the_wifi_is_a_revision_and_goes_in_a_changes
         [
             "Renamed the Wi-Fi to \"Attic Loft\"",
             "Changed the Wi-Fi password",
-            "Brought in the Wi-Fi for access point \"attic-ap\"",
+            "Trusted access point \"attic-ap\"",
             "Activated"
         ]
     );

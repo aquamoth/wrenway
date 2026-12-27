@@ -7,6 +7,7 @@ mod accounts;
 mod adoption;
 mod anomalies;
 mod anti_forgery;
+mod approval;
 mod changesets;
 mod configuration;
 mod deadline;
