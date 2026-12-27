@@ -15,7 +15,8 @@ test('the Wi-Fi step asks for the country with the time zone’s preselected, an
   const shown = async () => JSON.parse(await testbed.sim('show')).wifi
   const wifi = async () => (await testbed.get('/api/v1/wifi')).body as Wifi
   await testbed.savePassword()
-  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'wifi' } })
+  // The box's radio brings the step in once the core reaches the HAL; until then it is refused.
+  await expect.poll(async () => (await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'wifi' } })).status).toBe(200)
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
   await expect(page.getByRole('heading', { name: 'Your Wi-Fi' })).toBeVisible()
