@@ -1,0 +1,5 @@
+# svgo, which comes with astro, still asks for versions of these with advisories. Remove when a newer
+# svgo doesn't (`pnpm why css-what`).
+overrides:
+  css-select: ^7.0.0
+  css-what: ^8.1.0
