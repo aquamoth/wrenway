@@ -44,7 +44,7 @@ impl Engine {
             return Err(Refusal::invalid("already_there", message).into());
         }
         // The admin password goes back too, which nobody who rolls back another change may expect.
-        let password = if state.accounts == before.accounts { "" } else { ", with the admin password from then" };
+        let password = if state.accounts == before.accounts { "" } else { " and its admin password" };
         let summary = format!("Rolled back to revision {}{password}", to.0);
         let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };
         self.make(&mut conn, change, &[], None).await?;

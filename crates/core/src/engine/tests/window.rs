@@ -83,7 +83,7 @@ pub(super) async fn a_rollback_that_brings_back_another_admin_password_says_so()
 
     engine.roll_back(RevisionId(3), root_on_the_web(), None).await.unwrap();
 
-    assert_eq!(summaries(&engine).last().unwrap(), "Rolled back to revision 3, with the admin password from then");
+    assert_eq!(summaries(&engine).last().unwrap(), "Rolled back to revision 3 and its admin password");
     assert!(engine.sign_in(&AccountId::root(), PASSWORD, None).await.is_ok());
     assert!(engine.sign_in(&AccountId::root(), new, None).await.is_err());
 

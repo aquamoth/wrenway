@@ -250,8 +250,14 @@ export function ChangePasswordSheet({ open, onClose }: SheetProps) {
     <Sheet open={open} onClose={onClose} icon={ICON.password} label="Change admin password" says="Every other browser is signed out." actions={[change, CANCEL]}>
       <form id="change-password" onSubmit={submit} className="flex flex-col gap-3">
         <AccountName />
-        <PasswordField label="Current password" placeholder="Current password" value={current} onChange={typed(setCurrent)} autoComplete="current-password" invalid={refused === 'current'} />
-        <PasswordField label="New password" placeholder="New password" value={password} onChange={typed(setPassword)} autoComplete="new-password" invalid={refused === 'new'} />
+        <div>
+          <p className="mb-1 px-1 text-sm text-slate-600" aria-hidden="true">Current password</p>
+          <PasswordField label="Current password" value={current} onChange={typed(setCurrent)} autoComplete="current-password" invalid={refused === 'current'} />
+        </div>
+        <div>
+          <p className="mb-1 px-1 text-sm text-slate-600" aria-hidden="true">New password</p>
+          <PasswordField label="New password" value={password} onChange={typed(setPassword)} autoComplete="new-password" invalid={refused === 'new'} />
+        </div>
       </form>
     </Sheet>
   )
