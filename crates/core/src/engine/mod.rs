@@ -981,6 +981,19 @@ impl Shown {
     }
 }
 
+/// `state`, an earlier one or a file's, as it is put in place of `current` by a rollback, a revert or a
+/// restore: with what the appliance keeps of `current` whatever `state` says, and what `state` is too
+/// old to have. The household's Wi-Fi is kept so too: once it is in it stays, and an activated
+/// appliance with none would have no Wi-Fi to serve (#486).
+fn kept_from(state: state::State, current: &state::State) -> state::State {
+    let state = group_addressing::kept_from(state, current);
+    let state = radius::kept_from(state, current);
+    let state = community::kept_from(state, current);
+    let mut state = adoption::kept_from(state, current);
+    state.wifi = state.wifi.or_else(|| current.wifi.clone());
+    state
+}
+
 /// Refuses what can't be done while no HAL is connected. `what` ends the message, after "so": "it
 /// can't be activated".
 fn no_hal(what: &str) -> Refusal {
@@ -1032,6 +1045,7 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     let Desired {
         onboard,
         wifi,
+        setup_wifi,
         wifi_on_screen,
         alarm,
         networks,
@@ -1068,12 +1082,18 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
     }
-    let changed =
-        was.is_none_or(|old| old.onboard != *onboard || old.wifi != *wifi || old.wifi_on_screen != *wifi_on_screen);
+    let changed = was.is_none_or(|old| {
+        old.onboard != *onboard
+            || old.wifi != *wifi
+            || old.setup_wifi != *setup_wifi
+            || old.wifi_on_screen != *wifi_on_screen
+    });
     // The box's screen shows the household's Wi-Fi whatever serves it (#359): on a box with no radio
     // of its own, the HAL is handed it for the screen alone, and when it goes, to take it off.
     let for_the_screen = wifi.is_some() || was.is_some_and(|old| old.wifi.is_some());
-    if changed && (*onboard || for_the_screen) {
+    // To the HAL no name is the setup Wi-Fi, so an activated appliance never hands it that (#486).
+    let named = wifi.is_some() || *setup_wifi;
+    if changed && named && (*onboard || for_the_screen) {
         // The household's Wi-Fi with the country the owner said the box is in; the setup Wi-Fi with none.
         // Either with whether the box's screen shows it.
         let (name, password, country) = match wifi {

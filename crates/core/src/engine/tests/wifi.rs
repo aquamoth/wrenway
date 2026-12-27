@@ -256,6 +256,59 @@ async fn on_a_radio_that_serves_one_network_an_unconfirmed_activate_brings_the_s
     assert!(engine.activated().unwrap());
 }
 
+/// The Wi-Fi's state in a revision from before the box had any, as from before it had a radio.
+async fn with_a_revision_from_before_the_wifi() -> (Arc<Engine>, Arc<MockHal>, RevisionId) {
+    let (engine, mock) = on_a_one_network_radio().await;
+    let activated = engine.activate(root()).await.unwrap();
+    engine.confirm(activated.id, activated.id, root()).await.unwrap();
+    let (before, older) = {
+        let mut store = engine.store();
+        let now = store.state().unwrap();
+        let made_at = activated.status.made_at;
+        let made =
+            |summary: &str| RevisionStatus { made_at, made_by: None, summary: summary.into(), same_as_now: true };
+        let without = state::State { wifi: None, ..now.clone() };
+        let older = store.save_revision(&without, &made("Without Wi-Fi"), WindowAfter::Unchanged).unwrap();
+        store.save_revision(&now, &made("With Wi-Fi"), WindowAfter::Unchanged).unwrap();
+        (now, older.id)
+    };
+    assert!(before.wifi.is_some());
+    // Something else changed since, so there is something to roll back.
+    engine.update_group(&GroupId::home(), &rename_group("Family"), root(), None).await.unwrap();
+    (engine, mock, older)
+}
+
+#[tokio::test]
+async fn a_rollback_to_before_the_wifi_keeps_the_household_wifi_and_never_opens_the_setup_wifi() {
+    let (engine, mock, older) = with_a_revision_from_before_the_wifi().await;
+    let household = engine.wifi().unwrap().unwrap().spec;
+
+    engine.roll_back(older, root(), None).await.unwrap();
+
+    assert_eq!(engine.group(&GroupId::home()).unwrap().spec.name, "Home", "rolled back");
+    assert_eq!(engine.wifi().unwrap().unwrap().spec, household);
+    assert_eq!(mock.wifi(), Some(Some(household.name)));
+}
+
+#[tokio::test]
+async fn an_activated_box_with_no_household_wifi_hands_its_radio_nothing_rather_than_the_setup_wifi() {
+    let (engine, mock) = on_a_one_network_radio().await;
+    let activated = engine.activate(root()).await.unwrap();
+    engine.confirm(activated.id, activated.id, root()).await.unwrap();
+    let without = state::State { wifi: None, ..engine.store().state().unwrap() };
+    engine.store().save_state(&without).unwrap();
+    let handed = mock.calls().len();
+
+    // Handed everything afresh, with no Wi-Fi in the state.
+    let mut conn = engine.connection.lock().await;
+    conn.handed = None;
+    hand_over(&mut conn, engine.handing().unwrap()).await.unwrap();
+
+    let calls = mock.calls().split_off(handed);
+    assert!(calls.iter().any(|c| matches!(c, Call::ApplyNetworks(..))), "{calls:?}");
+    assert!(!calls.iter().any(|c| matches!(c, Call::ApplyWifi(..))), "{calls:?}");
+}
+
 #[tokio::test]
 async fn a_radio_that_refuses_the_household_wifi_is_an_anomaly_and_the_revert_of_activate_says_what_it_refused() {
     let (engine, mock) = on_a_one_network_radio().await;

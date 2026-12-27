@@ -153,7 +153,6 @@ mod tests {
             listened: [1, 2, 3, 4].into(),
             hearing: None,
             speeds: Default::default(),
-            linked: Default::default(),
             dropped: Vec::new(),
             lldp: Vec::new(),
             answers_on: Default::default(),

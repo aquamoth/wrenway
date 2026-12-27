@@ -173,3 +173,32 @@ test('after Activate the phone that lost the router is told to join the househol
   await expect(back.getByText(/Join the Wi-Fi/)).toHaveCount(0)
   testbed.thawCore()
 })
+
+test('a restore at first boot on the phone on the setup Wi-Fi names no cable while it waits for the router', async ({ testbed }) => {
+  await testbed.startSimulator(['--ports', '1', '--radio', 'one-network'])
+  await testbed.startCore()
+  await expect.poll(() => onTheRadio(testbed), 'the setup Wi-Fi').toBeNull()
+  await testbed.sim('join', PHONE)
+  await testbed.device(PHONE, 'phone')
+  const page = await testbed.phone({ device: PHONE })
+  // The router accepts the file and starts again on it, and this page doesn't reach it any more.
+  let tried = 0
+  await page.route('**/api/v1/system/restore', (route) => route.fulfill({ status: 202 }))
+  await page.route('**/api/v1/accounts/root/sessions', (route) => {
+    tried += 1
+    return route.abort()
+  })
+  await page.clock.install()
+  await page.goto('/')
+  await button(page, 'Restore a saved configuration').click()
+  await page.getByLabel('Configuration file').setInputFiles({ name: 'configuration.age', mimeType: 'application/octet-stream', buffer: Buffer.from('a file') })
+  await page.getByLabel("The file's password").fill(PASSWORD)
+  await button(page, 'Restore').click()
+
+  await expect.poll(() => tried).toBeGreaterThan(0)
+  const rejoin = page.getByText("If this page doesn't continue, turn this device's Wi-Fi off and on.")
+  await expect(rejoin, 'not yet').toHaveCount(0)
+  await page.clock.fastForward(15_000)
+  await expect(rejoin, "once the router hasn't answered for 15 seconds").toBeVisible()
+  await expect(page.getByText(/network cable/)).toHaveCount(0)
+})
