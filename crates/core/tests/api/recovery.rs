@@ -37,16 +37,11 @@ async fn tablet(core: &TestCore) -> (serde_json::Value, Client) {
     (device, core.anonymous().from("127.0.2.1".parse().unwrap()))
 }
 
+/// Whether the recovery is open to the device `client` is on.
 async fn open(client: &Client) -> bool {
-    recovery(client).await.0
-}
-
-/// Whether the recovery is open to the device `client` is on, and whether it says that device is on
-/// the router's own Wi-Fi.
-async fn recovery(client: &Client) -> (bool, bool) {
     let (status, recovery) = client.get("/api/v1/system/recovery").await;
     assert_eq!(status, 200, "{recovery}");
-    (recovery["status"]["open"].as_bool().unwrap(), recovery["status"]["on_wifi"].as_bool().unwrap())
+    recovery["status"]["open"].as_bool().unwrap()
 }
 
 #[tokio::test]
@@ -59,7 +54,7 @@ async fn the_recovery_answers_before_sign_in_and_is_open_only_to_the_device_alon
 
     core.mock.set_since_boot(SignedDuration::from_secs(90));
 
-    assert_eq!(recovery(&tablet).await, (true, false), "open, to a device on a cable");
+    assert!(open(&tablet).await);
     assert!(!open(&core.anonymous().from("127.0.2.2".parse().unwrap())).await, "another device");
     assert!(!open(&laptop).await, "signed in or not");
     assert!(!open(&core.anonymous()).await, "a request from no device the appliance can tell");
@@ -123,9 +118,9 @@ async fn the_factory_reset_without_the_password_answers_before_sign_in_and_only_
 
 const PHONE: &str = "02:00:00:00:00:05";
 
-/// `port` runs at `speed_mbps` (`None`: it has no link), on a NIC that tells its speeds.
-fn port_runs_at(port: u32, speed_mbps: Option<u32>) -> Observation {
-    Observation::port_speed(PortSpeed { port, speed_mbps, advertised_mbps: vec![1000, 100, 10], partner_mbps: vec![] })
+/// `port` has no link, on a NIC that tells its speeds.
+fn no_link(port: u32) -> Observation {
+    Observation::port_speed(PortSpeed { port, advertised_mbps: vec![1000, 100, 10], ..PortSpeed::default() })
 }
 
 /// An activated appliance on a box with these `ports` and a radio that serves one network at a time,
@@ -154,56 +149,33 @@ async fn phone_alone_with_nothing_in_port_1(core: &TestCore) -> (serde_json::Val
     core.mock.set_since_boot(SignedDuration::from_secs(30));
     core.mock.jump_to("2030-01-01T00:00:30Z".parse().unwrap());
     core.mock.report(Observation::upstream(Upstream { port: 1, lease: None, listened: false }));
-    core.mock.report(port_runs_at(1, None));
+    core.mock.report(no_link(1));
     heard_on_wifi(core, &[PHONE]).await;
     let (device, _) = core.device_browser(PHONE, "phone", "127.0.2.5").await;
     (device, core.anonymous().from("127.0.2.5".parse().unwrap()))
 }
 
 #[tokio::test]
-async fn a_box_with_one_port_started_with_nothing_in_it_brings_its_setup_wifi_back_and_the_phone_alone_on_it_regains_access()
- {
+async fn a_box_with_one_port_started_with_nothing_in_it_keeps_the_household_wifi_and_admits_nobody_on_it() {
     let (core, household) = activated_on_a_box_with_a_radio(&[1]).await;
-    let (device, mut phone) = phone_alone_with_nothing_in_port_1(&core).await;
-    eventually("the setup Wi-Fi in place of the household's", || core.mock.wifi() == Some(None)).await;
-    assert_eq!(recovery(&phone).await, (false, false), "not before a minute of listening");
-
+    let (status, file, _) = core.client.download(PASSWORD).await;
+    assert_eq!(status, 200);
+    let (_, phone) = phone_alone_with_nothing_in_port_1(&core).await;
     core.mock.set_since_boot(SignedDuration::from_secs(90));
 
-    assert_eq!(recovery(&phone).await, (true, true), "open, to a device on the Wi-Fi");
-    assert_eq!(phone.sign_in(PASSWORD).await.0, 204);
-    let (_, device) = core.get(&format!("/api/v1/devices/{}", device["id"].as_str().unwrap())).await;
-    assert_eq!(device["spec"]["group"], "home");
-    let (_, revisions) = core.get("/api/v1/revisions").await;
-    let newest = &revisions["items"][0]["status"]["summary"];
-    assert_eq!(newest, "Moved device \"phone\" to Home, signing in on it alone with the router");
-
-    // The internet cable goes back in: the household's Wi-Fi is back, and the recovery is closed.
-    core.mock.report(port_runs_at(1, Some(1000)));
-    eventually("the household's Wi-Fi back on the radio", || core.mock.wifi() == Some(Some(household.clone()))).await;
-    assert!(!open(&phone).await);
+    assert!(!open(&phone).await, "alone, but on the Wi-Fi");
     let (status, refused) = phone.post("/api/v1/system/recovery/factory-reset", json!({})).await;
     assert_eq!((status, refused["code"].as_str()), (422, Some("not_alone")), "{refused}");
-}
-
-#[tokio::test]
-async fn the_phone_alone_on_the_setup_wifi_may_factory_reset_the_box_with_one_port_without_the_password() {
-    let (core, _) = activated_on_a_box_with_a_radio(&[1]).await;
-    let (_, phone) = phone_alone_with_nothing_in_port_1(&core).await;
-    let (status, refused) = phone.post("/api/v1/system/recovery/factory-reset", json!({})).await;
-    assert_eq!((status, refused["code"].as_str()), (422, Some("not_alone")), "not before a minute: {refused}");
-
-    core.mock.set_since_boot(SignedDuration::from_secs(90));
-
-    let answer = phone.post("/api/v1/system/recovery/factory-reset", json!({})).await;
-    assert_eq!(answer, (202, serde_json::Value::Null));
+    let (status, refused) = phone.restore("/api/v1/system/recovery/restore", &file, PASSWORD, None).await;
+    assert_eq!((status, refused["code"].as_str()), (422, Some("not_alone")), "{refused}");
+    assert_eq!(core.mock.wifi(), Some(Some(household)), "never the setup Wi-Fi again");
 }
 
 #[tokio::test]
 async fn a_box_with_several_ports_and_a_radio_admits_nobody_on_its_wifi_and_recovers_on_a_cable_as_before() {
     let (core, household) = activated_on_a_box_with_a_radio(&[1, 2, 3, 4]).await;
     for port in 1..=4 {
-        core.mock.report(port_runs_at(port, None));
+        core.mock.report(no_link(port));
     }
     let (_, phone) = phone_alone_with_nothing_in_port_1(&core).await;
     core.mock.set_since_boot(SignedDuration::from_secs(90));

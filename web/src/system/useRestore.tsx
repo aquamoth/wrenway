@@ -19,7 +19,7 @@
 // the router not answer within 15 seconds, one line appears under the fields, and nothing else moves:
 // "If this page doesn't continue, unplug this device's network cable and plug it back in." (#132), or,
 // to a device on the router's own Wi-Fi (`onWifi`), "If this page doesn't continue, turn this device's
-// Wi-Fi off and on." (#277)
+// Wi-Fi off and on." (#278)
 import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { write, type Refusal, type WriteOptions } from '../api/write'
 import { cx } from '../ui/cx'
