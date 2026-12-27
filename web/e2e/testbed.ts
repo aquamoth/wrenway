@@ -389,6 +389,9 @@ export class Testbed {
    */
   async activate() {
     if (!this.session) await this.savePassword()
+    // With no internet port found, the owner chooses one on the Ready page: port 1 here (#488).
+    const { items: [wan] } = (await this.get('/api/v1/wans')).body as { items: { id: string; spec: { port: number | null } }[] }
+    if (wan.spec.port === null) await this.request('PATCH', `/api/v1/wans/${wan.id}`, { spec: { port: 1 } })
     const { status } = await this.call('POST', '/api/v1/setup/activate')
     if (status !== 201) throw new Error(`activating answered ${status}`)
     // On a box with a radio of its own, Activate puts the household's Wi-Fi in place of the setup

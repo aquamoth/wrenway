@@ -1250,9 +1250,11 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Activate the appliance: the end of first boot, once. It needs only the admin password: no
-         *     internet, no WAN. From then on every device is routed as its access group says, the WAN stays
-         *     where it is now and no longer moves by itself, and the wizard is gone. It makes revision 1, so
+         * Activate the appliance: the end of first boot, once. It needs only the admin password, no
+         *     internet. From then on every device is routed as its access group says, the WAN stays
+         *     where it is now and no longer moves by itself, and the wizard is gone. Set the WAN's port first
+         *     when it is null: with none, the appliance serves only the ports its owner's devices are on until
+         *     it is set. It makes revision 1, so
          *     history starts with a working network; nothing saved before it is a revision.
          */
         post: operations["activate"];
@@ -5729,7 +5731,8 @@ export interface components {
             /**
              * Format: int32
              * @description The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set
-             *     one by hand, and no port has a lease.
+             *     one by hand, and no port had a lease until Activate. An activated appliance then serves only
+             *     the ports its owner's devices are on.
              * @example 2
              */
             port?: number | null;

@@ -171,6 +171,14 @@ pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
     state.wan_port.or_else(|| leases.and_then(wan_pick::pick))
 }
 
+/// Whether an activated appliance knows none of the box's ports as its internet port: it was
+/// activated with no WAN, or restored from a file that names none, or one this box doesn't have
+/// (#488). It then serves only the ports its owner is on ([`dhcp`]), until someone sets the WAN.
+/// Always `false` before Activate, when the appliance is still looking for it.
+pub fn internet_port_unknown(state: &State, ports: &Ports) -> bool {
+    state.activated && !state.wan_port.is_some_and(|wan| ports.all.contains(&wan))
+}
+
 /// The ports, other than the WAN's, where another router hands out addresses: every port with a
 /// lease that isn't the WAN. The appliance can't tell an old router on the LAN side from a modem
 /// that isn't the WAN, and needn't: either hands out addresses there. Empty while nobody can tell

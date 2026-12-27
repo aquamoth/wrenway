@@ -57,6 +57,7 @@ pub(super) async fn before_activate_a_new_device_is_in_home_on_homes_subnet_and_
     let home = engine.group(&GroupId::home()).unwrap().spec.subnet.unwrap();
     assert_eq!(home, lan(&mock));
 
+    the_wan_is_port_1(&engine).await;
     engine.activate(root_on_the_web()).await.unwrap();
 
     assert_eq!(mock.dhcp(), Some(served_from(&["02:00:00:00:00:01"], &[], &[])));
@@ -72,6 +73,7 @@ pub(super) async fn a_device_placed_in_visitors_before_activate_moves_to_visitor
     let phone = engine.devices().unwrap()[1].id.clone();
     engine.update_device(&phone, &move_to(GroupId::visitors()), None, None).await.unwrap();
 
+    the_wan_is_port_1(&engine).await;
     engine.activate(root_on_the_web()).await.unwrap();
 
     assert_eq!(mock.dhcp(), Some(served_from(&["02:00:00:00:00:01"], &["02:00:00:00:00:02"], &[])));
@@ -81,6 +83,7 @@ pub(super) async fn a_device_placed_in_visitors_before_activate_moves_to_visitor
 pub(super) async fn after_activate_a_new_device_is_in_untrusted_on_untrusteds_subnet() {
     let (engine, mock) = engine_with_password().await;
     engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
+    the_wan_is_port_1(&engine).await;
     engine.activate(root_on_the_web()).await.unwrap();
 
     engine.observed(lease("02:00:00:00:00:02", "laptop")).await.unwrap();

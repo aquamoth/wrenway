@@ -58,6 +58,7 @@ pub(super) async fn activate_and_a_rename_bounce_nobody() {
     engine.observed(heard(&[("02:00:00:00:00:01", 3)])).await.unwrap();
     let tablet = engine.devices().unwrap()[0].id.clone();
 
+    the_wan_is_port_1(&engine).await;
     engine.activate(root_on_the_web()).await.unwrap();
     engine.update_device(&tablet, &rename("Kitchen tablet"), root_on_the_web(), None).await.unwrap();
 
@@ -132,6 +133,7 @@ pub(super) async fn a_tablet_behind_a_reported_switch() -> (Arc<Engine>, Arc<Moc
     let (engine, mock, switch) = with_a_switch().await;
     engine.update_infrastructure(&switch.id, &infrastructure_patch(None, None, Some(true)), None).await.unwrap();
     engine.save_password(PASSWORD, None, None).await.unwrap();
+    the_wan_is_port_1(&engine).await;
     engine.activate(root()).await.unwrap();
     engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
     engine.observed(heard(&[("02:00:00:00:00:15", 3), ("02:00:00:00:00:01", 3)])).await.unwrap();

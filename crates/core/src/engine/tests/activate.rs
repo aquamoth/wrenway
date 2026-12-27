@@ -182,6 +182,7 @@ pub(super) fn summaries(engine: &Engine) -> Vec<String> {
 /// device's id.
 pub(super) async fn activated_with_a_tablet() -> (Arc<Engine>, Arc<MockHal>, DeviceId) {
     let (engine, mock) = engine_with_password().await;
+    the_wan_is_port_1(&engine).await;
     engine.activate(root_on_the_web()).await.unwrap();
     engine.observed(lease("02:00:00:00:00:01", "tablet")).await.unwrap();
     let id = engine.devices().unwrap()[0].id.clone();
