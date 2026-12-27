@@ -37,6 +37,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0019_speed_results.sql"),
     include_str!("migrations/0020_plugin_filters.sql"),
     include_str!("migrations/0021_first_leased.sql"),
+    include_str!("migrations/0022_waits_for_trust.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -173,7 +174,7 @@ impl SqliteStore {
         params: impl rusqlite::Params,
     ) -> Result<Vec<SeenInfrastructure>, StoreError> {
         let sql = format!(
-            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked, connected_unasked, generation, over_wifi FROM seen_infrastructure {tail}"
+            "SELECT id, kind, hardware_address, ip_address, name, model, first_seen, last_seen, radius_asked, connected_unasked, generation, over_wifi, found_after_activate FROM seen_infrastructure {tail}"
         );
         let mut statement = self.db.prepare_cached(&sql)?;
         let rows = statement
@@ -191,6 +192,7 @@ impl SqliteStore {
                     r.get::<_, Option<String>>(9)?,
                     r.get::<_, u32>(10)?,
                     r.get::<_, bool>(11)?,
+                    r.get::<_, bool>(12)?,
                 ))
             })?
             .collect::<Result<Vec<_>, _>>()?;
@@ -209,6 +211,7 @@ impl SqliteStore {
                     connected_unasked,
                     generation,
                     over_wifi,
+                    found_after_activate,
                 )| {
                     Ok(SeenInfrastructure {
                         id: InfrastructureId(id.to_string()),
@@ -224,6 +227,7 @@ impl SqliteStore {
                         connected_unasked: connected_unasked.as_deref().map(timestamp).transpose()?,
                         generation,
                         over_wifi,
+                        found_after_activate,
                     })
                 },
             )
@@ -794,9 +798,12 @@ impl Store for SqliteStore {
         at: jiff::Timestamp,
     ) -> Result<SeenInfrastructure, StoreError> {
         let row = id.0.parse::<i64>().map_err(|_| StoreError(format!("no item {id} to record anew")))?;
+        let activated = self.state()?.activated;
         self.db.execute(
-            "UPDATE seen_infrastructure SET generation = generation + 1, first_seen = ?2, last_seen = ?2 WHERE id = ?1",
-            params![row, at.to_string()],
+            "UPDATE seen_infrastructure SET generation = generation + 1, first_seen = ?2, last_seen = ?2,
+                 found_after_activate = ?3
+             WHERE id = ?1",
+            params![row, at.to_string(), activated],
         )?;
         self.select_infrastructure("WHERE id = ?1", [row])?
             .into_iter()
@@ -823,16 +830,26 @@ impl Store for SqliteStore {
     ) -> Result<SeenInfrastructure, StoreError> {
         self.unsynced(|store| {
             let address = found.hardware_address.to_ascii_lowercase();
+            let activated = store.state()?.activated;
             store.db.execute(
-                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)
+                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen,
+                     found_after_activate)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)
                  ON CONFLICT (hardware_address) DO UPDATE SET
                      kind = excluded.kind,
                      ip_address = excluded.ip_address,
                      name = coalesce(excluded.name, name),
                      model = coalesce(excluded.model, model),
                      last_seen = excluded.last_seen",
-                params![address, kind.as_str(), found.ip_address.to_string(), found.name, found.model, at.to_string()],
+                params![
+                    address,
+                    kind.as_str(),
+                    found.ip_address.to_string(),
+                    found.name,
+                    found.model,
+                    at.to_string(),
+                    activated
+                ],
             )?;
             store.select_infrastructure("WHERE hardware_address = ?1", [&address])?
                 .into_iter()
@@ -865,10 +882,12 @@ impl Store for SqliteStore {
                 )?;
                 return Ok(None);
             }
+            let activated = store.state()?.activated;
             store.db.execute(
-                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-                params![address, kind.as_str(), heard.ip_address, heard.name, heard.model, at.to_string()],
+                "INSERT INTO seen_infrastructure (hardware_address, kind, ip_address, name, model, first_seen, last_seen,
+                     found_after_activate)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
+                params![address, kind.as_str(), heard.ip_address, heard.name, heard.model, at.to_string(), activated],
             )?;
             Ok(store.select_infrastructure("WHERE hardware_address = ?1", [&address])?.into_iter().next())
         })

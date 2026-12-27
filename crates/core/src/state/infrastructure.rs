@@ -117,8 +117,8 @@ pub struct InfrastructureIntent {
     pub black_hole: bool,
     #[serde(default)]
     pub trusted: bool,
-    /// The owner untrusted it (#208): one reached by cable, which is trusted from the moment it is
-    /// found, stays untrusted until the owner trusts it again, heard again or after a restart. Left
+    /// The owner untrusted it (#208): one trusted without a press, as one found by cable during setup
+    /// is, stays untrusted until the owner trusts it again, heard again or after a restart. Left
     /// out of the document while it isn't set.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub untrusted: bool,

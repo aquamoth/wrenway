@@ -56,8 +56,9 @@ impl Engine {
     /// named and described as its LLDP gives, if it does; else a device, at no address. A device heard
     /// already, at an address, becomes a switch or an access point only when its LLDP says outright
     /// that it is one; and a switch or an access point found already takes only a name or a model it
-    /// has none of. Each is placed where it is heard, and one reached by cable is trusted, so its port
-    /// gets the trunk like any trusted switch's. A forgotten one heard again is a new one. Gives what
+    /// has none of. Each is placed where it is heard. During setup one reached by cable is trusted, so
+    /// its port gets the trunk like any trusted switch's; from Activate on it waits for the owner's
+    /// trust (#487). A forgotten one heard again is a new one. Gives what
     /// clients must hear. Under the connection lock.
     pub(super) async fn heard_on_ports(&self, conn: &HalConnection, hal: &Arc<dyn Hal>) -> Result<Vec<Changed>, Error> {
         let (lldp, dropped) = match self.ports().as_ref() {
@@ -341,7 +342,8 @@ impl Engine {
     }
 
     /// Keeps what answered over SNMP, stamped `at`, and tells clients: a switch or an access point
-    /// as infrastructure, trusted while it is reached by cable (#203), anything else as a device, named
+    /// as infrastructure, trusted by cable during setup (#203) and once the owner trusts it from
+    /// Activate on (#487), anything else as a device, named
     /// as it named itself when nothing named it yet. An access point found brings the Wi-Fi in when
     /// there is none yet ([`Engine::bring_in_wifi`]). Each is placed at the HAL at once, by its hardware
     /// address: in the setup group until Activate, and from then on in its access group (Untrusted
@@ -380,8 +382,8 @@ impl Engine {
 
     /// Brings the household's Wi-Fi in, with a suggestion drawn once ([`state::WifiSpec::suggested`]), when a
     /// trusted access point out of the Black hole serves it and there is none yet. Trust used to be a
-    /// change, which brought it in; one reached by cable is trusted from the moment it is found
-    /// (#203), with no change, so the appliance brings it in for itself. Before Activate it is saved as
+    /// change, which brought it in; one found during setup and reached by cable is trusted from the
+    /// moment it is found (#203), with no change, so the appliance brings it in for itself. Before Activate it is saved as
     /// the state; from Activate on it is a revision the appliance makes (`made_by` null), stamped by the
     /// HAL's clock, so that a changeset previewed since sees it, and it waits while the clock isn't
     /// read. Once it is in it stays. Gives what clients must hear: the revision, the Wi-Fi, and the

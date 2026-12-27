@@ -68,7 +68,7 @@ export type Node = {
   apart?: 'untrusted' | 'black_hole'
   /** Greyed: a switch or an access point nobody trusted yet, or an item of infrastructure behind one, which waits for it (#175); one in the Black hole, and everything behind it, devices too, which it cuts off (#180). */
   dim?: boolean
-  /** A switch or an access point the owner trusted, which waited for Trust since it was reached over Wi-Fi (#203); not one reached by cable, which is trusted from the moment it is found. */
+  /** A switch or an access point the owner trusted, which waited for Trust since it was reached over Wi-Fi (#203); not one reached by cable. First boot ticks it, where one reached by cable is trusted from the moment it is found. */
   trusted?: boolean
   /** Whether an anomaly the owner hasn't accepted is on it, or, before Activate, it hands out addresses on the LAN (#318). */
   attention?: boolean

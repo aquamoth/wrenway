@@ -191,6 +191,10 @@ pub struct Wiring {
     /// it of one a link reaches, but that one's way up (#260): as far as the readings place it. What
     /// is on that port too, and can't be read, may be what keeps it from being placed.
     pub learned_at: BTreeMap<InfrastructureId, ItemPort>,
+    /// The wiring without the switches and access points nobody trusted, each no more than an address
+    /// heard, while there is any (#487): what the plan gives each port its role by
+    /// ([`Wiring::relied_on`]), so nothing one of them says of itself or of the others changes a port.
+    pub without_untrusted: Option<Box<Wiring>>,
 }
 
 /// A VLAN the box drops what comes in tagged with on one of its ports, since the port doesn't carry
@@ -255,6 +259,11 @@ pub struct Through {
 }
 
 impl Wiring {
+    /// The wiring as far as the appliance relies on it: worked out from what is trusted alone.
+    pub fn relied_on(&self) -> &Wiring {
+        self.without_untrusted.as_deref().unwrap_or(self)
+    }
+
     /// Every place `device` is on now (#256): the one of its newest hardware address first.
     pub fn attachment_points(&self, device: &DeviceId) -> impl Iterator<Item = &Attachment> {
         self.attachments.get(device).into_iter().chain(self.elsewhere.get(device).into_iter().flatten())

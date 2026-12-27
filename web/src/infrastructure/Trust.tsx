@@ -1,7 +1,8 @@
 // Trust (#170), the primary at the foot of the sheet of a switch or an access point nobody trusted:
 // "this is mine", so from then on the router reads it and answers its RADIUS requests. One reached by
-// cable is trusted from the moment the router finds it (#203), until the owner untrusts it (#208), so
-// it is for one reached over Wi-Fi, an extender or one behind it, and one the owner untrusted. Behind
+// cable during setup is trusted from the moment the router finds it (#203), until the owner untrusts it
+// (#208), so it is for one found from Activate on (#487), one reached over Wi-Fi, an extender or one
+// behind it, and one the owner untrusted. Behind
 // one nobody trusted yet it is greyed and says what it waits for ("Trust Office switch first", #175).
 import { api, type Infrastructure } from '../api/client'
 import { write } from '../api/write'

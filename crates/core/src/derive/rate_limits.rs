@@ -203,6 +203,7 @@ mod tests {
             connected_unasked: None,
             // Reached over Wi-Fi, so trusted only as the owner says (#203).
             over_wifi: true,
+            found_after_activate: false,
         };
         let mut state = State::default();
         let before = rate_limits(&state, &[], std::slice::from_ref(&access_point));

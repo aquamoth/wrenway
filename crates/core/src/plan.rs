@@ -5,7 +5,7 @@
 //! **Each port's role**, on a reported switch or access point whose way up the wiring knows (the port
 //! its link up lands on), so a step never cuts it off:
 //!
-//! - a port with a link to the box, another switch or an access point is a **trunk**: the LAN
+//! - a port with a link to the box, another trusted switch or access point is a **trunk**: the LAN
 //!   untagged, every group VLAN and the Infrastructure network's tagged, no MAC authentication;
 //! - a port with an inferred switch behind it stays on the LAN **untagged**, with no MAC
 //!   authentication: a VLAN per device on one port is unverified on hardware, so its devices are kept
@@ -218,22 +218,25 @@ pub fn plan(facts: Facts) -> Plan {
 }
 
 /// Each port's role on the reported item `id`; `None` while the wiring doesn't know its way up, or
-/// has none of its ports. An extender's way up is the Wi-Fi, no port of its. On a model known to lack
+/// has none of its ports. It goes by the wiring without what nobody trusted ([`Wiring::relied_on`],
+/// #487): a port to such a switch or access point is as one to an unmanaged switch or a device, so it
+/// is no trunk, but where something trusted is behind it. An extender's way up is the Wi-Fi, no port of its. On a model known to lack
 /// MAC authentication, a port that would get MAB stays on the LAN untagged (#193).
 fn roles(facts: &Facts, id: &InfrastructureId) -> Option<BTreeMap<u32, PortRole>> {
-    let ports = facts.wiring.items.get(id)?;
+    let wiring = facts.wiring.relied_on();
+    let ports = wiring.items.get(id)?;
     let no_mab = facts.reported.iter().any(|r| r.id == *id && r.mac_authentication == MacAuthentication::Unsupported);
     let mab = if no_mab { PortRole::Untagged } else { PortRole::Mab };
-    let up = match facts.wiring.over_wifi(id) {
+    let up = match wiring.over_wifi(id) {
         true => None,
-        false => Some(facts.wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?),
+        false => Some(wiring.links.iter().find(|link| link.ends[1].item == *id).and_then(|l| l.ends[1].port)?),
     };
-    let inferred: BTreeSet<&InfrastructureId> = facts.wiring.inferred.iter().map(|i| &i.id).collect();
+    let inferred: BTreeSet<&InfrastructureId> = wiring.inferred.iter().map(|i| &i.id).collect();
     let roles = ports
         .iter()
         .map(|p| {
             let to_the_black_hole =
-                || facts.wiring.cut_off.through.iter().any(|t| t.on.item == *id && t.on.port == Some(p.port));
+                || wiring.cut_off.through.iter().any(|t| t.on.item == *id && t.on.port == Some(p.port));
             let role = match &p.link {
                 _ if Some(p.port) == up => PortRole::Trunk,
                 Some(_) if to_the_black_hole() => PortRole::Disabled,
@@ -721,6 +724,7 @@ mod tests {
             untagged: BTreeSet::new(),
             unplaced: Vec::new(),
             learned_at: BTreeMap::new(),
+            without_untrusted: None,
         }
     }
 

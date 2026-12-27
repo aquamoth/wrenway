@@ -18,7 +18,8 @@
 //! - **How long**: the probes and the recognising together, [`FIND_WITHIN`] at most, so the readings
 //!   that follow never wait longer on them.
 //! - **Recorded** as a switch or access point found at no LAN address, of that model, as one heard on a port is
-//!   (#207): trusted as any switch reached by cable (ADR 0003), and read through the relay from then
+//!   (#207): trusted as any switch reached by cable during setup (ADR 0003), and by the owner from
+//!   Activate on (ADR 0026), and read through the relay from then
 //!   on, while it is there ([`crate::adoption::Adoptions::at_factory`]).
 
 use std::{net::Ipv4Addr, time::Duration};

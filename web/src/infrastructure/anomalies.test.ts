@@ -13,7 +13,7 @@ const anomaly = (item: string, port: number, accepted = false): Anomaly => ({
 const infra = (id: string): Infrastructure => ({
   id,
   spec: { poe_off: [], kind: 'switch', name: id, trusted: true, black_hole: false },
-  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, ports: [] },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, needs_trust: false, online: true, ports: [] },
 })
 const link = (near: [string, number], far: [string, number]): Schemas['Link'] => ({
   id: `${near[0]}:${near[1]}`,

@@ -315,6 +315,7 @@ fn a_switch_found_is_kept_and_found_again_with_what_it_answered_now() {
             radius_asked: None,
             connected_unasked: None,
             over_wifi: false,
+            found_after_activate: false,
         }
     );
 
@@ -549,6 +550,41 @@ fn every_switch_found_before_keeps_its_id_and_address_and_the_next_one_gets_a_ne
     let kept: Vec<_> = store.seen_infrastructure().unwrap().into_iter().map(|s| (s.id.0, s.ip_address)).collect();
     assert_eq!(kept, [("1".to_string(), Some("192.0.2.21".to_string())), ("3".to_string(), None)]);
     assert_eq!(heard.id.0, "3");
+}
+
+#[test]
+fn what_was_found_before_the_upgrade_or_before_activate_doesnt_wait_for_trust_and_what_is_found_after_does() {
+    // An activated store at its twenty-first migration, with a switch (#487).
+    let mut older = Connection::open_in_memory().unwrap();
+    for migration in &MIGRATIONS[..21] {
+        older.execute_batch(migration).unwrap();
+    }
+    older.pragma_update(None, "user_version", 21).unwrap();
+    older
+        .execute_batch(
+            r#"INSERT INTO seen_infrastructure (hardware_address, kind, first_seen, last_seen)
+               VALUES ('02:00:00:00:00:21', 'switch', '2030-01-01T10:00:00Z', '2030-01-01T10:00:00Z');
+               INSERT OR REPLACE INTO state (id, document) VALUES (1, '{"activated":true}');"#,
+        )
+        .unwrap();
+    let mut store = SqliteStore::from_image(&older.serialize(rusqlite::MAIN_DB).unwrap()).unwrap();
+    let waits = |store: &SqliteStore| -> Vec<bool> {
+        store.seen_infrastructure().unwrap().iter().map(|s| s.found_after_activate).collect()
+    };
+    let find = |store: &mut SqliteStore, mac: &str, ip_address: &str| {
+        let found = found(mac, ip_address, None, None);
+        store.record_infrastructure(&found, InfrastructureKind::Switch, at("2030-01-02T10:00:00Z")).unwrap();
+    };
+
+    find(&mut store, "02:00:00:00:00:21", "192.0.2.21");
+    find(&mut store, "02:00:00:00:00:22", "192.0.2.22");
+    assert_eq!(waits(&store), [false, true], "found again, the one from before is as it was");
+
+    let mut fresh = SqliteStore::open_in_memory().unwrap();
+    find(&mut fresh, "02:00:00:00:00:21", "192.0.2.21");
+    fresh.save_state(&State { activated: true, ..State::default() }).unwrap();
+    find(&mut fresh, "02:00:00:00:00:21", "192.0.2.21");
+    assert_eq!(waits(&fresh), [false], "found during setup");
 }
 
 #[test]

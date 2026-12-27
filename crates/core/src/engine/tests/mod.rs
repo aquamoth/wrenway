@@ -7,6 +7,7 @@ mod activate;
 mod addresses;
 mod adoption;
 mod anomalies;
+mod approval;
 mod changesets;
 mod check;
 mod community;

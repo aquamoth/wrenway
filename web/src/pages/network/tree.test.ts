@@ -11,7 +11,7 @@ import { EVERY_DEVICE, filtersOn, itemNode, ONLINE_ONLY, tree, type Attach, type
 const infra = (id: string, kind: Infrastructure['spec']['kind'], name: string, extra: Partial<Infrastructure['spec']> = {}, ports: number[] = []): Infrastructure => ({
   id,
   spec: { poe_off: [], kind, name, trusted: kind === 'switch' || kind === 'access_point' ? true : null, black_hole: null, ...extra },
-  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
+  status: { shown: true, dhcp_server: false, adoptable: false, over_wifi: false, needs_trust: false, online: true, model: null, ports: ports.map((port) => ({ port, wan: id === 'appliance' && port === 1, wifi: false })) },
 })
 const link = (near: [string, number | null], far: [string, number | null], speed?: number): Link => ({
   id: `${near[0]}:${near[1]}`,

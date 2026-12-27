@@ -12,8 +12,8 @@
 //!   as a GS1900 not at its factory settings was heard sending only what LLDP must have, and 802.3's
 //!   MAC/PHY. Computers and phones that send LLDP at all tell their capabilities.
 //!
-//! LLDP can be spoofed: a laptop that claims to be a bridge is taken for a switch, trusted as cabled
-//! (ADR 0003), and its port gets the trunk, as one that answers SNMP as a switch gets it already.
+//! LLDP can be spoofed: a laptop that claims to be a bridge is taken for a switch. From Activate on
+//! that gives it nothing: it waits for the owner's trust as any new switch does (#487, ADR 0026).
 
 use wrenway_hal::{LldpCapability, LldpNeighbour};
 
