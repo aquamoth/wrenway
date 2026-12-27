@@ -44,7 +44,7 @@ export const LESSONS: Lesson[] = [
       { title: 'Find the new phone', say: 'On Home, tap the amber strip. Here’s a new phone in Untrusted. It gets slow internet.' },
       { title: 'Name the phone', say: 'Once you know whose it is, tap the phone. Type Kids’ phone. Tap the little picture and choose a cat.' },
       { title: 'Move it to Kids', say: 'Tap Kids. The rules change straight away, even while the phone’s waiting for its new address.' },
-      { title: 'Make a group', say: 'In Family, tap New group. Type Things and tap Create. Open Home, tap Robot vacuum and choose Things. Do the same for the doorbell and heat pump.' },
+      { title: 'Make a group', say: 'In Family, tap New group. Type Things and tap Create. Open the Home group, tap Robot vacuum and choose Things. Do the same for the doorbell and heat pump.' },
       { title: 'Pause and resume', say: 'Beside Kids, tap Pause. That stops everything passing through the router for that group until you tap Resume.' },
     ],
     more: [
@@ -81,7 +81,7 @@ export const LESSONS: Lesson[] = [
       { title: 'Add your floor plan', say: 'Tap Arrange, then Add floor plan. Choose a picture of your ground floor.' },
       { title: 'Put the television in place', say: 'Wrenway knows the television’s plugged in. You know which corner it’s in. Drag it there and tap Done.' },
       { title: 'Check a slow cable', say: 'That cable’s slower than both ends can manage. Tap Router. There’s the port to check. Try another cable, or another port.' },
-      { title: 'Check internet use', say: 'On Home, tap Traffic. Look under the chart to see which group’s downloading the most. You’ll see the figures, never the websites.' },
+      { title: 'Check internet use', say: 'On Home, tap Traffic. Scroll down to Usage and tap Download. Tap Kids to see their total for the month.' },
     ],
     more: [
       'It places devices on the router’s own ports and Wi-Fi, and on switches and access points it can read. Where it can’t tell, it says so.',
@@ -116,7 +116,7 @@ export const LESSONS: Lesson[] = [
       { title: 'Change the password', say: 'From Home, open Wi-Fi. Tap Edit beside Wi-Fi password, enter a new one and tap Change Wi-Fi.' },
       { title: 'Rejoin by hand', say: 'Now rejoin by hand with the new password. If any signed-in page reaches the router within ninety seconds, the change stays.' },
       { title: 'Watch the password revert', say: 'This time, no page gets through. At zero, the router puts the old password back.' },
-      { title: 'Choose an earlier setup', say: 'On Home, tap History. Choose from the last hundred changes. Tap twenty-three, then Roll back to revision twenty-three. That restores the whole setup as it was then.' },
+      { title: 'Choose an earlier setup', say: 'On Home, tap History. Choose from the last hundred changes. Tap twenty-three, then Roll back to revision twenty-three. That restores the settings you had then.' },
       { title: 'Return to the later setup', say: 'To get back to the settings we just had, choose twenty-six and roll back to that one.' },
     ],
     more: [
