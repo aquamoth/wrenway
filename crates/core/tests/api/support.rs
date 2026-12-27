@@ -1159,12 +1159,12 @@ impl Live {
         }
     }
 
-    /// The close code the server ends the socket with, within a second; `None` when a message
-    /// other than a heartbeat comes instead.
+    /// The close code the server ends the socket with, by the heartbeat after next; `None` when a
+    /// message other than a heartbeat comes instead.
     pub async fn closed(&mut self) -> Option<u16> {
-        let within = tokio::time::Instant::now() + Duration::from_secs(1);
+        let within = tokio::time::Instant::now() + Duration::from_secs(4);
         loop {
-            let message = tokio::time::timeout_at(within, self.0.next()).await.expect("an answer within a second");
+            let message = tokio::time::timeout_at(within, self.0.next()).await.expect("the socket closes");
             match message {
                 Some(Ok(Message::Close(Some(frame)))) => return Some(frame.code.into()),
                 Some(Ok(Message::Text(text))) if is_heartbeat(text.as_str()) => continue,

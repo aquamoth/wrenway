@@ -12,7 +12,7 @@ impl Engine {
     /// reverts unless that window is confirmed in time.
     ///
     /// Exactly as it was then means the whole state anyone set: names, groups, pauses, schedules,
-    /// the WAN, and the accounts, their passwords included. What isn't in a revision stays as it is:
+    /// the WAN, and the accounts, their passwords included, which the summary says when they change. What isn't in a revision stays as it is:
     /// who is signed in (so a rollback signs nobody out, and the client can confirm), the wizard's
     /// place, and everything the appliance only observes. Every revision holds the appliance
     /// activated, so no rollback goes back to first boot.
@@ -38,7 +38,9 @@ impl Engine {
             let message = format!("Nothing would change: the router is already set up as at revision {}.", to.0);
             return Err(Refusal::invalid("already_there", message).into());
         }
-        let summary = format!("Rolled back to revision {}", to.0);
+        // The admin password goes back too, which nobody who rolls back another change may expect.
+        let password = if state.accounts == before.accounts { "" } else { " and its admin password" };
+        let summary = format!("Rolled back to revision {}{password}", to.0);
         let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };
         self.make(&mut conn, change, &[], None).await?;
         self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))

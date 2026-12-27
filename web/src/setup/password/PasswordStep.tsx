@@ -15,16 +15,13 @@
 // in it from then on, so schedules run on the clocks at home. One the appliance doesn't know never
 // holds the password back: it is saved without, and setup's last step asks for the time zone.
 import { useState, type FormEvent } from 'react'
-import { changePassword } from '../../api/account'
+import { changePassword, isLongEnough, MIN_PASSWORD } from '../../api/account'
 import { api, isUnreachable } from '../../api/client'
 import { useUnreachable } from '../../api/reach'
 import { IN_PLACE, write } from '../../api/write'
 import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { StepActions, type StepProps } from '../step'
 import { suggestPassword } from './suggest'
-
-/** The fewest characters the appliance takes for a password. */
-const MIN_LENGTH = 12
 
 /** This browser's time zone, by its IANA name, such as `America/New_York`. */
 const browserTimeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone
@@ -69,9 +66,7 @@ export function PasswordStep({ setup, next }: StepProps) {
     setShown(true)
     setChosen(false)
   }
-  // Counted as characters, as the appliance counts them, not as UTF-16 units.
-  const long = [...value].length >= MIN_LENGTH
-  const ready = long || (saved && value === '')
+  const ready = isLongEnough(value) || (saved && value === '')
 
   const submit = async (event: FormEvent) => {
     event.preventDefault()
@@ -126,7 +121,7 @@ export function PasswordStep({ setup, next }: StepProps) {
           )}
         </div>
       </div>
-      <StepActions actions={[{ label: ready ? 'Next' : `Next · needs ${MIN_LENGTH} characters`, primary: true, leaves: true, disabled: !ready, pending: busy, form: 'password' }]} />
+      <StepActions actions={[{ label: ready ? 'Next' : `Next · needs ${MIN_PASSWORD} characters`, primary: true, leaves: true, disabled: !ready, pending: busy, form: 'password' }]} />
     </form>
   )
 }
