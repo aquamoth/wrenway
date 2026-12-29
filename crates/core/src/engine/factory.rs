@@ -20,7 +20,10 @@
 //! - **Recorded** as a switch or access point found at no LAN address, of that model, as one heard on a port is
 //!   (#207): trusted as any switch reached by cable during setup (ADR 0003), and by the owner from
 //!   Activate on (ADR 0026), and read through the relay from then
-//!   on, while it is there ([`crate::adoption::Adoptions::at_factory`]).
+//!   on, while it is there ([`crate::adoption::Adoptions::at_factory`]). One the router knows as
+//!   another model is that hardware on other firmware, as an access point with OpenWrt put on it: it
+//!   is taken for what it runs now, and so offered by that driver. Not while it is adopted and may
+//!   still answer the router at its own address: then it is another device with its hardware address.
 
 use std::{net::Ipv4Addr, time::Duration};
 
@@ -231,8 +234,22 @@ impl Engine {
             return Ok(());
         }
         let at = hal.now().await?.now.0;
+        let state = self.store().state()?;
         for (address, (probe, _, model, name_prefix, kind)) in found {
             let default_name = name_prefix.as_deref().map(|prefix| adoption::default_name_with(prefix, address));
+            let known = seen_items.iter().find(|item| item.hardware_address.eq_ignore_ascii_case(address));
+            if let Some(known) = known
+                && known.model.is_some()
+                && self.adoptions().answers_as_factory(&state, &known.id, address)
+                && self.store().take_infrastructure_for(address, *kind, model, default_name.as_deref())?
+            {
+                tracing::info!(
+                    "{address} at its factory address {} is {model} now, not {}: item {}",
+                    probe.address,
+                    known.model.as_deref().unwrap_or_default(),
+                    known.id
+                );
+            }
             let item = HeardItem { name: default_name.as_deref(), model: Some(model.as_str()), ip_address: None };
             if let Some(new) = self.store().record_heard_infrastructure(address, *kind, &item, at)? {
                 tracing::info!(

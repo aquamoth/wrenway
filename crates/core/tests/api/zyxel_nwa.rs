@@ -606,3 +606,48 @@ async fn an_adopted_openwrt_access_point_back_on_its_zyxel_firmware_is_offered_a
     let (_, kept) = core.get(&format!("{path}/admin-password")).await;
     assert_eq!(Some(kept["admin_password"].clone()), unit.password().map(Value::from), "the NWA's, kept");
 }
+
+/// An adopted NWA with OpenWrt put on it: at the same hardware address, but at OpenWrt's factory
+/// address and no longer at its lease. The router takes it for what it runs now, and offers it to be
+/// adopted by the OpenWrt driver, with no password from its label.
+#[tokio::test]
+async fn an_adopted_nwa_with_openwrt_put_on_it_is_offered_and_adopted_as_an_openwrt_access_point() {
+    let mut core = TestCore::signed_in().await;
+    let unit = wrenway_fakes::zyxel_nwa::ZyxelNwa::factory(LABEL, 3);
+    core.serve_zyxel_nwa(&unit, "127.0.5.61").await;
+    // Tells the OpenWrt driver its port, and is gone before anything finds it.
+    core.openwrt("127.0.5.63", NWA, 2).await;
+    core.mock.remove_factory("192.168.1.1", NWA);
+    core.cable_zyxel_nwa("127.0.5.61", NWA, 2);
+    let id = offered_nwa(&core).await;
+    let path = format!("/api/v1/infrastructure/{id}");
+    assert_eq!(adopt(&core, &id).await["status"]["state"], "done");
+    until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    let kept = unit.password();
+
+    // Its own firmware answers no more; OpenWrt does, at its factory address.
+    core.stop_answering();
+    core.mock.report(Observation::presence(Presence::offline(NWA)));
+    let openwrt = core.openwrt("127.0.5.62", NWA, 2).await;
+    openwrt.lay_out_as_an_access_point();
+    core.mock.report(crate::links::heard(&[(NWA, 3)]));
+
+    let item = until(&core, &path, |i| {
+        i["status"]["model"] == "OpenWrt access point" && i["status"]["adoption"]["state"] == "offered"
+    })
+    .await;
+    assert_eq!(item["spec"]["kind"], "access_point");
+    assert_ne!(item["status"]["adoption"]["asks_label_password"], true, "{item}");
+    assert_eq!(unit.password(), kept);
+
+    let (status, job) = core.post(&format!("{path}/adopt"), json!({})).await;
+    assert_eq!(status, 202, "{job}");
+    let job =
+        until(&core, &format!("/api/v1/jobs/{}", job["id"].as_str().unwrap()), |j| j["status"]["state"] != "running")
+            .await;
+    assert_eq!(job["status"]["state"], "done", "{job}");
+    let item = until(&core, &path, |i| i["status"]["check"] == "passed").await;
+    assert_eq!(item["status"]["adoption"]["state"], "adopted", "{item}");
+    let (_, kept) = core.get(&format!("{path}/admin-password")).await;
+    assert_eq!(Some(kept["admin_password"].clone()), openwrt.password().map(Value::from), "the OpenWrt's, kept");
+}
