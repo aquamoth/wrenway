@@ -39,7 +39,7 @@ use crate::{
     engine::{Changed, Engine},
     resources::{
         Anomaly, ConfirmWindow, Device, FloorPlans, Group, Infrastructure, Job, Link, OpenDoor, Plugin, PluginOffers,
-        PortsReading, RevertNotice, Revision, Schedule, Setup, SpeedTest, TrafficReading, Wan, Wifi,
+        PortsReading, ReservedAddress, RevertNotice, Revision, Schedule, Setup, SpeedTest, TrafficReading, Wan, Wifi,
     },
 };
 
@@ -124,6 +124,8 @@ pub enum Topic {
     /// The open door: a list of one item while one is open, and of none while none is. The topic sends
     /// its `snapshot` again with every change: one is opened, lets a device in, or closes.
     OpenDoor,
+    /// Every address reserved for a device: the whole `snapshot` again with every change.
+    ReservedAddresses,
 }
 
 /// What a client sends on the socket.
@@ -161,6 +163,7 @@ pub enum ServerMessage {
     FloorPlans(CollectionEvent<FloorPlans>),
     SpeedTests(CollectionEvent<SpeedTest>),
     OpenDoor(CollectionEvent<OpenDoor>),
+    ReservedAddresses(CollectionEvent<ReservedAddress>),
     /// The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,
     /// subscribed or not. It is no topic: nobody subscribes to it.
     Heartbeat {
@@ -336,6 +339,9 @@ fn snapshot(engine: &Engine, topic: Topic) -> Option<ServerMessage> {
         Topic::FloorPlans => Ok(ServerMessage::FloorPlans(Snapshot { items: vec![engine.floor_plans()] })),
         Topic::SpeedTests => engine.speed_tests().map(|items| ServerMessage::SpeedTests(Snapshot { items })),
         Topic::OpenDoor => Ok(ServerMessage::OpenDoor(Snapshot { items: engine.open_door().into_iter().collect() })),
+        Topic::ReservedAddresses => {
+            engine.reserved_addresses().map(|items| ServerMessage::ReservedAddresses(Snapshot { items }))
+        }
     };
     message.map_err(|e| tracing::error!("no snapshot of {topic:?}: {e}")).ok()
 }
@@ -396,6 +402,9 @@ fn relevant(engine: &Engine, topics: &BTreeSet<Topic>, change: Changed) -> Optio
         }
         Changed::SpeedTests(items) => {
             (Topic::SpeedTests, ServerMessage::SpeedTests(CollectionEvent::Snapshot { items }))
+        }
+        Changed::ReservedAddresses(items) => {
+            (Topic::ReservedAddresses, ServerMessage::ReservedAddresses(CollectionEvent::Snapshot { items }))
         }
         // One door at a time: another takes its place whole.
         Changed::OpenDoor(door) => {

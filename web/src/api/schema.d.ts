@@ -525,7 +525,7 @@ export interface paths {
         /**
          * Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless
          *     given) in the same change, and its schedules lose it: a schedule that covered no other group is
-         *     deleted with it. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,
+         *     deleted with it, as are the addresses reserved in its subnet. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,
          *     with its devices and schedules.
          */
         delete: operations["delete_group"];
@@ -1093,6 +1093,51 @@ export interface paths {
          */
         post: operations["update_plugin"];
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reserved-addresses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the reserved addresses, lowest first. */
+        get: operations["list_reserved_addresses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/reserved-addresses/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read the address reserved for one hardware address. */
+        get: operations["get_reserved_address"];
+        /**
+         * Reserve an address for a device, or change the one reserved for it. From now on the DHCP server
+         *     gives it to that device and to nobody else; whoever holds another address, or this one without it
+         *     being theirs, changes when it next renews, within minutes. The device may be offline, or one the
+         *     router has never seen: that one goes into the access group whose subnet the address is in when it
+         *     turns up, under the `name` given here.
+         */
+        put: operations["reserve_address"];
+        post?: never;
+        /**
+         * Reserve no address for this hardware address any longer. Its device stays in its access
+         *     group, and may keep the address for as long as it goes on renewing it.
+         */
+        delete: operations["release_address"];
         options?: never;
         head?: never;
         patch?: never;
@@ -2582,6 +2627,33 @@ export interface components {
             kind: "changed";
         };
         /** @description The kinds of message every topic sends. */
+        CollectionEvent_ReservedAddress: {
+            items: {
+                /**
+                 * @description The hardware address it is reserved for, lowercase.
+                 * @example 02:00:00:00:00:01
+                 */
+                id: string;
+                spec: components["schemas"]["ReservedAddressSpec"];
+                status: components["schemas"]["ReservedAddressStatus"];
+            }[];
+            /** @enum {string} */
+            kind: "snapshot";
+        } | {
+            /** @description An address kept for one device: the DHCP server gives it to that device and to nobody else. */
+            item: {
+                /**
+                 * @description The hardware address it is reserved for, lowercase.
+                 * @example 02:00:00:00:00:01
+                 */
+                id: string;
+                spec: components["schemas"]["ReservedAddressSpec"];
+                status: components["schemas"]["ReservedAddressStatus"];
+            };
+            /** @enum {string} */
+            kind: "changed";
+        };
+        /** @description The kinds of message every topic sends. */
         CollectionEvent_RevertNotice: {
             items: {
                 status: components["schemas"]["RevertNoticeStatus"];
@@ -3073,6 +3145,12 @@ export interface components {
             id: string;
             /** @enum {string} */
             resource: "schedules";
+        } | {
+            after?: components["schemas"]["ReservedAddress"] | null;
+            before?: components["schemas"]["ReservedAddress"] | null;
+            id: string;
+            /** @enum {string} */
+            resource: "reserved_addresses";
         } | {
             after?: components["schemas"]["Infrastructure"] | null;
             before?: components["schemas"]["Infrastructure"] | null;
@@ -4274,6 +4352,17 @@ export interface components {
             op: "update_wan";
             spec: components["schemas"]["WanSpecPatch"];
         } | {
+            /** @example 02:00:00:00:00:01 */
+            id: string;
+            /** @enum {string} */
+            op: "reserve_address";
+            spec: components["schemas"]["ReservedAddressSpecPatch"];
+        } | {
+            /** @example 02:00:00:00:00:01 */
+            id: string;
+            /** @enum {string} */
+            op: "release_address";
+        } | {
             /** @enum {string} */
             op: "create_schedule";
             spec: components["schemas"]["ScheduleSpec"];
@@ -4734,7 +4823,7 @@ export interface components {
         };
         PreviewStatus: {
             /**
-             * @description Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, every link and plugin,
+             * @description Every device, access group, WAN, schedule, reserved address, switch and access point, the Wi-Fi, every link and plugin,
              *     that it would change, as clients would see it before and after: what people set, and what the
              *     appliance works out from it, such as an access group's next block once a schedule covers it.
              */
@@ -4834,6 +4923,74 @@ export interface components {
             newest?: components["schemas"]["Release"] | null;
             /** @description Whether the list couldn't be fetched the last time: `newest` is as it was before. */
             unreachable: boolean;
+        };
+        /** @description An address kept for one device: the DHCP server gives it to that device and to nobody else. */
+        ReservedAddress: {
+            /**
+             * @description The hardware address it is reserved for, lowercase.
+             * @example 02:00:00:00:00:01
+             */
+            id: string;
+            spec: components["schemas"]["ReservedAddressSpec"];
+            status: components["schemas"]["ReservedAddressStatus"];
+        };
+        /** @description Every reserved address. */
+        ReservedAddressList: {
+            items: components["schemas"]["ReservedAddress"][];
+        };
+        /**
+         * @description An address kept for one hardware address (#496), by which the state has it
+         *     ([`super::State::reserved_addresses`]): the DHCP server gives it to that device and to nobody else.
+         */
+        ReservedAddressSpec: {
+            /**
+             * @description The address: any in the subnet of an access group, but its first, which is the router's.
+             * @example 192.168.42.20
+             */
+            ip_address: string;
+            /**
+             * @description The name of a device the router hasn't seen yet, which it has once it turns up. Null when
+             *     nobody gave one.
+             * @example Smart-home hub
+             */
+            name: string | null;
+        };
+        /** @description An address to reserve, as a client writes it. */
+        ReservedAddressSpecPatch: {
+            /**
+             * @description The address to reserve: any in the subnet of the access group the device is in, but its first,
+             *     which is the router's. For a device the router hasn't seen yet, any in any group's: it goes into
+             *     that group when it turns up.
+             * @example 192.168.42.20
+             */
+            ip_address: string;
+            /**
+             * @description A name for a device the router hasn't seen yet: 1 to 64 characters. Left out, the name there is
+             *     stays.
+             */
+            name?: string | null;
+        };
+        /** @description What the appliance works out about a reserved address. */
+        ReservedAddressStatus: {
+            /**
+             * @description The device it is for; null while the appliance has never seen that hardware address.
+             * @example 1
+             */
+            device?: string | null;
+            /**
+             * @description The access group whose subnet it is in.
+             * @example home
+             */
+            group?: string | null;
+            /**
+             * @description Whether its device gets it. False while the device is in another access group than `group`:
+             *     there it gets an ordinary address.
+             */
+            in_use: boolean;
+        };
+        /** @description An address to reserve. */
+        ReservedAddressUpdate: {
+            spec: components["schemas"]["ReservedAddressSpecPatch"];
         };
         /** @description A configuration file to restore, and the password that opens it, as a form. */
         Restore: {
@@ -5124,6 +5281,9 @@ export interface components {
         }) | (components["schemas"]["CollectionEvent_OpenDoor"] & {
             /** @enum {string} */
             topic: "open_door";
+        }) | (components["schemas"]["CollectionEvent_ReservedAddress"] & {
+            /** @enum {string} */
+            topic: "reserved_addresses";
         }) | {
             /**
              * Format: int64
@@ -5485,7 +5645,7 @@ export interface components {
          * @description What can be subscribed to.
          * @enum {string}
          */
-        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans" | "speed_tests" | "open_door";
+        Topic: "devices" | "groups" | "wans" | "revisions" | "schedules" | "confirm_window" | "setup" | "infrastructure" | "links" | "anomalies" | "jobs" | "wifi" | "revert_notice" | "traffic" | "port_traffic" | "plugins" | "plugin_offers" | "floor_plans" | "speed_tests" | "open_door" | "reserved_addresses";
         /**
          * @description Traffic over time, for a live chart: how much was sent and received in each slice of time, from
          *     the first the appliance counted until `now`. Slices are short lately and longer the older they
@@ -7293,7 +7453,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
+            /** @description The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`) or has no room for an address reserved in the one it has (`no_room_for_reserved`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -8462,6 +8622,129 @@ export interface operations {
             };
             /** @description It can't be updated: it isn't installed (`not_installed`), there is no newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or it needs more memory (`no_memory`) or disk (`no_room`) than there is */
             409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    list_reserved_addresses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReservedAddressList"];
+                };
+            };
+        };
+    };
+    get_reserved_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's hardware address, such as `02:00:00:00:00:01` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReservedAddress"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    reserve_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's hardware address, such as `02:00:00:00:00:01`, in either case, with colons, dashes or nothing between its bytes */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReservedAddressUpdate"];
+            };
+        };
+        responses: {
+            /** @description The reserved address */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReservedAddress"];
+                };
+            };
+            /** @description The router isn't activated yet (`not_activated`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description It can't be reserved: what is written is no hardware address (`invalid_hardware_address`) or no IPv4 address (`invalid_address`), the hardware address is a switch's or an access point's (`not_a_device`), the address is in no access group's subnet (`no_such_subnet`), is the router's own, the network's or the broadcast address (`address_not_free`), is reserved for another device (`address_reserved`), or is in the subnet of another access group than the device is in (`other_group`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    release_address: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The device's hardware address, such as `02:00:00:00:00:01` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description No longer reserved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

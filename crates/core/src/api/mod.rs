@@ -38,6 +38,7 @@ mod jobs;
 mod links;
 mod open_door;
 mod plugins;
+mod reserved_addresses;
 mod revisions;
 mod schedules;
 mod session;
@@ -121,6 +122,7 @@ fn v1() -> OpenApiRouter<Arc<Engine>> {
         .merge(wans::routes())
         .merge(revisions::routes())
         .merge(changesets::routes())
+        .merge(reserved_addresses::routes())
         .merge(schedules::routes())
         .merge(infrastructure::routes())
         .merge(links::routes())

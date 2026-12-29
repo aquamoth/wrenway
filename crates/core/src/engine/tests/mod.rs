@@ -34,6 +34,7 @@ mod plugins;
 mod promote;
 mod radius;
 mod recovery;
+mod reserved_addresses;
 mod schedules;
 mod wan;
 mod wifi;

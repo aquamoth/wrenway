@@ -267,6 +267,7 @@ impl Engine {
         if before.wifi != after.wifi
             || before.activated != after.activated
             || before.groups != after.groups
+            || before.reserved_addresses != after.reserved_addresses
             || before.infrastructure != after.infrastructure
         {
             self.wifi_changed.notify_one();

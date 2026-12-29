@@ -20,6 +20,7 @@ mod plugins;
 mod radius;
 mod rate_limits;
 mod reachability;
+mod reserved_addresses;
 mod schedules;
 mod setup;
 mod speed_tests;
@@ -46,6 +47,7 @@ pub use plugins::{declared as declared_settings, declared_of, filtered_groups, p
 pub use radius::{doing_radius, radius};
 pub use rate_limits::rate_limits;
 pub use reachability::{activating, admitting, reachability};
+pub use reserved_addresses::{group_at, placed_for_good, reserved_addresses, reserved_for};
 pub use schedules::{blocks, lasting_overrides, runs_at, schedule, schedules, with_override};
 pub use setup::setup;
 pub use speed_tests::{SpeedTests, speed_tests};
