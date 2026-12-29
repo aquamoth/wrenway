@@ -177,6 +177,10 @@ pub struct ModelSpec {
     /// other the test would tell how fast its processor is, not its cable.
     #[serde(default)]
     pub speed_test: bool,
+    /// Whether, once adopted, its driver tells what it and a device on its Wi-Fi hear of each other
+    /// ([`crate::Driver::hearing`], #421).
+    #[serde(default)]
+    pub hears: bool,
 }
 
 /// Where an adopted model's management is (#291).
@@ -222,6 +226,7 @@ impl ModelSpec {
             managed_on: ManagedOn::InfrastructureVlan,
             poe: false,
             speed_test: false,
+            hears: false,
         }
     }
 
@@ -239,6 +244,7 @@ impl ModelSpec {
             managed_on: ManagedOn::InfrastructureVlan,
             poe: false,
             speed_test: false,
+            hears: false,
         }
     }
 

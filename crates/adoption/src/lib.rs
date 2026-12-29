@@ -8,6 +8,7 @@
 pub mod counters;
 pub mod firmware;
 pub mod form;
+pub mod hearing;
 pub mod http;
 pub mod manifest;
 pub mod random;
@@ -27,6 +28,7 @@ use serde::{Deserialize, Serialize};
 
 pub use counters::{BURST, Counters, STANDS_OUT, StoodOut, rises, stands_out};
 pub use firmware::{FirmwareFile, FirmwareNews, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, Page};
+pub use hearing::{Band, Heard, Hearing, Radio, Told};
 pub use jiff::Timestamp;
 pub use manifest::{
     DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortsSupport,
@@ -647,6 +649,13 @@ pub trait Driver: Send + Sync {
     /// where that is missing. Only for a model that says so ([`ModelSpec::speed_test`]).
     async fn serve_speed_test(&self, _reach: &Reach, _password: &str) -> Result<u16, Failure> {
         Err(Failure::new("its driver measures no speed"))
+    }
+
+    /// Signs in to an adopted access point with the `password` the router gave it, to ask the devices
+    /// on its Wi-Fi what they hear (#421), with what it asks with put in place first. Only for a model
+    /// that says so ([`ModelSpec::hears`]).
+    async fn hearing(&self, _reach: &Reach, _password: &str) -> Result<Box<dyn Hearing>, Failure> {
+        Err(Failure::new("its driver asks no device what it hears"))
     }
 
     /// Opens a counter-watching session for locating devices behind switches without a readable

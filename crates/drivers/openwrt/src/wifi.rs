@@ -255,7 +255,8 @@ pub(super) async fn reconcile(ubus: &mut Ubus, at: Ipv4Addr, house: &HouseholdWi
             options["channel"] = json!("auto");
         }
         c.ensure("wireless", "wifi-device", radio, options).await?;
-        let mut ap = json!({"device":radio,"mode":"ap","disabled":"0","ssid":house.name,"encryption":"psk2","key":house.password,"hidden":"0"});
+        // Radio measurement (`ieee80211k`): devices tell what they hear (`crate::hearing`).
+        let mut ap = json!({"device":radio,"mode":"ap","disabled":"0","ssid":house.name,"encryption":"psk2","key":house.password,"hidden":"0","ieee80211k":"1"});
         if fast_handover {
             ap["ieee80211r"] = json!("1");
             ap["mobility_domain"] = json!("5752");

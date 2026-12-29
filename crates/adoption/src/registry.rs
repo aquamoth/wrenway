@@ -102,6 +102,11 @@ impl Catalog {
         self.lookup(model).is_some_and(|(_, spec)| spec.speed_test)
     }
 
+    /// Whether the adopted units of `model` tell what a device on their Wi-Fi hears (#421).
+    pub fn hears(&self, model: Option<&str>) -> bool {
+        self.lookup(model).is_some_and(|(_, spec)| spec.hears)
+    }
+
     /// Where the adopted units of `model` are managed (#291): on the Infrastructure network's VLAN
     /// unless its driver says otherwise.
     pub fn managed_on(&self, model: Option<&str>) -> crate::ManagedOn {
@@ -205,6 +210,12 @@ impl Registry {
     pub fn speed_driver(&self, model: Option<&str>) -> Option<(&DriverManifest, Arc<dyn Driver>)> {
         let (manifest, spec, driver) = self.driver_for(model)?;
         spec.speed_test.then_some((manifest, driver))
+    }
+
+    /// Looks up the driver of `model` when its adopted units tell what a device on their Wi-Fi hears (#421).
+    pub fn hearing_driver(&self, model: Option<&str>) -> Option<(&DriverManifest, Arc<dyn Driver>)> {
+        let (manifest, spec, driver) = self.driver_for(model)?;
+        spec.hears.then_some((manifest, driver))
     }
 
     /// What the first registered driver that knows the DHCP hostname `hostname` takes it for.

@@ -23,9 +23,13 @@ use std::{
 
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
-use wrenway_adoption::{Failure, Learned, http::form};
+use wrenway_adoption::{
+    Failure, Learned, Reach, Unread,
+    http::{Web, form},
+};
 
 use crate::{
+    OpenWrt,
     read::port_number,
     section,
     ubus::{Error, Ubus},
@@ -111,18 +115,28 @@ pub struct Command {
     pub line: &'static str,
     /// What it is for, for a failure's words.
     pub what: &'static str,
+    /// Whether it is run with arguments of the router's, which LuCI quotes for the shell.
+    pub arguments: bool,
 }
 
 /// [`LINE`], kept as [`COMMAND`].
-const TABLE: Command =
-    Command { section: COMMAND, name: "Forwarding table (Wrenway)", line: LINE, what: "its forwarding table" };
+const TABLE: Command = Command {
+    section: COMMAND,
+    name: "Forwarding table (Wrenway)",
+    line: LINE,
+    what: "its forwarding table",
+    arguments: false,
+};
 
-/// Whether `command` is kept in `luci` as it is to be, private and taking no arguments.
+/// Whether `command` is kept in `luci` as it is to be, private, and taking arguments only where it does.
 pub async fn is_kept(ubus: &mut Ubus, at: Ipv4Addr, command: &Command) -> Result<bool, Failure> {
     let unset = |s: &Value, option: &str| s.get(option).is_none_or(|v| v == "0");
     let kept = section(ubus, at, "luci", command.section).await?;
     Ok(kept.is_some_and(|s| {
-        s[".type"] == "command" && s["command"] == command.line && unset(&s, "public") && unset(&s, "param")
+        s[".type"] == "command"
+            && s["command"] == command.line
+            && unset(&s, "public")
+            && unset(&s, "param") != command.arguments
     }))
 }
 
@@ -134,7 +148,10 @@ pub async fn keep(ubus: &mut Ubus, at: Ipv4Addr, command: &Command) -> Result<()
             .await
             .map_err(failed)?;
     }
-    let values = json!({ "name": command.name, "command": command.line });
+    let mut values = json!({ "name": command.name, "command": command.line });
+    if command.arguments {
+        values["param"] = json!("1");
+    }
     let add = json!({ "config": "luci", "type": "command", "name": command.section, "values": values });
     ubus.call(at, "uci", "add", add).await.map_err(failed)?;
     // Saved at once, as the Wi-Fi is: root may apply, not commit, and nothing waits on a rollback.
@@ -144,20 +161,70 @@ pub async fn keep(ubus: &mut Ubus, at: Ipv4Addr, command: &Command) -> Result<()
 
 /// Runs the kept `command`, LuCI signed in to as root with `password`: what it told.
 pub async fn run(ubus: &Ubus, at: Ipv4Addr, password: &str, command: &Command) -> Result<String, Failure> {
-    let Command { section, line, what, .. } = command;
-    let mut luci = ubus.web.alongside();
-    let fields = form(&[("luci_username", crate::ROOT), ("luci_password", password)]);
-    luci.request(at, "POST", LUCI, Some(&fields)).await?;
-    let answer = luci
-        .request(at, "GET", &format!("{LUCI}admin/system/commands/run/{section}"), None)
-        .await?
-        .ok_or_else(|| Failure::new(format!("{what}: LuCI gave no answer")))?;
-    let ran: Value = serde_json::from_str(answer.trim())
-        .map_err(|_| Failure::new(format!("{what}: LuCI didn't run the command")))?;
-    if ran["exitcode"] != 0 {
-        return Err(Failure::new(format!("{what}: {line} failed: {}", ran["stderr"])));
+    Luci::sign_in(ubus, at, password).await?.run(command, "").await
+}
+
+/// LuCI, signed in to as root, for the commands kept in `luci`.
+pub struct Luci {
+    web: Web,
+    at: Ipv4Addr,
+}
+
+impl Luci {
+    pub async fn sign_in(ubus: &Ubus, at: Ipv4Addr, password: &str) -> Result<Luci, Failure> {
+        let mut web = ubus.web.alongside();
+        let fields = form(&[("luci_username", crate::ROOT), ("luci_password", password)]);
+        web.request(at, "POST", LUCI, Some(&fields)).await?;
+        Ok(Luci { web, at })
     }
-    Ok(ran["stdout"].as_str().unwrap_or_default().to_string())
+
+    /// Runs the kept `command` with `argument`, of letters, digits and `%XX` alone, if any: what it told.
+    pub async fn run(&mut self, command: &Command, argument: &str) -> Result<String, Failure> {
+        let Command { section, name, what, .. } = command;
+        let argument = if argument.is_empty() { String::new() } else { format!("?args={argument}") };
+        let target = format!("{LUCI}admin/system/commands/run/{section}{argument}");
+        let answer = self.web.request(self.at, "GET", &target, None).await?;
+        let answer = answer.ok_or_else(|| Failure::new(format!("{what}: LuCI gave no answer")))?;
+        let ran: Value = serde_json::from_str(answer.trim())
+            .map_err(|_| Failure::new(format!("{what}: LuCI didn't run the command")))?;
+        if ran["exitcode"] != 0 {
+            return Err(Failure::new(format!("{what}: {name} failed: {}", ran["stderr"])));
+        }
+        Ok(ran["stdout"].as_str().unwrap_or_default().to_string())
+    }
+}
+
+/// A session at `reach` signed in with `password`, with `packages` installed and `command` kept, both
+/// put in place first where they aren't. It waits its turn while its settings change.
+pub async fn ready(
+    driver: &OpenWrt,
+    reach: &Reach,
+    password: &str,
+    packages: &[(&'static str, &'static str)],
+    command: &Command,
+) -> Result<Ubus, Failure> {
+    let at = reach.at;
+    let changing = changing(driver.key(at));
+    let _changing = changing.lock().await;
+    let signed_in = async || match driver.signed_in(reach, password).await {
+        Ok(ubus) => Ok(ubus),
+        Err(Unread::Password) => Err(Failure::refused("it refuses the password the router gave it")),
+        Err(Unread::OtherPin) => Err(Failure::new("it shows another identity key")),
+        Err(Unread::NoAnswer(why)) => Err(Failure::new(why)),
+    };
+    let mut ubus = signed_in().await?;
+    let missing = missing(&mut ubus, at, packages).await?;
+    if !missing.is_empty() {
+        let packages: Vec<_> = packages.iter().copied().filter(|(package, _)| missing.contains(package)).collect();
+        installing(&mut driver.manager(reach), at, password, &packages).await?;
+        tracing::info!("the OpenWrt at {at}: {} installed for {}", missing.join(", "), command.what);
+        // The install reloads rpcd, which may forget the session.
+        ubus = signed_in().await?;
+    }
+    if !is_kept(&mut ubus, at, command).await? {
+        keep(&mut ubus, at, command).await?;
+    }
+    Ok(ubus)
 }
 
 /// What `bridge -j fdb show` (`table`) tells each front port learned, each hardware address once: an
