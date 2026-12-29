@@ -274,6 +274,16 @@ pub trait Store: Send {
         heard: &HeardItem<'_>,
         at: jiff::Timestamp,
     ) -> Result<Option<SeenInfrastructure>, StoreError>;
+    /// Takes the known switch or access point at `hardware_address` for what a driver recognised it
+    /// as: its `kind`, its model, and the default name that goes with them, where it gives one.
+    /// `false`, and nothing written, for one that is of that model already.
+    fn take_infrastructure_for(
+        &mut self,
+        hardware_address: &str,
+        kind: InfrastructureKind,
+        model: &str,
+        name: Option<&str>,
+    ) -> Result<bool, StoreError>;
     /// Records switch or access point `id` as a new one, heard or found again at `at` once someone
     /// forgot it, as [`Store::record_device_anew`] records a device: the next generation of it, under
     /// the same id, with all it last answered, first found then.

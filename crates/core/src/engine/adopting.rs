@@ -944,9 +944,12 @@ impl Engine {
         self.read_soon();
     }
 
-    /// Records the authentication outcome and optional adoption survey from reading `id`.
+    /// Records the authentication outcome and optional adoption survey from reading `id`. One that
+    /// stopped taking the router's credentials may be at its factory address by now, on other
+    /// firmware even: that is probed again shortly.
     pub(super) fn note_read(&self, id: &InfrastructureId, auth: &ReadAuth, survey: Option<crate::adoption::Survey>) {
         let mut adoptions = self.adoptions();
+        let was_own = adoptions.own.contains(id);
         match auth {
             ReadAuth::Factory => {
                 // At its factory settings again after something else: reset meanwhile, maybe.
@@ -981,6 +984,9 @@ impl Engine {
                 adoptions.refused.remove(id);
             }
             ReadAuth::OtherPin => {}
+        }
+        if was_own && !adoptions.own.contains(id) {
+            self.probe_soon();
         }
     }
 }
