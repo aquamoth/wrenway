@@ -794,6 +794,7 @@ export function dhcpArea(ports: number[], served?: Partial<Record<(typeof GROUPS
     hold_addresses: other?.hold ?? [],
     listen_vlans: served ? [] : [10, 20, 30, 40, 99],
     quiet_everywhere: onVlan,
+    reserved: [],
   }
 }
 
