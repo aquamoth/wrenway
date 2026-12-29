@@ -893,6 +893,23 @@ impl Store for SqliteStore {
         })
     }
 
+    fn take_infrastructure_for(
+        &mut self,
+        hardware_address: &str,
+        kind: InfrastructureKind,
+        model: &str,
+        name: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        self.unsynced(|store| {
+            let changed = store.db.execute(
+                "UPDATE seen_infrastructure SET kind = ?2, model = ?3, name = coalesce(?4, name)
+                 WHERE hardware_address = ?1 AND model IS NOT ?3",
+                params![hardware_address.to_ascii_lowercase(), kind.as_str(), model, name],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
     fn record_radius_request(
         &mut self,
         ip_address: &str,

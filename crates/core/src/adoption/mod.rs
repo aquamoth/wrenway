@@ -244,6 +244,14 @@ impl Adoptions {
         context.finish().as_ref().try_into().expect("SHA-256 is 32 bytes")
     }
 
+    /// Whether what answers at a factory address with the hardware address of the device `id` is that
+    /// device: one the router keeps no password for, or one that didn't take it when last read. An
+    /// adopted one not read yet, or that answers the router, isn't.
+    pub fn answers_as_factory(&self, state: &State, id: &InfrastructureId, hardware_address: &str) -> bool {
+        let read_without = self.surveys.contains_key(id) || self.silent.contains(id);
+        !self.own.contains(id) && (kept(state, self, id, hardware_address).is_none() || read_without)
+    }
+
     /// Whether the device `id` refused `password` already.
     pub fn label_refused(&mut self, id: &InfrastructureId, password: &str) -> bool {
         let digest = self.label_digest(password);
