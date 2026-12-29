@@ -105,6 +105,7 @@ Settled by [PRD: the install stick](https://github.com/aquamoth/wrenway/issues/1
 An address the DHCP server gives to one device and nobody else ([#496](https://github.com/aquamoth/wrenway/issues/496)), from Activate on (`409` `not_activated` before).
 
 - **`PUT /reserved-addresses/{hardware address}`** with `spec.ip_address` reserves one, or changes the one there is. The hardware address may be written with colons, dashes, dots or nothing between its bytes. The device may be offline, or one the router has never seen: `spec.name` names that one, and it goes into the group whose subnet the address is in when it turns up. Any address of a group's subnet will do but the first, which is the router's, and the subnet's two ends (`422` `address_not_free`, `no_such_subnet`, `address_reserved`). A device the router knows is never moved by it: an address in another group's subnet is refused (`422` `other_group`), as is a switch or an access point (`422` `not_a_device`).
+- There is one for each hardware address: another replaces it. While its device is in another group, it is not `in_use`, and nobody else gets it.
 - **`DELETE /reserved-addresses/{hardware address}`** removes it. The device stays in its group.
 - Whoever holds another address than the one reserved for it changes when it next renews, within minutes.
 - A new subnet for a group takes the addresses reserved in it along, each with the same host part, and is refused when one has no room there (`422` `no_room_for_reserved`). Deleting the group, or forgetting the device, removes them.

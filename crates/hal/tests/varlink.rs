@@ -566,10 +566,10 @@ async fn the_hal_gets_the_whole_dhcp_area_its_ports_each_groups_devices_and_whet
         quiet_untagged: false,
         listen_vlans: vec![10, 99],
         quiet_everywhere: true,
-        reserved: vec![DhcpReservation {
-            hardware_address: "02:00:00:00:00:01".into(),
-            ip_address: "192.168.42.20".into(),
-        }],
+        reserved: vec![
+            DhcpReservation { hardware_address: Some("02:00:00:00:00:01".into()), ip_address: "192.168.42.20".into() },
+            DhcpReservation { hardware_address: None, ip_address: "192.168.42.21".into() },
+        ],
     };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();

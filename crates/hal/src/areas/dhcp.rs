@@ -31,7 +31,8 @@ use serde::{Deserialize, Serialize};
 /// **A device with a reserved address** (`reserved`, contract version 60, #496) gets that address, from
 /// its very first request, wherever in its group's subnet it is, and nobody else is handed it. A
 /// device that holds another address is told no when it asks to keep it, and one that holds an address
-/// reserved for another is too, so both have theirs within a lease or two.
+/// reserved for another is too, so both have theirs within a lease or two. One kept for nobody, whose
+/// device is served from another subnet for now, is handed to nobody at all.
 ///
 /// **No other DHCP server gets through** (contract version 44, #312): with `block_other_servers`,
 /// from Activate on, the appliance's DHCP server is the only one on the ports it serves. Every
@@ -107,8 +108,9 @@ pub struct Dhcp {
     // `listen_vlans`.
     #[serde(default)]
     pub quiet_everywhere: bool,
-    // The addresses kept for one device each (contract version 60): each for a device listed in one
-    // of `groups`, in the subnet that device is served from, and never the appliance's own.
+    // The addresses kept for one device each, or for nobody (contract version 60): one for a device is
+    // for one listed in one of `groups`, in the subnet that device is served from, and never the
+    // appliance's own.
     #[serde(default)]
     pub reserved: Vec<DhcpReservation>,
 }
@@ -123,11 +125,11 @@ pub struct DhcpGroup {
     pub devices: Vec<String>,
 }
 
-/// An address the DHCP server hands to one device only.
+/// An address the DHCP server hands to one device only, or to nobody.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct DhcpReservation {
-    // The device's hardware address.
-    pub hardware_address: String,
-    // The IPv4 address it gets.
+    // The device's hardware address; none while the address is only held back, so nobody gets it.
+    pub hardware_address: Option<String>,
+    // The IPv4 address.
     pub ip_address: String,
 }

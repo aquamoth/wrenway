@@ -278,6 +278,7 @@ pub fn valid_id(id: &str) -> bool {
 /// group whose subnet is the LAN subnet, or of a group with none, is served from the LAN subnet. A
 /// device in no group isn't named: it is a newcomer. A device with a reserved address has it at the end
 /// of its line (#496): dnsmasq hands it to nobody else, and refuses to renew it for whoever holds it.
+/// One kept for nobody has a line of its own, for a client id no device gives.
 /// Refuses a hardware address that isn't one, or one in two groups, a reserved address that isn't one,
 /// and one for a device in no group, for two devices, or a second for one device.
 pub fn hosts(dhcp: &Dhcp, served: &BTreeSet<&str>) -> Result<String, String> {
@@ -287,13 +288,18 @@ pub fn hosts(dhcp: &Dhcp, served: &BTreeSet<&str>) -> Result<String, String> {
     );
     let mut reserved = BTreeMap::new();
     let mut taken = BTreeSet::new();
+    let mut held = Vec::new();
     for reservation in &dhcp.reserved {
-        let device = hardware_address(&reservation.hardware_address)?;
         let address = &reservation.ip_address;
         let address: Ipv4Addr = address.parse().map_err(|_| format!("{address:?} isn't an IPv4 address"))?;
         if !taken.insert(address) {
-            return Err(format!("the DHCP area reserves {address} for two devices"));
+            return Err(format!("the DHCP area reserves {address} twice"));
         }
+        let Some(device) = &reservation.hardware_address else {
+            held.push(address);
+            continue;
+        };
+        let device = hardware_address(device)?;
         if reserved.insert(device.clone(), address).is_some() {
             return Err(format!("the DHCP area reserves two addresses for {device}"));
         }
@@ -315,6 +321,9 @@ pub fn hosts(dhcp: &Dhcp, served: &BTreeSet<&str>) -> Result<String, String> {
     }
     if let Some(device) = reserved.keys().next() {
         return Err(format!("the DHCP area reserves an address for {device}, which is in no group"));
+    }
+    for address in held {
+        text.push_str(&format!("id:wrenway-holds-{address},{address}\n"));
     }
     Ok(text)
 }
@@ -690,9 +699,10 @@ mod tests {
         let (tablet, phone) = ("02:00:00:00:00:01", "02:00:00:00:00:02");
         let group = |id: &str, device: &str| wrenway_hal::DhcpGroup { id: id.into(), devices: vec![device.into()] };
         let reserved = |device: &str, address: &str| wrenway_hal::DhcpReservation {
-            hardware_address: device.into(),
+            hardware_address: Some(device.into()),
             ip_address: address.into(),
         };
+        let held = |address: &str| wrenway_hal::DhcpReservation { hardware_address: None, ip_address: address.into() };
         let area = |reserved| Dhcp {
             groups: vec![group("home", tablet), group("visitors", phone)],
             reserved,
@@ -705,7 +715,18 @@ mod tests {
             host_lines(&text),
             [format!("{tablet},set:lan-subnet,192.168.37.20"), format!("{phone},set:group-visitors,192.168.43.20")]
         );
+        let text = written(vec![held("192.168.43.21"), reserved(phone, "192.168.43.20")]).unwrap();
+        assert_eq!(
+            host_lines(&text),
+            [
+                format!("{tablet},set:lan-subnet"),
+                format!("{phone},set:group-visitors,192.168.43.20"),
+                "id:wrenway-holds-192.168.43.21,192.168.43.21".into(),
+            ]
+        );
         for refused in [
+            vec![reserved(tablet, "192.168.37.20"), held("192.168.37.20")],
+            vec![held("192.168.37.20,ignore")],
             vec![reserved(tablet, "192.168.37.20,ignore")],
             vec![reserved("02:00:00:00:00:09", "192.168.37.20")],
             vec![reserved(tablet, "192.168.37.20"), reserved(phone, "192.168.37.20")],

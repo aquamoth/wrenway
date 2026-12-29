@@ -71,7 +71,7 @@ use crate::{
 /// during setup, in Home, whose subnet is the LAN subnet, keeps its address through Activate (#203).
 ///
 /// **An address reserved for a device** (`reserved`, #496) is handed with the device that is served from
-/// the subnet it is in. A device the appliance has never seen is listed in that subnet's group already,
+/// the subnet it is in, and for nobody while its device is served from another. A device the appliance has never seen is listed in that subnet's group already,
 /// so its first address is the one reserved for it.
 ///
 /// **Leases are short**, so an address follows a move by itself: 2 minutes on the LAN subnet
@@ -133,7 +133,9 @@ pub fn dhcp(
     if let Some(address) = admitted.filter(|_| state.activated) {
         // One the appliance has never seen may have been listed for its reserved address.
         groups.iter_mut().for_each(|group| group.devices.retain(|device| device != address));
-        reserved.retain(|reservation| reservation.hardware_address != address);
+        for reservation in &mut reserved {
+            reservation.hardware_address.take_if(|device| device == address);
+        }
         groups.push(DhcpGroup { id: GroupId::recovery().0, devices: vec![address.to_string()] });
     }
     Dhcp {

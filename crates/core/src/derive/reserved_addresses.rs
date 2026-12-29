@@ -68,7 +68,8 @@ pub fn placed_for_good(state: &State, seen: &[SeenDevice], which: impl Fn(&SeenD
 /// Puts into `groups`, the DHCP area's, each hardware address with a reserved address that the
 /// appliance has never seen, in the group whose subnet the address is in: so it gets the address, and on
 /// a switch or an access point that asks RADIUS the group's VLAN, from its very first request. Then
-/// gives the addresses reserved for the devices served from the subnet they are in.
+/// gives every reserved address: for its device while that is served from the subnet the address is in,
+/// and for nobody while it isn't, so that the address is free when the device is back.
 pub(super) fn serve(
     state: &State,
     seen: &[SeenDevice],
@@ -85,12 +86,10 @@ pub(super) fn serve(
             group.devices.push(hardware_address.clone());
             group.devices.sort();
         }
-        if group.devices.contains(hardware_address) {
-            reserved.push(DhcpReservation {
-                hardware_address: hardware_address.clone(),
-                ip_address: spec.ip_address.to_string(),
-            });
-        }
+        reserved.push(DhcpReservation {
+            hardware_address: group.devices.contains(hardware_address).then(|| hardware_address.clone()),
+            ip_address: spec.ip_address.to_string(),
+        });
     }
     reserved
 }

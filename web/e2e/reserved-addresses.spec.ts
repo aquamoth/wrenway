@@ -1,6 +1,6 @@
 // Addresses reserved for a device (#496), at phone width: on the device's own sheet, and in the list the
 // Devices tab opens, also for a device that is offline and for one the router has never seen, which turns
-// up in the group its address is in, under the name it was given.
+// up in the group it was entered in, under its name. Only the part of an address after the group's network is typed.
 import type { Page } from '@playwright/test'
 import { expect, test, type Testbed } from './testbed'
 
@@ -24,9 +24,11 @@ const openList = async (page: Page) => {
   return page.getByRole('dialog', { name: 'Reserved addresses' })
 }
 const field = (page: Page) => page.getByRole('textbox', { name: 'Reserved address' })
-/** The addresses the HAL keeps, each for its hardware address. */
+/** What stands in front of a field: the network's part of the address. */
+const network = (page: Page, name: string) => page.getByRole('textbox', { name, exact: true }).locator('xpath=preceding-sibling::label')
+/** The addresses the HAL keeps, each for its hardware address, or for nobody. */
 const kept = async (testbed: Testbed) =>
-  (JSON.parse(await testbed.sim('show')).dhcp.reserved as { hardware_address: string; ip_address: string }[]).map((r) => [r.hardware_address, r.ip_address])
+  (JSON.parse(await testbed.sim('show')).dhcp.reserved as { hardware_address: string | null; ip_address: string }[]).map((r) => [r.hardware_address, r.ip_address])
 
 test('an address is reserved for a device never seen, which turns up there under its name, and is removed again', async ({ testbed }) => {
   const page = await devicesTab(testbed)
@@ -39,10 +41,13 @@ test('an address is reserved for a device never seen, which turns up there under
   await sheet.getByRole('combobox', { name: 'Device' }).selectOption('One not seen yet')
   await sheet.getByRole('textbox', { name: 'Hardware address' }).fill('02-00-00-00-00-61')
   await sheet.getByRole('textbox', { name: 'Name' }).fill('Smart-home hub')
-  await sheet.getByRole('textbox', { name: 'Address', exact: true }).fill('192.168.50.1')
+  await expect(sheet.getByRole('button', { name: 'Reserve · needs an access group' })).toBeDisabled()
+  await sheet.getByRole('combobox', { name: 'Access group' }).selectOption('Smart home')
+  await expect(network(page, 'Address')).toHaveText('192.168.50.')
+  await sheet.getByRole('textbox', { name: 'Address', exact: true }).fill('1')
   await sheet.getByRole('button', { name: 'Reserve', exact: true }).click()
   await expect(sheet.getByRole('button', { name: "Reserve · 192.168.50.1 is the router's own address in Smart home." })).toBeVisible()
-  await sheet.getByRole('textbox', { name: 'Address', exact: true }).fill('192.168.50.20')
+  await sheet.getByRole('textbox', { name: 'Address', exact: true }).fill('20')
   await sheet.getByRole('button', { name: 'Reserve', exact: true }).click()
 
   await expect(sheet).toHaveCount(0)
@@ -56,7 +61,8 @@ test('an address is reserved for a device never seen, which turns up there under
   await page.keyboard.press('Escape')
   await page.getByRole('main').getByRole('button', { name: /^Smart-home hub/ }).click()
   await expect(page.getByRole('dialog', { name: 'Smart-home hub' }).getByText('192.168.50.20', { exact: true })).toBeVisible()
-  await expect(field(page)).toHaveValue('192.168.50.20')
+  await expect(network(page, 'Reserved address')).toHaveText('192.168.50.')
+  await expect(field(page)).toHaveValue('20')
   await page.keyboard.press('Escape')
 
   await (await openList(page)).getByRole('button', { name: /^Smart-home hub/ }).click()
@@ -82,14 +88,16 @@ test('a device that is offline is picked by its name, and its address is changed
   await expect(sheet.getByRole('option')).toHaveText(['Choose a device', 'One not seen yet', 'camera', 'tablet'])
 
   await sheet.getByRole('combobox', { name: 'Device' }).selectOption('camera')
-  await sheet.getByRole('textbox', { name: 'Address', exact: true }).fill('192.168.50.30')
+  await sheet.getByRole('textbox', { name: 'Address', exact: true }).fill('30')
   await sheet.getByRole('button', { name: 'Reserve', exact: true }).click()
   await expect.poll(() => kept(testbed)).toEqual([[CAMERA, '192.168.50.30']])
 
   await list.getByRole('button', { name: /^camera/ }).click()
+  // A whole address, as one pasted, is itself.
   await field(page).fill('192.168.50.31')
   await field(page).press('Enter')
   await expect.poll(() => kept(testbed)).toEqual([[CAMERA, '192.168.50.31']])
+  await expect(field(page)).toHaveValue('31')
   await testbed.sim('lease', CAMERA, '--port', '2', '--in-subnet')
   await expect(page.getByRole('dialog', { name: 'camera' }).getByText('Online')).toBeVisible()
   await expect.poll(async () => ((await testbed.get('/api/v1/devices')).body as { items: { status: { ip_address: string } }[] }).items[0].status.ip_address).toBe('192.168.50.31')
@@ -100,32 +108,42 @@ test('a device keeps the address it has at a tap on its sheet, which waits while
   const id = await testbed.device(CAMERA, 'camera', '1')
   await testbed.sim('lease', CAMERA, '--port', '2', '--in-subnet')
   await page.getByRole('main').getByRole('button', { name: /^camera/ }).click()
-  await expect(field(page)).toHaveAttribute('placeholder', 'None')
+  await expect(field(page)).toHaveValue('')
   const keep = page.getByRole('button', { name: /^Keep 192\.168\.50\./ })
   const address = (await keep.textContent())!.replace('Keep ', '')
 
   await keep.click()
 
-  await expect(field(page)).toHaveValue(address)
+  await expect(field(page)).toHaveValue(address.split('.')[3])
   await expect(keep).toHaveCount(0)
   await expect.poll(() => kept(testbed)).toEqual([[CAMERA, address]])
 
-  // Another group's, or a typo, is refused in the router's words.
-  await field(page).fill('203.0.113.7')
+  // One no device can have is refused in the router's words.
+  await field(page).fill('1')
   await field(page).press('Enter')
-  await expect(page.getByText("203.0.113.7 is in no access group's subnet.")).toBeVisible()
+  await expect(page.getByText("192.168.50.1 is the router's own address in Smart home.")).toBeVisible()
   await expect(field(page)).toHaveAttribute('aria-invalid', 'true')
 
   await testbed.request('PATCH', `/api/v1/devices/${id}`, { spec: { group: 'home' } })
-  await expect(page.getByText('Only in Smart home')).toBeVisible()
-  expect(await kept(testbed)).toEqual([])
+  await expect(page.getByText(`${address} only in Smart home`)).toBeVisible()
+  await expect(field(page), 'for one in the group it is in now').toHaveValue('')
+  await expect(network(page, 'Reserved address')).not.toHaveText('192.168.50.')
+  expect(await kept(testbed), 'nobody else gets it').toEqual([[null, address]])
   await page.keyboard.press('Escape')
   await expect((await openList(page)).getByRole('button', { name: /^camera/ })).toContainText(`${address} · Now in Home`)
   await page.keyboard.press('Escape')
+  await testbed.request('PATCH', `/api/v1/devices/${id}`, { spec: { group: '1' } })
   await page.getByRole('main').getByRole('button', { name: /^camera/ }).click()
+  await expect(field(page)).toHaveValue(address.split('.')[3])
+
+  // The group's new subnet takes it along.
+  await testbed.request('PATCH', '/api/v1/groups/1', { spec: { subnet: '10.20.0.0/16' } })
+  await expect(network(page, 'Reserved address')).toHaveText('10.20.')
+  await expect(field(page)).toHaveValue(`0.${address.split('.')[3]}`)
+  await expect.poll(() => kept(testbed)).toEqual([[CAMERA, `10.20.0.${address.split('.')[3]}`]])
 
   await field(page).fill('')
   await field(page).press('Enter')
-  await expect(page.getByText('Only in Smart home')).toHaveCount(0)
+  await expect.poll(() => kept(testbed)).toEqual([])
   expect(((await testbed.get('/api/v1/reserved-addresses')).body as { items: unknown[] }).items).toEqual([])
 })

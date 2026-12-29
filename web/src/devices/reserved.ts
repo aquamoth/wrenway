@@ -1,4 +1,4 @@
-// Reserved addresses (#496): which devices a new one may be for.
+// Reserved addresses (#496): which devices a new one may be for, and the part of one the owner types.
 import type { Device, ReservedAddress } from '../api/client'
 
 /** A device to reserve an address for, by one of its hardware addresses. */
@@ -24,4 +24,15 @@ export function inSubnet(address: string, subnet: string): boolean {
   const [network, prefix] = subnet.split('/')
   const bits = (ip: string) => ip.split('.').map((byte) => Number(byte).toString(2).padStart(8, '0')).join('')
   return bits(address).slice(0, Number(prefix)) === bits(network).slice(0, Number(prefix))
+}
+
+/** The part every address of `subnet` starts with, whole numbers only: `192.168.42.` of `192.168.42.0/24`. */
+export function networkPart(subnet: string): string {
+  const [network, prefix] = subnet.split('/')
+  return network.split('.').slice(0, Math.floor(Number(prefix) / 8)).map((byte) => `${byte}.`).join('')
+}
+
+/** The address the owner means by what they typed after the network's part; a whole address, as one pasted, is itself. */
+export function whole(typed: string, subnet: string): string {
+  return typed.split('.').length === 4 ? typed : networkPart(subnet) + typed
 }

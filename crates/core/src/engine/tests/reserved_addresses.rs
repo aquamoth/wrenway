@@ -30,12 +30,14 @@ async fn reserve(engine: &Engine, mac: &str, spec: ReservedAddressSpecPatch) -> 
     engine.reserve_address(mac, &spec, root_on_the_web()).await
 }
 
-/// What the DHCP area keeps for whom, as the HAL last got it.
+/// What the DHCP area keeps for whom, or for nobody (`-`), as the HAL last got it.
 fn kept(mock: &MockHal) -> Vec<(String, String)> {
     let reserved = mock.dhcp().expect("the HAL was handed the DHCP area").reserved;
     reserved
         .into_iter()
-        .map(|DhcpReservation { hardware_address, ip_address }| (hardware_address, ip_address))
+        .map(|DhcpReservation { hardware_address, ip_address }| {
+            (hardware_address.unwrap_or_else(|| "-".into()), ip_address)
+        })
         .collect()
 }
 
@@ -182,7 +184,7 @@ async fn a_device_moved_away_gets_an_ordinary_address_and_its_reserved_one_again
     reserve(&engine, TABLET, address(ip)).await.unwrap();
 
     engine.update_device(&tablet, &move_to(GroupId::visitors()), root_on_the_web(), None).await.unwrap();
-    assert_eq!(kept(&mock), []);
+    assert_eq!(kept(&mock), [pair("-", ip)], "nobody else gets it meanwhile");
     assert!(!engine.reserved_address(TABLET).unwrap().status.in_use);
     assert_eq!(refused(reserve(&engine, HUB, address(ip)).await).code(), "address_reserved", "still the tablet's");
 
@@ -192,17 +194,21 @@ async fn a_device_moved_away_gets_an_ordinary_address_and_its_reserved_one_again
 }
 
 #[tokio::test]
-async fn a_group_given_another_subnet_takes_its_reserved_addresses_along_when_there_is_room() {
-    let (engine, mock, _) = activated_with_a_tablet().await;
+async fn a_group_given_another_subnet_takes_all_its_reserved_addresses_along_when_there_is_room() {
+    let (engine, mock, tablet) = activated_with_a_tablet().await;
     let group = smart_home(&engine).await;
     reserve(&engine, HUB, address("192.168.50.200")).await.unwrap();
+    // One out of use, whose device is in Untrusted.
+    engine.update_device(&tablet, &move_to(group.clone()), root_on_the_web(), None).await.unwrap();
+    reserve(&engine, TABLET, address("192.168.50.20")).await.unwrap();
+    engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
     let readdress = |subnet: &str| GroupSpecPatch { subnet: Some(subnet.into()), ..Default::default() };
 
     engine.update_group(&group, &readdress("192.168.60.0/24"), root_on_the_web(), None).await.unwrap();
     let small = engine.update_group(&group, &readdress("192.168.70.0/25"), root_on_the_web(), None).await;
 
     assert_eq!(refused(small).code(), "no_room_for_reserved");
-    assert_eq!(kept(&mock), [pair(HUB, "192.168.60.200")]);
+    assert_eq!(kept(&mock), [pair("-", "192.168.60.20"), pair(HUB, "192.168.60.200")]);
 }
 
 #[tokio::test]

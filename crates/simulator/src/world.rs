@@ -2186,12 +2186,6 @@ fn presence_of(inner: &Inner, hardware_address: &str, at: Option<String>) -> Pre
 
 /// The internet comes through `lease`, or stops. The first time it comes through is kept for as
 /// long as the lease lasts.
-/// The address the core last had the DHCP server keep for this device, if any (#496).
-fn reserved_address(areas: &Areas, hardware_address: &str) -> Option<Ipv4Addr> {
-    let reserved = areas.dhcp.as_ref()?.reserved.iter().find(|r| r.hardware_address == hardware_address)?;
-    reserved.ip_address.parse().ok()
-}
-
 /// The 100th address of the subnet the box serves this device from now, as the core last handed the
 /// networks and DHCP areas: its group's subnet when the DHCP area lists it in a group the networks
 /// area names; when it lists it in no group, a newcomer, the subnet of the group the area names for
@@ -2210,6 +2204,13 @@ fn served_subnet(areas: &Areas, hardware_address: &str) -> Option<Ipv4Addr> {
     let address = address.parse::<Ipv4Addr>().ok()?;
     let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
     Some(Ipv4Addr::from((u32::from(address) & mask) + 100))
+}
+
+/// The address the core last had the DHCP server keep for this device, if any (#496).
+fn reserved_address(areas: &Areas, hardware_address: &str) -> Option<Ipv4Addr> {
+    let reserved =
+        areas.dhcp.as_ref()?.reserved.iter().find(|r| r.hardware_address.as_deref() == Some(hardware_address))?;
+    reserved.ip_address.parse().ok()
 }
 
 fn set_internet(lease: &mut UpstreamLease, up: bool, now: Timestamp) {
@@ -2847,7 +2848,7 @@ mod tests {
             ports: vec![1],
             groups: vec![wrenway_hal::DhcpGroup { id: "home".into(), devices: vec![TABLET.into()] }],
             reserved: vec![wrenway_hal::DhcpReservation {
-                hardware_address: TABLET.into(),
+                hardware_address: Some(TABLET.into()),
                 ip_address: "198.51.100.20".into(),
             }],
             ..Dhcp::default()

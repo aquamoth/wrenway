@@ -67,7 +67,7 @@ Every action has two separate properties, and each decides one thing:
 | Wi-Fi's sheet, with a change typed | **Change Wi-Fi** (stays, primary), Cancel (stays) | | The 90-second reconnect warning stays visible above the buttons (#162, #215) |
 | Switch or access point, confirm adopt | Cancel (stays) | **Replace its settings** (leaves, primary) | Same |
 | Device: Forget (#163) | Forget this device (stays), last of the staying actions | | Asks in a confirmation dialog over the sheet (#178): "Forget tablet?", what happens next, a red **Forget** (dismisses the sheet, then forgets it) and Cancel. The sheet's buttons stay as they are. On the device in use it is ruled out |
-| Reserve an address's sheet (#496) | **Reserve** (stays, primary) | | It says what it still needs: "Reserve · needs a device", "· needs a hardware address" or "· needs an address"; refused, the router's words. Once reserved, the sheet closes over the list, which shows it |
+| Reserve an address's sheet (#496) | **Reserve** (stays, primary) | | It says what it still needs: "Reserve · needs a device", "· needs a hardware address", "· needs an access group" or "· needs an address"; refused, the router's words. Once reserved, the sheet closes over the list, which shows it |
 | A reserved address's sheet (#496) | Remove (stays) | | Asks in a confirmation dialog: "Remove 192.168.42.20?" The address, and the name of a device not seen yet, are inline fields |
 | Access group's Add a device sheet (#451) | none at the foot | **Done** (leaves, primary) | The code is what the sheet is for, with "4:12 left" under it. When time is up **Show the code again** takes the code's place, so nothing moves. Each device that came has **Undo** in its row (stays), which puts it in Untrusted |
 | Speed's sheet, and the Speed section of a switch's, an access point's or the router's sheet (#417) | none at the foot: **Test** beside each section's heading (stays) | | **Stop** in its place while it runs; greyed while another test runs. The figures fill in as they are measured, blue while they move |
@@ -157,6 +157,7 @@ The wizard follows the same rules: every move (Next, Back, Forward) is saved wit
 ## Fields
 
 - Values are inline fields: a borderless input inside a white card that outlines blue while focused. They save as you type, a moment after the last key, and at once when you leave the field, press Enter or dismiss the sheet.
+- What a value always starts with, such as the network's part of a reserved address (#496), stands in front of it in gray and isn't typed.
 - A text of a plugin's saves only when you leave it, press Enter or dismiss the sheet: a plugin is sent each value at once, and would work with a half-typed address.
 - The field gets the full width; actions about it sit on a line under it: generate on the left, copy on the right.
 - Generated values (passwords, Wi-Fi names) are shown by default. A password field has a show/hide icon button inside it, because only Edge offers one of its own; Edge's own toggle is hidden so there is never two.

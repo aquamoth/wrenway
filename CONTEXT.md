@@ -156,7 +156,7 @@ The subnet of one access group, which the DHCP server hands its devices addresse
 _Avoid_: group network, zone
 
 **Reserved address**:
-An address of a group subnet kept for one device, by its hardware address: the DHCP server gives it to that device and to nobody else. The owner may reserve any address of the subnet but the appliance's own, for a device that is offline or that the appliance has never seen too: that one is in the group whose subnet the address is in from the moment it turns up. A device moved to another group gets an ordinary address there, and its reserved one again once it is back.
+An address of a group subnet kept for one device, by its hardware address: the DHCP server gives it to that device and to nobody else. The owner may reserve any address of the subnet but the appliance's own, for a device that is offline or that the appliance has never seen too: that one is in the group whose subnet the address is in from the moment it turns up. A device moved to another group gets an ordinary address there, and its reserved one, which nobody gets meanwhile, again once it is back. A group's new subnet takes its reserved addresses along.
 _Avoid_: static lease, DHCP reservation, fixed address (one a device sets by itself)
 
 **Group VLAN**:
