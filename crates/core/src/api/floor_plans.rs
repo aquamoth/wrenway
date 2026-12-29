@@ -14,6 +14,7 @@ use serde::Deserialize;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
+    caller::Caller,
     error::{ApiError, Json, Path, Rejection},
     icons::Image,
 };
@@ -21,7 +22,7 @@ use crate::{
     engine::{Engine, floor_plan_too_large},
     floor_plans::MOST_BYTES,
     refusal::Refusal,
-    resources::{Author, FloorPlanImage, FloorPlans, FloorPlansSpecPatch},
+    resources::{Author, FloorPlanImage, FloorPlans, FloorPlansSpecPatch, Measuring, Spot},
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -31,6 +32,9 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
         .layer(DefaultBodyLimit::max(MOST_BYTES))
         .routes(routes!(get_floor_plans, update_floor_plans))
         .routes(routes!(get_floor_plan_image))
+        .routes(routes!(measure_wifi))
+        .routes(routes!(forget_measurements))
+        .routes(routes!(forget_measurement))
 }
 
 /// Read the floor plans and where items are placed. The live topic `floor_plans` goes on from it.
@@ -129,4 +133,80 @@ async fn get_floor_plan_image(
         (header::CACHE_CONTROL, "private, max-age=31536000, immutable"),
     ];
     Ok((headers, bytes).into_response())
+}
+
+/// Where the phone that asks stands.
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MeasuringUpdate {
+    /// The place to measure; null while it is at none.
+    pub place: Option<Spot>,
+}
+
+/// Measure the Wi-Fi with the phone this request comes from (#421), at the place it stands. The router
+/// asks the phone, through the access point it is on, which access points it hears. Send it about once a
+/// second for as long as someone measures: that keeps the phone awake to answer, and the router stops
+/// asking some seconds after the last one. Start before the first place is known, with none. A place
+/// that is done is kept, in place of what was measured there before, and is then among the floor plans'
+/// `measurements`. Only the root account may.
+#[utoipa::path(
+    put,
+    path = "/floor-plans/measuring",
+    tag = "floor-plans",
+    request_body = MeasuringUpdate,
+    responses(
+        (status = 200, body = Measuring),
+        (status = 401, description = "Nobody is signed in (`not_signed_in`)", body = ApiError),
+        (status = 403, description = "Only the root account may (`root_only`)", body = ApiError),
+        (status = 422, description = "There is no such plan (`no_such_floor_plan`), or that isn't on it (`invalid_floor_plans`)", body = ApiError)
+    )
+)]
+async fn measure_wifi(
+    State(engine): State<Arc<Engine>>,
+    Extension(caller): Extension<Caller>,
+    by: Option<Extension<Author>>,
+    Json(update): Json<MeasuringUpdate>,
+) -> Result<Json<Measuring>, Rejection> {
+    Ok(Json(engine.measure_wifi(caller.address, update.place, by.map(|Extension(author)| author)).await?))
+}
+
+/// Remove everything that was measured of the Wi-Fi. Only the root account may.
+#[utoipa::path(
+    delete,
+    path = "/floor-plans/measurements",
+    tag = "floor-plans",
+    responses(
+        (status = 204, description = "Removed"),
+        (status = 401, description = "Nobody is signed in (`not_signed_in`)", body = ApiError),
+        (status = 403, description = "Only the root account may (`root_only`)", body = ApiError)
+    )
+)]
+async fn forget_measurements(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+) -> Result<StatusCode, Rejection> {
+    engine.forget_measured(None, by.map(|Extension(author)| author))?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Remove what was measured at one place. Only the root account may.
+#[utoipa::path(
+    delete,
+    path = "/floor-plans/measurements/{id}",
+    tag = "floor-plans",
+    params(("id" = String, Path, description = "The measurement's id")),
+    responses(
+        (status = 204, description = "Removed"),
+        (status = 401, description = "Nobody is signed in (`not_signed_in`)", body = ApiError),
+        (status = 403, description = "Only the root account may (`root_only`)", body = ApiError),
+        (status = 404, description = "There is no such measurement (`no_such_measurement`)", body = ApiError)
+    )
+)]
+async fn forget_measurement(
+    State(engine): State<Arc<Engine>>,
+    by: Option<Extension<Author>>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, Rejection> {
+    engine.forget_measured(Some(&id), by.map(|Extension(author)| author))?;
+    Ok(StatusCode::NO_CONTENT)
 }

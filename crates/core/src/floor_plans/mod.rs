@@ -14,16 +14,21 @@ use image::{DynamicImage, ImageEncoder, ImageFormat, codecs};
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::{
+    measuring::Measured,
     own_file,
     refusal::Refusal,
-    resources::{FloorPlan, FloorPlanImage, FloorPlans, FloorPlansSpec, FloorPlansSpecPatch, FloorPlansStatus, Place},
+    resources::{
+        FloorPlan, FloorPlanImage, FloorPlans, FloorPlansSpec, FloorPlansSpecPatch, FloorPlansStatus, Measurement,
+        Place, Spot,
+    },
     uploads::{self, Refused, hash_of},
 };
 
 /// The file's name, beside the store.
 pub const FILE: &str = "floor-plans.sqlite";
 
-const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_floor_plans.sql")];
+const MIGRATIONS: &[&str] =
+    &[include_str!("migrations/0001_floor_plans.sql"), include_str!("migrations/0002_measurements.sql")];
 
 /// The most bytes an upload may have: 10 MB.
 pub const MOST_BYTES: usize = 10 * 1024 * 1024;
@@ -41,6 +46,13 @@ pub const UNNAMED_KEPT_FOR: i64 = 24 * 60 * 60;
 /// The most plans and places there may be.
 const MOST_PLANS: usize = 50;
 const MOST_PLACES: usize = 5000;
+
+/// The most measurements kept: the oldest go first.
+const MOST_MEASUREMENTS: usize = 2000;
+
+/// How near a measurement is another one of the same place, which it replaces: in parts of the plan's
+/// width and height.
+const SAME_PLACE: f64 = 0.02;
 
 /// How far out something may be on the map, and how wide a plan may be drawn, in the map's units.
 const FAR: f64 = 1_000_000.0;
@@ -245,10 +257,59 @@ impl Kept {
         for hash in images_of(&before.spec).difference(&named) {
             tx.execute("DELETE FROM images WHERE hash = ?1", [hash])?;
         }
+        // What was measured goes with its plan.
+        let ids: Vec<&str> = spec.plans.iter().map(|plan| plan.id.as_str()).collect();
+        let ids = serde_json::to_string(&ids).expect("the ids serialise");
+        tx.execute("DELETE FROM measurements WHERE plan NOT IN (SELECT value FROM json_each(?1))", [ids])?;
         let json = serde_json::to_string(&spec).expect("the floor plans serialise");
         tx.execute("INSERT OR REPLACE INTO arrangement (id, spec) VALUES (1, ?1)", [json])?;
         tx.commit()?;
         Ok((read(db)?, true))
+    }
+
+    /// Whether `spot` is a place on a plan there is.
+    pub fn can_measure(&mut self, spot: &Spot) -> Result<(), Error> {
+        if !self.read()?.spec.plans.iter().any(|plan| plan.id == spot.plan) {
+            return Err(Refusal::invalid("no_such_floor_plan", "This floor plan isn't there any more.").into());
+        }
+        if !((0.0..=1.0).contains(&spot.x) && (0.0..=1.0).contains(&spot.y)) {
+            return Err(Refusal::invalid("invalid_floor_plans", "That isn't on the floor plan.").into());
+        }
+        Ok(())
+    }
+
+    /// Keeps what was `measured` at `now` (seconds since 1970, where anyone can tell), in place of what
+    /// was measured there before. What there is after it.
+    pub fn measured(&mut self, measured: &Measured, now: Option<i64>) -> Result<FloorPlans, Error> {
+        self.can_measure(&measured.spot)?;
+        let db = self.db(true)?.expect("made");
+        let Spot { plan, x, y } = &measured.spot;
+        let tx = db.transaction()?;
+        tx.execute(
+            "DELETE FROM measurements WHERE plan = ?1 AND abs(x - ?2) < ?4 AND abs(y - ?3) < ?4",
+            params![plan, x, y, SAME_PLACE],
+        )?;
+        let signals = serde_json::to_string(&measured.signals).expect("the signals serialise");
+        tx.execute(
+            "INSERT INTO measurements (plan, x, y, measured_at, signals) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![plan, x, y, now, signals],
+        )?;
+        tx.execute(
+            "DELETE FROM measurements WHERE id NOT IN (SELECT id FROM measurements ORDER BY id DESC LIMIT ?1)",
+            [MOST_MEASUREMENTS as i64],
+        )?;
+        tx.commit()?;
+        read(db)
+    }
+
+    /// Removes the measurement `id`, or every one. What there is after it; `None` when there was none.
+    pub fn forget_measured(&mut self, id: Option<&str>) -> Result<Option<FloorPlans>, Error> {
+        let Some(db) = self.db(false)? else { return Ok(None) };
+        let gone = match id {
+            Some(id) => db.execute("DELETE FROM measurements WHERE CAST(id AS TEXT) = ?1", [id])?,
+            None => db.execute("DELETE FROM measurements", [])?,
+        };
+        Ok(if gone > 0 { Some(read(db)?) } else { None })
     }
 }
 
@@ -269,7 +330,19 @@ fn read(db: &Connection) -> Result<FloorPlans, Error> {
         let found = size.query_row([&id], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         images.extend(found.map(|(width, height)| FloorPlanImage { id, width, height }));
     }
-    Ok(FloorPlans { spec, status: FloorPlansStatus { images } })
+    let measurements = db
+        .prepare_cached("SELECT id, plan, x, y, measured_at, signals FROM measurements ORDER BY id")?
+        .query_map([], |r| {
+            Ok(Measurement {
+                id: r.get::<_, i64>(0)?.to_string(),
+                spot: Spot { plan: r.get(1)?, x: r.get(2)?, y: r.get(3)? },
+                measured_at: r.get::<_, Option<i64>>(4)?.and_then(|at| jiff::Timestamp::from_second(at).ok()),
+                signals: serde_json::from_str(&r.get::<_, String>(5)?)
+                    .map_err(|e| rusqlite::Error::FromSqlConversionFailure(5, rusqlite::types::Type::Text, e.into()))?,
+            })
+        })?
+        .collect::<Result<_, _>>()?;
+    Ok(FloorPlans { spec, status: FloorPlansStatus { images, measurements } })
 }
 
 fn opened(path: &Path) -> Result<Connection, Error> {

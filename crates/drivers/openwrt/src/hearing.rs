@@ -23,22 +23,22 @@ use crate::{
     ubus::Ubus,
 };
 
-/// The question. For each radio the device (`$1`) is on, it tells `on <bssid> <signal>` twice, `told
-/// <uptime> <notification>` for each answer, and last `done <uptime>`. LuCI's own rules leave what is
+/// The question. For each radio the device (`$1`) is on, it tells `on <bssid> <signal> <packets>` twice,
+/// the packets those received from it so far, `told <uptime> <notification>` for each answer, and last `done <uptime>`. LuCI's own rules leave what is
 /// between single quotes as it is.
 const ASK: Command = Command {
     section: "wrenway_hearing",
     name: "Wi-Fi measurement (Wrenway)",
     line: concat!(
         "sh -c '. /usr/share/libubox/jshn.sh; ",
-        r#"signal() { ubus call $o get_clients | jsonfilter -e "@.clients[\"$1\"].signal"; }; "#,
-        r#"for o in $(ubus list "hostapd.*"); do [ "$(signal $1)" ] || continue; "#,
+        r#"look() { ubus call $o get_clients | jsonfilter -e "@.clients[\"$1\"].signal" -e "@.clients[\"$1\"].packets.rx"; }; "#,
+        r#"for o in $(ubus list "hostapd.*"); do [ "$(look $1)" ] || continue; "#,
         "s=$(ubus call $o get_status); json_init; json_add_string addr $1; ",
         r#"json_add_string ssid "$(echo "$s" | jsonfilter -e @.ssid)"; "#,
         "json_add_int mode 2; json_add_int op_class 81; json_add_int channel 1; json_add_int duration 0; ",
         "ubus -S -t 2 subscribe $o | while read -r l; do case $l in *beacon-report*$1*) ",
         r#"read -r u _ </proc/uptime; echo "told $u $l";; esac; done & "#,
-        r#"for i in 1 2; do echo on $(echo "$s" | jsonfilter -e @.bssid) $(signal $1); "#,
+        r#"for i in 1 2; do echo on $(echo "$s" | jsonfilter -e @.bssid) $(look $1); "#,
         r#"ubus call $o rrm_beacon_req "$(json_dump)" >&2; sleep 1; done; wait; done; "#,
         "read -r u _ </proc/uptime; echo done $u' sh"
     ),
@@ -97,29 +97,46 @@ fn serving(status: &Value) -> Vec<Radio> {
         .collect()
 }
 
-/// What [`ASK`] told: `None` for a device on none of its radios. One that just changed radios may be
-/// listed on both: the one that answered it, else the one it is louder on, is where it is.
+/// What [`ASK`] told: `None` for a device on none of its radios. One that just changed radios is still
+/// listed on the one it left: the one it answered on, or sent something on, is where it is.
 fn heard(told: &str) -> Option<Heard> {
     let seconds = |uptime: &str| uptime.parse::<f64>().ok();
     let done = told.lines().find_map(|line| seconds(line.strip_prefix("done ")?))?;
     let mut radios: Vec<Heard> = Vec::new();
+    let mut packets = None;
     for line in told.lines() {
-        if let Some((bssid, signal)) = line.strip_prefix("on ").and_then(|on| on.split_once(' ')) {
-            let bssid = bssid.to_ascii_lowercase();
-            if radios.last().is_none_or(|radio| radio.on != bssid) {
-                radios.push(Heard { on: bssid, signal_dbm: Vec::new(), told: Vec::new() });
+        let mut words = line.split(' ');
+        match words.next() {
+            Some("on") => {
+                let bssid = words.next()?.to_ascii_lowercase();
+                if radios.last().is_none_or(|radio| radio.on != bssid) {
+                    packets = None;
+                    radios.push(Heard { on: bssid, signal_dbm: Vec::new(), active: false, told: Vec::new() });
+                }
+                let radio = radios.last_mut()?;
+                let mut number = || words.next()?.parse::<i64>().ok();
+                radio.signal_dbm.extend(number().filter(|dbm| (-120..0).contains(dbm)).map(|dbm| dbm as i32));
+                let now = number();
+                radio.active |= now.zip(packets).is_some_and(|(now, before)| now > before);
+                packets = now;
             }
-            let signal = signal.trim().parse::<i32>().ok().filter(|dbm| *dbm < 0);
-            radios.last_mut()?.signal_dbm.extend(signal);
-        } else if let Some((uptime, report)) = line.strip_prefix("told ").and_then(|told| told.split_once(' '))
-            && let (Some(uptime), Ok(report)) = (seconds(uptime), serde_json::from_str::<Value>(report))
-            && let Some(told) = beacon(&report["beacon-report"], ((done - uptime).max(0.0) * 1000.0) as u64)
-            && let Some(radio) = radios.last_mut()
-        {
-            radio.told.push(told);
+            Some("told") => {
+                let Some(radio) = radios.last_mut() else { continue };
+                radio.active = true;
+                let Some((uptime, report)) = line.strip_prefix("told ").and_then(|told| told.split_once(' ')) else {
+                    continue;
+                };
+                let ago_ms = seconds(uptime).map(|uptime| ((done - uptime).max(0.0) * 1000.0) as u64);
+                if let (Some(ago_ms), Ok(report)) = (ago_ms, serde_json::from_str::<Value>(report)) {
+                    radio.told.extend(beacon(&report["beacon-report"], ago_ms));
+                }
+            }
+            _ => {}
         }
     }
-    radios.into_iter().max_by_key(|radio| (!radio.told.is_empty(), radio.signal_dbm.iter().max().copied()))
+    radios
+        .into_iter()
+        .max_by_key(|radio| (!radio.told.is_empty(), radio.active, radio.signal_dbm.iter().max().copied()))
 }
 
 /// One beacon report as hostapd notifies it: `None` for a refusal, one with no signal, and the later
@@ -201,13 +218,13 @@ mod tests {
     #[test]
     fn a_phones_answer_is_each_radio_once_with_when_it_heard_it() {
         let told = format!(
-            "on {ON} -45\ntold 100.02 {FIRST}\ntold 100.03 {}\ntold 100.03 {REFUSED}\non {ON} -47\ndone 102.02\n",
+            "on {ON} -45 90\ntold 100.02 {FIRST}\ntold 100.03 {}\ntold 100.03 {REFUSED}\non {ON} -47 97\ndone 102.02\n",
             second()
         );
 
         let heard = heard(&told).unwrap();
 
-        assert_eq!((heard.on.as_str(), heard.signal_dbm), (ON, vec![-45, -47]));
+        assert_eq!((heard.on.as_str(), heard.signal_dbm, heard.active), (ON, vec![-45, -47], true));
         let phone = Told { bssid: ON.into(), signal_dbm: -37, heard_at_us: Some(1_035_622_308), answered_ago_ms: 2000 };
         assert_eq!(heard.told, [phone]);
     }
@@ -215,22 +232,24 @@ mod tests {
     #[test]
     fn a_device_elsewhere_is_heard_nowhere_and_one_that_dozes_tells_nothing() {
         assert_eq!(heard("done 102.02\n"), None);
-        let dozing = heard(&format!("on {ON} -45\non {ON} \ndone 102.02\n")).unwrap();
-        assert_eq!((dozing.signal_dbm, dozing.told), (vec![-45], vec![]));
+        let dozing = heard(&format!("on {ON} -45 90\non {ON}\ndone 102.02\n")).unwrap();
+        assert_eq!((dozing.signal_dbm, dozing.active, dozing.told), (vec![-45], false, vec![]));
         assert_eq!(heard(""), None, "cut short");
     }
 
     #[test]
-    fn one_listed_on_two_radios_is_on_the_one_it_answered() {
-        let other = "0a:00:00:00:00:31";
-        let told = format!("on {other} -30\non {other} -30\non {ON} -60\ntold 5.00 {FIRST}\non {ON} -60\ndone 6.00\n");
+    fn one_listed_on_two_radios_is_on_the_one_it_answered_or_sent_something_on() {
+        let left = "0a:00:00:00:00:31";
+        let listed = format!("on {left} -30 90\non {left} -30 90\n");
+        let told = format!("{listed}on {ON} -60 5\ntold 5.00 {FIRST}\non {ON} -60 5\ndone 6.00\n");
         assert_eq!(heard(&told).unwrap().on, ON);
+        assert_eq!(heard(&format!("{listed}on {ON} -60 5\non {ON} -60 6\ndone 6.00\n")).unwrap().on, ON);
     }
 
     #[test]
     fn an_answer_that_is_no_report_is_left_out() {
         for not in ["{", r#"{"beacon-report":{"rcpi":255,"rep-mode":0}}"#, r#"{"beacon-report":{"rcpi":90}}"#] {
-            assert_eq!(heard(&format!("on {ON} -45\ntold 1.0 {not}\ndone 2.0\n")).unwrap().told, []);
+            assert_eq!(heard(&format!("on {ON} -45 90\ntold 1.0 {not}\ndone 2.0\n")).unwrap().told, []);
         }
         assert_eq!(base64("AP8="), Some(vec![0, 255]));
         assert_eq!(base64("A?"), None);

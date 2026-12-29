@@ -58,6 +58,9 @@ pub struct Heard {
     pub on: String,
     /// How the access point hears the device, one value for each time it looked.
     pub signal_dbm: Vec<i32>,
+    /// Whether anything came from the device meanwhile. An access point goes on listing one that left it
+    /// for another, for minutes.
+    pub active: bool,
     /// What the device told, none when it didn't answer or refused.
     pub told: Vec<Told>,
 }

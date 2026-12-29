@@ -168,3 +168,62 @@ fn a_damaged_file_is_set_aside_and_a_new_one_made() {
     assert!(dir.path().join(format!("{FILE}{UNREADABLE}")).exists());
     kept.keep(&keep(&upload(30, 20, ImageFormat::Png)).unwrap(), None).unwrap();
 }
+
+fn measured(plan: &str, x: f64, signal_dbm: i32) -> Measured {
+    use crate::{resources::*, state::InfrastructureId};
+    let signal = MeasuredSignal {
+        access_point: InfrastructureId("3".into()),
+        band: Band::Two,
+        signal_dbm,
+        heard_by: HeardBy::Phone,
+    };
+    Measured { spot: Spot { plan: plan.into(), x, y: 0.5 }, signals: vec![signal] }
+}
+
+#[test]
+fn what_was_measured_is_kept_replaced_at_the_same_place_and_goes_with_its_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kept = Kept::at(&dir.path().join(FILE));
+    let image = keep(&upload(30, 20, ImageFormat::Png)).unwrap();
+    kept.keep(&image, None).unwrap();
+    kept.save(plans(vec![plan("ground", &image), plan("attic", &image)])).unwrap();
+    let there = |kept: &mut Kept| -> Vec<(String, f64, i32)> {
+        let measurements = kept.read().unwrap().status.measurements;
+        measurements.into_iter().map(|m| (m.spot.plan, m.spot.x, m.signals[0].signal_dbm)).collect()
+    };
+
+    kept.measured(&measured("ground", 0.2, -40), Some(1_800_000_000)).unwrap();
+    kept.measured(&measured("attic", 0.2, -50), None).unwrap();
+    let now = kept.measured(&measured("ground", 0.21, -60), None).unwrap();
+    kept.measured(&measured("ground", 0.5, -70), Some(1_800_000_000)).unwrap();
+
+    assert_eq!(now.status.measurements.len(), 2, "one took the other's place");
+    let all = [("attic".to_string(), 0.2, -50), ("ground".to_string(), 0.21, -60), ("ground".to_string(), 0.5, -70)];
+    assert_eq!(there(&mut kept), all);
+    let mut again = Kept::at(&dir.path().join(FILE));
+    assert_eq!(there(&mut again), all, "on the disk");
+    let times: Vec<_> = again.read().unwrap().status.measurements.iter().map(|m| m.measured_at).collect();
+    assert_eq!(times, [None, None, Some(jiff::Timestamp::from_second(1_800_000_000).unwrap())]);
+
+    for wrong in [measured("cellar", 0.2, -40), measured("ground", 1.2, -40)] {
+        assert!(matches!(kept.measured(&wrong, None), Err(Error::Refused(_))));
+    }
+    kept.save(plans(vec![plan("ground", &image)])).unwrap();
+    assert_eq!(there(&mut kept), all[1..], "the attic's went with it");
+    let first = kept.read().unwrap().status.measurements[0].id.clone();
+    assert_eq!(kept.forget_measured(Some(&first)).unwrap().unwrap().status.measurements.len(), 1);
+    assert_eq!(kept.forget_measured(Some(&first)).unwrap(), None);
+    assert!(kept.forget_measured(None).unwrap().unwrap().status.measurements.is_empty());
+}
+
+#[test]
+fn a_file_from_before_measurements_gets_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(FILE);
+    drop(own_file::migrated(Connection::open(&path).unwrap(), &MIGRATIONS[..1]).unwrap());
+    let mut kept = Kept::at(&path);
+    let image = keep(&upload(30, 20, ImageFormat::Png)).unwrap();
+    kept.keep(&image, None).unwrap();
+    kept.save(plans(vec![plan("ground", &image)])).unwrap();
+    assert_eq!(kept.measured(&measured("ground", 0.2, -40), None).unwrap().status.measurements.len(), 1);
+}

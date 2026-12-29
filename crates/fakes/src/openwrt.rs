@@ -1108,7 +1108,7 @@ impl Inner {
         let measures = wireless.clone().any(|(n, s)| *n == network && s.options.get("ieee80211k") == Some(&json!("1")));
         let Some(phone) = self.phones.get(address).filter(|_| measures) else { return done };
         let on = bssid(&self.radio_address, phone.radio == 1);
-        let mut told = format!("on {on} {0}\non {on} {0}\n", phone.signal_dbm);
+        let mut told = format!("on {on} {0} 1\non {on} {0} 2\n", phone.signal_dbm);
         for (bssid, signal_dbm) in phone.hears.iter().flatten() {
             let report = json!({ "beacon-report": { "address": address, "bssid": bssid, "rep-mode": 0,
                 "rcpi": (signal_dbm + 110) * 2, "start-time": (up * 1e6) as u64, "report": "" } });
