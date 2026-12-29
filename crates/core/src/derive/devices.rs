@@ -79,7 +79,9 @@ fn describe(
 
 /// A device's spec: the one someone set, or else the default one: in Home before Activate, as every
 /// device found during setup is (#203), and in Untrusted from Activate on; named after the name it
-/// gave for itself, or after the end of its hardware address when it gave none. A device merged
+/// gave for itself, or after the end of its hardware address when it gave none. With an address
+/// reserved for it (#496) it is in the group whose subnet that is in, under the name given with it. A
+/// device merged
 /// into another has the other's (#287), since it is part of that machine.
 pub fn spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
     let id = super::machine(state, &seen.id);
@@ -128,7 +130,9 @@ pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> GroupId {
 }
 
 fn default_spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
-    let name = match &seen.hostname {
+    let reserved = super::reserved_for(state, seen).filter(|_| state.activated);
+    let given = reserved.and_then(|reserved| reserved.name.as_ref()).or(seen.hostname.as_ref());
+    let name = match given {
         Some(hostname) if !hostname.trim().is_empty() => hostname.trim().to_string(),
         _ => {
             let address = seen.hardware_addresses.first().map(String::as_str).unwrap_or("");
@@ -136,7 +140,11 @@ fn default_spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
             format!("Device {tail}")
         }
     };
-    let group = if state.activated { GroupId::untrusted() } else { GroupId::home() };
+    let group = match reserved.and_then(|reserved| super::group_at(state, reserved.ip_address)) {
+        Some(group) => group,
+        None if state.activated => GroupId::untrusted(),
+        None => GroupId::home(),
+    };
     DeviceSpec { name, group, paused: false, icon: None }
 }
 

@@ -28,6 +28,11 @@ use serde::{Deserialize, Serialize};
 /// served from a group subnet. That is how a device behind a switch, which never sees the box's
 /// port drop, follows a move when it renews or rebinds, and at the latest when its lease ends.
 ///
+/// **A device with a reserved address** (`reserved`, contract version 60, #496) gets that address, from
+/// its very first request, wherever in its group's subnet it is, and nobody else is handed it. A
+/// device that holds another address is told no when it asks to keep it, and one that holds an address
+/// reserved for another is too, so both have theirs within a lease or two.
+///
 /// **No other DHCP server gets through** (contract version 44, #312): with `block_other_servers`,
 /// from Activate on, the appliance's DHCP server is the only one on the ports it serves. Every
 /// DHCPv4 server's answer (UDP from port 67 to port 68) and every IPv6 router advertisement that
@@ -102,6 +107,10 @@ pub struct Dhcp {
     // `listen_vlans`.
     #[serde(default)]
     pub quiet_everywhere: bool,
+    // The addresses kept for one device each (contract version 60): each for a device listed in one
+    // of `groups`, in the subnet that device is served from, and never the appliance's own.
+    #[serde(default)]
+    pub reserved: Vec<DhcpReservation>,
 }
 
 /// The devices of one access group, which the DHCP server serves from the group's subnet.
@@ -112,4 +121,13 @@ pub struct DhcpGroup {
     pub id: String,
     // The hardware addresses of its devices.
     pub devices: Vec<String>,
+}
+
+/// An address the DHCP server hands to one device only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct DhcpReservation {
+    // The device's hardware address.
+    pub hardware_address: String,
+    // The IPv4 address it gets.
+    pub ip_address: String,
 }

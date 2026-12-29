@@ -19,6 +19,7 @@ pub mod icons;
 mod infrastructure;
 mod lan;
 mod plugins;
+mod reserved_addresses;
 mod schedules;
 mod setup;
 mod time_zone;
@@ -37,6 +38,7 @@ pub use infrastructure::{
 pub use lan::{InfrastructureNetwork, LanSubnet};
 pub(crate) use plugins::no_plugin;
 pub use plugins::{Plugin, PluginId, PluginSpecPatch, PluginVersion, plugin_id};
+pub use reserved_addresses::{ReservedAddressSpec, ReservedAddressSpecPatch, checked_hardware_address};
 pub use schedules::{
     BlockChange, BlockSpec, Day, Override, OverrideKind, ScheduleId, ScheduleSpec, ScheduleSpecPatch, TimeOfDay,
 };
@@ -179,6 +181,12 @@ pub struct State {
     /// document while there are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub merged_devices: BTreeMap<DeviceId, DeviceId>,
+    /// The addresses reserved for a device each (#496), by its hardware address (lowercase): the DHCP
+    /// server gives each to its device alone. Each is in the subnet of an access group, which a device
+    /// nobody placed is in once it is seen (see [`crate::derive::device_spec`]). Left out of the
+    /// document while there are none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reserved_addresses: BTreeMap<String, ReservedAddressSpec>,
     /// The plugins the owner installed, by id, each with the settings they changed. Which version of
     /// each runs is no part of it (see [`Plugin`]). Left out of the document while there are none.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

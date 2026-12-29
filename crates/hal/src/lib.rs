@@ -92,9 +92,9 @@ pub mod varlink;
 pub mod mock;
 
 pub use areas::{
-    AccessGroup, Alarm, Dhcp, DhcpGroup, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup, NameAnswer,
-    NameFilter, NameFilters, NameInstead, Networks, PluginRun, Plugins, Radius, RadiusDevice, RateLimits, Reachability,
-    and_above, is_a_name,
+    AccessGroup, Alarm, Dhcp, DhcpGroup, DhcpReservation, GroupNetwork, GroupRateLimit, InternetOff, InternetOffGroup,
+    NameAnswer, NameFilter, NameFilters, NameInstead, Networks, PluginRun, Plugins, Radius, RadiusDevice, RateLimits,
+    Reachability, and_above, is_a_name,
 };
 pub use error::HalError;
 pub use factory::{FactoryAnswer, Relay, probable_factory_address};
@@ -114,7 +114,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 59;
+pub const CONTRACT_VERSION: u32 = 60;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

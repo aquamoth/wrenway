@@ -56,7 +56,7 @@ impl Door {
     }
 
     /// Whether `seen` may come through: it had been given no address when the door opened, since it was
-    /// first seen or came back once forgotten, and nobody placed it. One it let in already doesn't again: whoever took it out meant it.
+    /// first seen or came back once forgotten, and nobody placed it, or reserved an address for it. One it let in already doesn't again: whoever took it out meant it.
     pub fn lets_in(&self, state: &State, seen: &SeenDevice) -> bool {
         self.stands_in(state)
             && seen.first_leased.is_none_or(|at| at >= self.opened_at)
@@ -64,6 +64,8 @@ impl Door {
             && !state.merged_devices.contains_key(&seen.id)
             && !self.let_in.contains(&seen.id)
             && !derive::forgot_device(state, seen)
+            // An address reserved for it says which group it is in (#496).
+            && derive::reserved_for(state, seen).is_none()
     }
 
     /// Makes `dhcp` and `radius` serve a newcomer as one of the group's: its address from the group's

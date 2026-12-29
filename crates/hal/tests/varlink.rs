@@ -8,12 +8,12 @@ use std::{sync::Arc, time::Duration};
 
 use futures_util::StreamExt;
 use wrenway_hal::{
-    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, DhcpGroup, Disk, Drift, FactoryAnswer,
-    FileRefusal, Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress, InstallPhase, InternetOff,
-    InternetOffGroup, Lease, NameFilter, NameFilters, NameInstead, Networks, Observation, OtherSlot, OtherState,
-    PluginActivity, PluginOnDisk, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins, PortSpeed, Presence,
-    Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters, SpeedPhase, SpeedProgress,
-    Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
+    AccessGroup, Alarm, CONTRACT_VERSION, ClockReading, DeviceCounters, Dhcp, DhcpGroup, DhcpReservation, Disk, Drift,
+    FactoryAnswer, FileRefusal, Firmware, GroupNetwork, GroupRateLimit, Hal, HalError, Heard, HeardAddress,
+    InstallPhase, InternetOff, InternetOffGroup, Lease, NameFilter, NameFilters, NameInstead, Networks, Observation,
+    OtherSlot, OtherState, PluginActivity, PluginOnDisk, PluginRefusal, PluginRun, PluginState, PluginStates, Plugins,
+    PortSpeed, Presence, Radius, RadiusDevice, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters,
+    SpeedPhase, SpeedProgress, Time, UpgradeFile, UpgradeProgress, Upstream, UpstreamLease,
     mock::{self, Call, MockHal},
     varlink::{Endpoint, VarlinkHal},
 };
@@ -566,6 +566,10 @@ async fn the_hal_gets_the_whole_dhcp_area_its_ports_each_groups_devices_and_whet
         quiet_untagged: false,
         listen_vlans: vec![10, 99],
         quiet_everywhere: true,
+        reserved: vec![DhcpReservation {
+            hardware_address: "02:00:00:00:00:01".into(),
+            ip_address: "192.168.42.20".into(),
+        }],
     };
 
     served.client().apply_dhcp(desired.clone()).await.unwrap();

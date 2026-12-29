@@ -116,7 +116,7 @@ async fn get_group(State(engine): State<Arc<Engine>>, Path(id): Path<String>) ->
     responses(
         (status = 200, description = "The access group, changed", body = Group),
         (status = 404, body = ApiError),
-        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)", body = ApiError)
+        (status = 422, description = "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`) or has no room for an address reserved in the one it has (`no_room_for_reserved`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)", body = ApiError)
     )
 )]
 async fn update_group(
@@ -132,7 +132,7 @@ async fn update_group(
 
 /// Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless
 /// given) in the same change, and its schedules lose it: a schedule that covered no other group is
-/// deleted with it. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,
+/// deleted with it, as are the addresses reserved in its subnet. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,
 /// with its devices and schedules.
 #[utoipa::path(
     delete,

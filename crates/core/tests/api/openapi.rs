@@ -53,6 +53,8 @@ fn changesets_and_every_operation_they_carry_are_in_the_openapi_document() {
             "update_group",
             "delete_group",
             "update_wan",
+            "reserve_address",
+            "release_address",
             "create_schedule",
             "update_schedule",
             "delete_schedule",

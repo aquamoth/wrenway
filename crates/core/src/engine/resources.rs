@@ -209,6 +209,41 @@ impl Engine {
         self.write(operation, by, caller, |_, _, _| Ok(())).await
     }
 
+    // ---- reserved addresses ----
+
+    /// Every address reserved for a device, lowest address first.
+    pub fn reserved_addresses(&self) -> Result<Vec<ReservedAddress>, Error> {
+        let store = self.store();
+        Ok(derive::reserved_addresses(&store.state()?, &store.seen_devices()?))
+    }
+
+    /// The address reserved for `hardware_address`, however it is written.
+    pub fn reserved_address(&self, hardware_address: &str) -> Result<ReservedAddress, Error> {
+        let id =
+            state::checked_hardware_address(hardware_address).map_err(|_| no_reserved_address(hardware_address))?;
+        let reserved = self.reserved_addresses()?.into_iter().find(|reserved| reserved.id == id);
+        Ok(reserved.ok_or_else(|| no_reserved_address(hardware_address))?)
+    }
+
+    /// Reserves an address for the device with `hardware_address`, or changes the one reserved for it
+    /// (#496): the DHCP server gives it to that device and to nobody else from now on, and one that holds
+    /// another takes it when it next renews. The appliance needn't have seen the device yet.
+    pub async fn reserve_address(
+        &self,
+        hardware_address: &str,
+        spec: &ReservedAddressSpecPatch,
+        by: Option<Author>,
+    ) -> Result<ReservedAddress, Error> {
+        let operation = Operation::ReserveAddress { id: hardware_address.to_string(), spec: spec.clone() };
+        self.write(operation, by, None, |engine, _, _| engine.reserved_address(hardware_address)).await
+    }
+
+    /// Reserves no address for `hardware_address` any longer. Its device stays in its access group.
+    pub async fn release_address(&self, hardware_address: &str, by: Option<Author>) -> Result<(), Error> {
+        let operation = Operation::ReleaseAddress { id: hardware_address.to_string() };
+        self.write(operation, by, None, |_, _, _| Ok(())).await
+    }
+
     // ---- schedules ----
 
     /// Every schedule, oldest first, with its running and next block by the HAL's clock.

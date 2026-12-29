@@ -545,7 +545,8 @@ impl World {
     /// LAN subnet.
     /// That is the address a real device gets, and how a test sees a device follow a move (or not
     /// yet); a browser can't come from it, since it isn't on the computer's loopback. The host part is
-    /// 100 up, one per device, as on the loopback. Refused while the core has handed no networks.
+    /// 100 up, one per device, as on the loopback, but for a device with a reserved address, which
+    /// gets that one (#496). Refused while the core has handed no networks.
     pub fn lease_from(
         &self,
         hardware_address: String,
@@ -557,12 +558,13 @@ impl World {
         let mut inner = self.lock();
         let known = inner.leases.iter().position(|l| l.hardware_address == hardware_address);
         let n = known.unwrap_or(inner.leases.len());
-        let first = if in_subnet {
-            served_subnet(&inner.areas, &hardware_address).ok_or(NotServedYet)?
+        let nth = |first: Ipv4Addr| Ipv4Addr::from(u32::from(first) + n as u32);
+        let address = if in_subnet {
+            let first = served_subnet(&inner.areas, &hardware_address).ok_or(NotServedYet)?;
+            reserved_address(&inner.areas, &hardware_address).unwrap_or(nth(first))
         } else {
-            FIRST_DEVICE_ADDRESS
+            nth(FIRST_DEVICE_ADDRESS)
         };
-        let address = Ipv4Addr::from(u32::from(first) + n as u32);
         // Kept as a lease the server holds, which a core that connects later hears again; the core
         // observing now hears it granted, by the simulated clock.
         let lease = Lease {
@@ -2184,6 +2186,12 @@ fn presence_of(inner: &Inner, hardware_address: &str, at: Option<String>) -> Pre
 
 /// The internet comes through `lease`, or stops. The first time it comes through is kept for as
 /// long as the lease lasts.
+/// The address the core last had the DHCP server keep for this device, if any (#496).
+fn reserved_address(areas: &Areas, hardware_address: &str) -> Option<Ipv4Addr> {
+    let reserved = areas.dhcp.as_ref()?.reserved.iter().find(|r| r.hardware_address == hardware_address)?;
+    reserved.ip_address.parse().ok()
+}
+
 /// The 100th address of the subnet the box serves this device from now, as the core last handed the
 /// networks and DHCP areas: its group's subnet when the DHCP area lists it in a group the networks
 /// area names; when it lists it in no group, a newcomer, the subnet of the group the area names for
@@ -2835,6 +2843,17 @@ mod tests {
         let in_home = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
         assert_eq!(in_home.ip_address, "198.51.100.100");
         assert_eq!(world.lease_from(LAPTOP.into(), None, None, None, true).unwrap().ip_address, "192.0.2.101");
+        world.handed_dhcp(Dhcp {
+            ports: vec![1],
+            groups: vec![wrenway_hal::DhcpGroup { id: "home".into(), devices: vec![TABLET.into()] }],
+            reserved: vec![wrenway_hal::DhcpReservation {
+                hardware_address: TABLET.into(),
+                ip_address: "198.51.100.20".into(),
+            }],
+            ..Dhcp::default()
+        });
+        let reserved = world.lease_from(TABLET.into(), None, None, None, true).unwrap();
+        assert_eq!(reserved.ip_address, "198.51.100.20", "the address reserved for it");
     }
 
     #[test]

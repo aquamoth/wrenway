@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use wrenway_hal::{Dhcp, DhcpGroup};
 
-use super::{devices, infrastructure, own_vlans, servers_on_the_lan, servers_on_vlans, wan_port};
+use super::{devices, infrastructure, own_vlans, reserved_addresses, servers_on_the_lan, servers_on_vlans, wan_port};
 use crate::{
     moves,
     observations::{Ports, SeenDevice, SeenInfrastructure},
@@ -70,6 +70,10 @@ use crate::{
 /// Home (#206). Before Activate it is the LAN subnet, as for every device then: so a device found
 /// during setup, in Home, whose subnet is the LAN subnet, keeps its address through Activate (#203).
 ///
+/// **An address reserved for a device** (`reserved`, #496) is handed with the device that is served from
+/// the subnet it is in. A device the appliance has never seen is listed in that subnet's group already,
+/// so its first address is the one reserved for it.
+///
 /// **Leases are short**, so an address follows a move by itself: 2 minutes on the LAN subnet
 /// ([`moves::LAN_LEASE_SECONDS`]) and 4 on a group subnet ([`moves::GROUP_LEASE_SECONDS`]), before
 /// Activate and after alike.
@@ -122,7 +126,14 @@ pub fn dhcp(
         addresses.dedup();
         groups.push(DhcpGroup { id: GroupId::infrastructure().0, devices: addresses });
     }
+    let mut reserved = match state.activated {
+        true => reserved_addresses::serve(state, seen, items, &mut groups),
+        false => Vec::new(),
+    };
     if let Some(address) = admitted.filter(|_| state.activated) {
+        // One the appliance has never seen may have been listed for its reserved address.
+        groups.iter_mut().for_each(|group| group.devices.retain(|device| device != address));
+        reserved.retain(|reservation| reservation.hardware_address != address);
         groups.push(DhcpGroup { id: GroupId::recovery().0, devices: vec![address.to_string()] });
     }
     Dhcp {
@@ -136,6 +147,7 @@ pub fn dhcp(
         hold_addresses,
         listen_vlans: if state.activated { Vec::new() } else { own_vlans(state) },
         quiet_everywhere: !servers_on_vlans(state, Some(ports)).is_empty(),
+        reserved,
     }
 }
 

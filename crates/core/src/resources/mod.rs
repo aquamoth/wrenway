@@ -14,6 +14,7 @@ mod jobs;
 mod links;
 mod open_door;
 mod plugins;
+mod reserved_addresses;
 mod revisions;
 mod schedules;
 mod setup;
@@ -49,6 +50,7 @@ pub use plugins::{
     PluginSetting, PluginSettingKind, PluginSpec, PluginStage, PluginStatus, PluginStep, PluginSuccessor, PluginUndone,
     PluginUndoneWhy, PluginWait,
 };
+pub use reserved_addresses::{ReservedAddress, ReservedAddressStatus};
 pub use revisions::{Author, REVISIONS_PER_PAGE, Revision, RevisionId, RevisionStatus, Via};
 pub use schedules::{Block, Moment, Schedule, ScheduleOverride, ScheduleStatus};
 pub use setup::{Setup, SetupSpec, SetupStatus};

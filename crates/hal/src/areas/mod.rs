@@ -11,7 +11,7 @@ mod rate_limits;
 mod reachability;
 
 pub use alarm::Alarm;
-pub use dhcp::{Dhcp, DhcpGroup};
+pub use dhcp::{Dhcp, DhcpGroup, DhcpReservation};
 pub use internet_off::{InternetOff, InternetOffGroup};
 pub use name_filters::{NameAnswer, NameFilter, NameFilters, NameInstead, and_above, is_a_name};
 pub use networks::{GroupNetwork, Networks};

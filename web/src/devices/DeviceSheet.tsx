@@ -7,7 +7,7 @@
 // knows about it, where "Right now" says it is moving to its group while it is, and its address is
 // marked old. Before Activate, one that hands out addresses on the LAN says to turn that off, under
 // its head (#318), and one still on an old IP says to reconnect it, there too, before Activate
-// and after (#321). Each part is a component of its own, in the order the sheet
+// and after (#321). The address reserved for it is a field of its own under them (#496, ./ReservedAddress.tsx). Each part is a component of its own, in the order the sheet
 // shows them; a control for the device goes in under the head. With several hardware addresses, they
 // are listed, each but the first with Not this machine, which splits it off as a device of its own
 // (#287, ./HardwareAddresses.tsx). In its action bar, Same machine as…, which opens a sheet of the
@@ -38,6 +38,7 @@ import { IconButton } from '../icons/IconButton'
 import { GroupChooser } from './GroupChooser'
 import { ForgetDialog } from './ForgetDialog'
 import { HardwareAddresses } from './HardwareAddresses'
+import { DeviceReservedAddress } from './ReservedAddress'
 import { SameMachineSheet } from './SameMachine'
 import { useOpenSheet } from '../ui/sheets'
 import { dbmText } from './signal'
@@ -97,6 +98,7 @@ export function DeviceSheet({ id, firstBoot = false, follow, open, onClose }: Sh
       <TrafficRow of={{ kind: 'device', id }} />
       <DeviceSites device={device} />
       <DeviceDetails device={device} follow={follow} />
+      <DeviceReservedAddress device={device} />
       <HardwareAddresses device={device} />
       <ForgetDialog id={id} name={device.spec.name} open={open && forgetting} onCancel={() => setForgetting(false)} onCloseSheet={onClose} />
     </BottomSheet>

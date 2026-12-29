@@ -60,7 +60,10 @@
 //! (#187). dnsmasq broadcasts every refusal to a device on its own link, and the kernel sends a
 //! broadcast from the bridge's first address, so that stays the refusal's source.
 
-use std::{collections::BTreeSet, net::Ipv4Addr};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::Ipv4Addr,
+};
 
 use wrenway_hal::Dhcp;
 
@@ -273,13 +276,28 @@ pub fn valid_id(id: &str) -> bool {
 /// The hosts file for `dhcp`: a line per device of each of its groups, setting the group's tag when
 /// the group has a subnet of its own (`served`, by id), and `lan-subnet` otherwise: a device of the
 /// group whose subnet is the LAN subnet, or of a group with none, is served from the LAN subnet. A
-/// device in no group isn't named: it is a newcomer. Refuses a hardware address that isn't one, or
-/// one in two groups.
+/// device in no group isn't named: it is a newcomer. A device with a reserved address has it at the end
+/// of its line (#496): dnsmasq hands it to nobody else, and refuses to renew it for whoever holds it.
+/// Refuses a hardware address that isn't one, or one in two groups, a reserved address that isn't one,
+/// and one for a device in no group, for two devices, or a second for one device.
 pub fn hosts(dhcp: &Dhcp, served: &BTreeSet<&str>) -> Result<String, String> {
     let mut text = String::from(
         "# Written by the Wrenway HAL: the devices the DHCP server serves from their access group's\n\
          # subnet, or from the LAN subnet. Anything else here is drift, which the HAL puts back.\n",
     );
+    let mut reserved = BTreeMap::new();
+    let mut taken = BTreeSet::new();
+    for reservation in &dhcp.reserved {
+        let device = hardware_address(&reservation.hardware_address)?;
+        let address = &reservation.ip_address;
+        let address: Ipv4Addr = address.parse().map_err(|_| format!("{address:?} isn't an IPv4 address"))?;
+        if !taken.insert(address) {
+            return Err(format!("the DHCP area reserves {address} for two devices"));
+        }
+        if reserved.insert(device.clone(), address).is_some() {
+            return Err(format!("the DHCP area reserves two addresses for {device}"));
+        }
+    }
     let mut named = BTreeSet::new();
     for group in &dhcp.groups {
         let tag = match served.contains(group.id.as_str()) {
@@ -291,8 +309,12 @@ pub fn hosts(dhcp: &Dhcp, served: &BTreeSet<&str>) -> Result<String, String> {
             if !named.insert(address.clone()) {
                 return Err(format!("the DHCP area serves {address} from two groups"));
             }
-            text.push_str(&format!("{address},set:{tag}\n"));
+            let reserved = reserved.remove(&address).map(|ip| format!(",{ip}")).unwrap_or_default();
+            text.push_str(&format!("{address},set:{tag}{reserved}\n"));
         }
+    }
+    if let Some(device) = reserved.keys().next() {
+        return Err(format!("the DHCP area reserves an address for {device}, which is in no group"));
     }
     Ok(text)
 }
@@ -661,6 +683,36 @@ mod tests {
     /// that isn't `known`, and none by name.
     fn before_newcomers(text: &str) -> String {
         text.lines().filter(|l| !l.contains("tag:lan-subnet,")).map(|l| format!("{l}\n")).collect()
+    }
+
+    #[test]
+    fn a_reserved_address_ends_its_devices_line_whether_its_group_has_a_subnet_or_is_on_the_lan() {
+        let (tablet, phone) = ("02:00:00:00:00:01", "02:00:00:00:00:02");
+        let group = |id: &str, device: &str| wrenway_hal::DhcpGroup { id: id.into(), devices: vec![device.into()] };
+        let reserved = |device: &str, address: &str| wrenway_hal::DhcpReservation {
+            hardware_address: device.into(),
+            ip_address: address.into(),
+        };
+        let area = |reserved| Dhcp {
+            groups: vec![group("home", tablet), group("visitors", phone)],
+            reserved,
+            ..Dhcp::default()
+        };
+        let written = |reserved| hosts(&area(reserved), &["visitors"].into());
+
+        let text = written(vec![reserved(tablet, "192.168.37.20"), reserved(phone, "192.168.43.20")]).unwrap();
+        assert_eq!(
+            host_lines(&text),
+            [format!("{tablet},set:lan-subnet,192.168.37.20"), format!("{phone},set:group-visitors,192.168.43.20")]
+        );
+        for refused in [
+            vec![reserved(tablet, "192.168.37.20,ignore")],
+            vec![reserved("02:00:00:00:00:09", "192.168.37.20")],
+            vec![reserved(tablet, "192.168.37.20"), reserved(phone, "192.168.37.20")],
+            vec![reserved(tablet, "192.168.37.20"), reserved(tablet, "192.168.37.21")],
+        ] {
+            assert!(written(refused.clone()).is_err(), "{refused:?}");
+        }
     }
 
     /// The LAN at 192.168.37.1, as on a box set up since #203, where it is Home's subnet too, with
