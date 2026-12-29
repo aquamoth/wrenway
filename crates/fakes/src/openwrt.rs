@@ -383,6 +383,11 @@ impl OpenWrt {
         self.inner().radio_address = hardware_address.to_ascii_lowercase();
     }
 
+    /// Whether it has a radio.
+    pub fn has_wifi(&self) -> bool {
+        self.inner().radios().as_object().is_some_and(|radios| !radios.is_empty())
+    }
+
     /// Those on its Wi-Fi are `phones`, by hardware address.
     pub fn on_its_wifi(&self, phones: BTreeMap<String, Phone>) {
         self.inner().phones = phones;

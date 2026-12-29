@@ -24,6 +24,10 @@
 // The grid beside the funnel turns the fisheye on or off, for a flat map (#477, fisheye.ts): off to begin with
 // over floor plans, and on without them. The map is flat while arranging, whichever it is.
 //
+// With floor plans there, Wi-Fi coverage at the foot of the map shows the heatmaps of the access points
+// instead (#421, Coverage.tsx), without the devices. Measure and Done stand beside the heading then: Done
+// ends the measuring first, and then the coverage.
+//
 // The Internet, the router and each switch and access point have a dot before their names that says
 // whether they are reachable, live (the Internet while the WAN's lease reaches it, the router while
 // this page reaches it, the rest while the appliance sees them). While this page can't reach the
@@ -45,6 +49,7 @@ import { arrange, useDraft } from './arranging'
 import type { Reach } from './art'
 import { setFisheye, useFisheye } from './fisheye'
 import { useFilter } from './filter'
+import { Coverage } from './Coverage'
 import { Funnel } from './Filters'
 import { useMark } from './mark'
 import { NetworkMap } from './NetworkMap'
@@ -65,8 +70,9 @@ export function NetworkTab({ go }: TabProps) {
   const filter = useFilter()
   const fisheye = useFisheye(floorPlans)
   const [focus, setFocus] = useState<{ key: string }>()
+  const [coverage, setCoverage] = useState<'shown' | 'measuring'>()
 
-  const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies])
+  const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, coverage ? [] : devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies, coverage])
 
   const known = (reach: Reach): Reach => (reached ? reach : 'unknown')
   const reach = (node: Node): Reach => (node.id === ROUTER ? state(reached) : known(state(node.online)))
@@ -81,18 +87,40 @@ export function NetworkTab({ go }: TabProps) {
   }
   const onOpen = (node: Node) => openSheet((sheet) => draw({ kind: node.kind === 'device' ? 'device' : 'item', id: node.id }, sheet))
 
+  const drawMap = (root: Node, floorPlans: FloorPlans, wan: Wan) => {
+    const all = { root, reach, internet: known(internet(wan)), mark }
+    if (coverage) return <Coverage {...all} floorPlans={floorPlans} measuring={coverage === 'measuring'} />
+    if (draft) return <ArrangeMap {...all} draft={draft} />
+    return <NetworkMap {...all} onOpen={onOpen} focus={focus} floorPlans={floorPlans} flat={!fisheye} />
+  }
+
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       <div className="mt-6 mb-3 flex items-center justify-between gap-2">
-        <h1 className="flex-1 text-2xl font-bold">Network</h1>
-        {draft ? <Finish draft={draft} /> : floorPlans && <HeadButton onClick={() => arrange(() => floorPlans)}>Arrange</HeadButton>}
-        {!draft && floorPlans && <FisheyeToggle on={fisheye} onChange={(on) => setFisheye(on, floorPlans)} />}
-        <Funnel />
+        <h1 className="flex-1 text-2xl font-bold">{coverage ? 'Coverage' : 'Network'}</h1>
+        {coverage && (
+          <>
+            {coverage === 'shown' && <HeadButton onClick={() => setCoverage('measuring')}>Measure</HeadButton>}
+            <HeadButton primary onClick={() => setCoverage(coverage === 'measuring' ? 'shown' : undefined)}>
+              Done
+            </HeadButton>
+          </>
+        )}
+        {coverage ? null : draft ? <Finish draft={draft} /> : floorPlans && <HeadButton onClick={() => arrange(() => floorPlans)}>Arrange</HeadButton>}
+        {!coverage && !draft && floorPlans && <FisheyeToggle on={fisheye} onChange={(on) => setFisheye(on, floorPlans)} />}
+        {!coverage && <Funnel />}
       </div>
       {/* From edge to edge of the window, whatever the column's width. */}
       <div className="relative min-h-64 flex-1" style={{ marginInline: 'calc(50% - 50vw)' }}>
         {/* Nothing until the appliance has said. */}
-        {wan && root && floorPlans && (draft ? <ArrangeMap root={root} draft={draft} reach={reach} internet={known(internet(wan))} mark={mark} /> : <NetworkMap root={root} reach={reach} internet={known(internet(wan))} mark={mark} onOpen={onOpen} focus={focus} floorPlans={floorPlans} flat={!fisheye} />)}
+        {wan && root && floorPlans && drawMap(root, floorPlans, wan)}
+        {!coverage && !draft && !!floorPlans?.spec.plans.length && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+            <div className="pointer-events-auto">
+              <HeadButton onClick={() => setCoverage('shown')}>Wi-Fi coverage</HeadButton>
+            </div>
+          </div>
+        )}
       </div>
     </div>
   )

@@ -13,6 +13,8 @@ Root's ubus session on an OpenWrt can't read the bridge's forwarding table, so t
 
 **Amended** ([#417](https://github.com/aquamoth/wrenway/issues/417)), 2026-12-24: `iperf3` too, for a speed test between the router and an adopted OpenWrt access point. It is installed when the owner first tests that one, not on sight, since most are never measured, and the test waits for it. A failed install fails the test, which says why.
 
+**Amended** ([#421](https://github.com/aquamoth/wrenway/issues/421)), 2026-12-29: measuring the Wi-Fi's coverage needs the custom commands' packages on an access point too. They are installed when someone first measures, if a speed test hasn't already. An access point where that fails is left out, and tried again.
+
 ## Considered options
 
 - **Bursts alone:** no software is added, but a silent device, or one with no IPv4 address, is never placed, and every move costs a burst.

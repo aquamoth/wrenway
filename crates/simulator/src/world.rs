@@ -1113,13 +1113,14 @@ impl World {
     pub fn plug_check(&self, hardware_address: &str, (item, port): &Behind) -> Result<(), PlugError> {
         let inner = self.lock();
         let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == *item && a.answering.ports.is_some());
-        // An OpenWrt switch it runs has its four ports (#221).
-        let openwrt = inner.openwrt.iter().any(|o| o.hardware_address == *item);
+        // An OpenWrt switch it runs has its four ports (#221), and a Wi-Fi router its Wi-Fi too (#421).
+        let openwrt = inner.openwrt.iter().find(|o| o.hardware_address == *item);
         let fits = match (answer.map(|a| (a.answering.kind.as_str(), a.answering.ports)), port) {
             (Some(("access_point", _)), None) => true,
             (Some(("switch", ports)), Some(port)) => (1..=ports.unwrap_or(0)).contains(port),
-            (None, Some(port)) if openwrt => (1..=wrenway_fakes::openwrt::PORTS).contains(port),
-            (None, _) if !openwrt => return Err(PlugError::NoSuchItem),
+            (None, Some(port)) if openwrt.is_some() => (1..=wrenway_fakes::openwrt::PORTS).contains(port),
+            (None, None) if openwrt.is_some_and(|o| o.switch.has_wifi()) => true,
+            (None, _) if openwrt.is_none() => return Err(PlugError::NoSuchItem),
             _ => false,
         };
         if !fits {

@@ -13,6 +13,8 @@ The owner can put floor plans of the home behind the network map, and place item
 - **They never keep the core from starting.** The file is opened when it is first asked for. One that is damaged, or that a newer core wrote, is set aside as `floor-plans.sqlite.unreadable` (the one before goes), and a new one begun.
 - **What was uploaded is never kept or served**: an image is decoded and encoded again from its pixels, at most 2400 a side, as an icon is.
 
+**Amended** ([#421](https://github.com/aquamoth/wrenway/issues/421)), 2026-12-29: what the Wi-Fi was like at each place someone measured is in the file too. It is of a place on a plan, so it goes with the plan, and everything above holds for it.
+
 ## Considered options
 
 - **In the store**, as any setting: every revision would hold every place, and the configuration file the images.

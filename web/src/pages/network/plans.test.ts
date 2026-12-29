@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { addPlan, corners, laid, movePlan, put, removePlan, resizePlan, spots, toMap, toPart, turnPlan, unplace, type FloorPlans } from './plans'
 import type { Node } from './tree'
 
-const NONE: FloorPlans = { spec: { plans: [], places: [] }, status: { images: [] } }
+const NONE: FloorPlans = { spec: { plans: [], places: [] }, status: { images: [], measurements: [] } }
 const WIDE = { id: 'wide', width: 400, height: 200 }
 const TV: Node = { key: 'device:7', id: '7', kind: 'device', name: 'tv', online: true, ports: [], children: [] }
 const ROUTER: Node = { ...TV, key: 'item:appliance', id: 'appliance', kind: 'appliance' }

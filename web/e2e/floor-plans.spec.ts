@@ -4,8 +4,8 @@
 // the focus bends the map. The images are made here, never a real home's. How places are worked out is
 // the unit tests' (src/pages/network/plans.test.ts, layout.test.ts), what the appliance takes and keeps
 // the core's API tests' (crates/core/tests/api/floor_plans.rs).
-import { crc32, deflateSync } from 'node:zlib'
 import type { Locator, Page } from '@playwright/test'
+import { png } from './png'
 import { expect, test, type Testbed } from './testbed'
 
 const DESKTOP = '02:00:00:00:00:01'
@@ -16,32 +16,8 @@ type Pt = { x: number; y: number }
 /** Where the middle of the plan's red mark is, as a part of the image's width and height. */
 const MARK: Pt = { x: 0.75, y: 0.3 }
 
-function chunk(kind: string, data: Buffer): Buffer {
-  const length = Buffer.alloc(4)
-  length.writeUInt32BE(data.length)
-  const body = Buffer.concat([Buffer.from(kind, 'latin1'), data])
-  const crc = Buffer.alloc(4)
-  crc.writeUInt32BE(crc32(body))
-  return Buffer.concat([length, body, crc])
-}
-
 /** A floor plan, 800 by 600: pale blue, with a red square 160 across round MARK. */
-function floorPlan(): Buffer {
-  const [width, height] = [800, 600]
-  const header = Buffer.alloc(13)
-  header.writeUInt32BE(width, 0)
-  header.writeUInt32BE(height, 4)
-  header.set([8, 2, 0, 0, 0], 8)
-  const rows = Buffer.alloc((width * 3 + 1) * height)
-  for (let y = 0; y < height; y++) {
-    for (let x = 0; x < width; x++) {
-      const marked = Math.abs(x - MARK.x * width) < 80 && Math.abs(y - MARK.y * height) < 80
-      rows.set(marked ? [220, 0, 0] : [200, 220, 255], y * (width * 3 + 1) + 1 + x * 3)
-    }
-  }
-  const signature = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-  return Buffer.concat([signature, chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))])
-}
+const floorPlan = () => png(800, 600, (x, y) => (Math.abs(x - MARK.x * 800) < 80 && Math.abs(y - MARK.y * 600) < 80 ? [220, 0, 0] : [200, 220, 255]))
 
 const map = (page: Page) => page.getByRole('list', { name: 'Network' })
 const device = (page: Page, name: string) => map(page).getByRole('button', { name: new RegExp(`^${name} `) })

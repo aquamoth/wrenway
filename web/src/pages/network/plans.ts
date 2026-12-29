@@ -78,10 +78,15 @@ export function spots(plans: FloorPlans): Map<string, Pt> {
 const withSpec = (plans: FloorPlans, spec: Partial<FloorPlans['spec']>): FloorPlans => ({ ...plans, spec: { ...plans.spec, ...spec } })
 const withPlan = (plans: FloorPlans, id: string, change: (plan: Plan) => Partial<Plan>) => withSpec(plans, { plans: plans.spec.plans.map((p) => (p.id === id ? { ...p, ...change(p) } : p)) })
 
+/** The topmost plan at a point of the map, and which part of it is there; none beside them all. */
+export function planAt(plans: Laid[], at: Pt): { id: string; part: Pt } | undefined {
+  const parts = plans.map((plan) => ({ id: plan.id, part: toPart(plan, at) }))
+  return parts.reverse().find(({ part }) => part.x >= 0 && part.x <= 1 && part.y >= 0 && part.y <= 1)
+}
+
 /** An item is placed at a point of the map: on the topmost plan there, or beside them all. */
 export function put(plans: FloorPlans, node: Pick<Node, 'kind' | 'id' | 'key'>, at: Pt): FloorPlans {
-  const parts = laid(plans).map((plan) => ({ id: plan.id, part: toPart(plan, at) }))
-  const on = parts.reverse().find(({ part }) => part.x >= 0 && part.x <= 1 && part.y >= 0 && part.y <= 1)
+  const on = planAt(laid(plans), at)
   const place = { item: itemOf(node), plan: on?.id ?? null, ...(on?.part ?? { x: at.x, y: at.y }) }
   return withSpec(plans, { places: [...plans.spec.places.filter((p) => keyOfItem(p.item) !== node.key), place] })
 }
@@ -115,6 +120,6 @@ export function addPlan(plans: FloorPlans, id: string, image: Schemas['FloorPlan
   const there = laid(plans).flatMap(corners)
   const x = there.length ? Math.max(...there.map((p) => p.x)) + GAP + width / 2 : 0
   const y = there.length ? (Math.min(...there.map((p) => p.y)) + Math.max(...there.map((p) => p.y))) / 2 : 0
-  const status = { images: [...plans.status.images.filter((i) => i.id !== image.id), image] }
+  const status = { ...plans.status, images: [...plans.status.images.filter((i) => i.id !== image.id), image] }
   return { ...withSpec(plans, { plans: [...plans.spec.plans, { id, image: image.id, x, y, width, turns: 0 }] }), status }
 }

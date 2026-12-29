@@ -1,0 +1,314 @@
+// The Wi-Fi's coverage on the floor plans (#421): a heatmap over the network map, of the best signal at
+// each place or of one access point, on one band (coverage.ts), with a dot at each place that was measured.
+// A tap on an access point shows its heatmap, and on a dot everything measured there.
+//
+// While someone measures with the phone the page is open on (`measuring`, useMeasuring.ts), a tap is
+// where they stand, and the card at the bottom says what to do now and what is measured there so far.
+//
+// A dot is filled where the phone heard the access point, hollow where only the access point heard the
+// phone, and a small grey one where the access point wasn't measured, which is no weak signal.
+import { useMemo, useState, type ReactNode } from 'react'
+import { api } from '../../api/client'
+import { useLive } from '../../api/live'
+import { write } from '../../api/write'
+import { dbmText } from '../../devices/signal'
+import { BottomSheet } from '../../ui/BottomSheet'
+import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { cx } from '../../ui/cx'
+import { Segmented } from '../../ui/Segmented'
+import { useOpenSheet, type SheetProps } from '../../ui/sheets'
+import { bandsOf, heatOf, pointsOn, RAMP, rowsOf, SCALE, says, signalAt, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
+import type { Pt } from './layout'
+import { NetworkMap, type NetworkMapProps } from './NetworkMap'
+import { laid, planAt, toMap, type FloorPlans, type Laid } from './plans'
+import { apartIn, keyOf } from './tree'
+import { useMeasuring, type Spot } from './useMeasuring'
+
+const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
+/** What the map keeps free at the bottom as it opens, for the card. */
+const CARD = 190
+const INK = '#1e293b'
+
+type AccessPoint = { id: string; name: string }
+
+export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<NetworkMapProps, 'root' | 'reach' | 'internet' | 'mark'> & { floorPlans: FloorPlans; measuring: boolean }) {
+  const openSheet = useOpenSheet()
+  const accessPoints = useAccessPoints(floorPlans)
+  const wifi = useLive('wifi')?.[0]?.spec.name ?? 'your Wi-Fi'
+  const [accessPoint, setAccessPoint] = useState<string>()
+  const [wanted, setBand] = useState<Band>('5')
+  const { spot, measuring, refused, stand } = useMeasuring(isMeasuring)
+
+  const plans = useMemo(() => laid(floorPlans), [floorPlans])
+  // One forgotten since counts no more.
+  const measurements = useMemo(
+    () => floorPlans.status.measurements.map((m) => ({ ...m, signals: m.signals.filter((s) => accessPoints.some((a) => a.id === s.access_point)) })),
+    [floorPlans, accessPoints],
+  )
+  const bands = bandsOf(measurements)
+  const band = bands.includes(wanted) ? wanted : bands[0]
+  const chosen = accessPoints.some((a) => a.id === accessPoint) ? accessPoint : undefined
+  const shown = useMemo(() => ({ accessPoint: chosen, band }), [chosen, band])
+  const heat = useMemo(
+    () =>
+      new Map(
+        plans.flatMap((plan): [string, Heat][] => {
+          const made = heatOf(plan, pointsOn(plan.id, measurements, shown))
+          return made ? [[plan.id, made]] : []
+        }),
+      ),
+    [plans, measurements, shown],
+  )
+
+  const onTap = (at: Pt) => {
+    const on = planAt(plans, at)
+    if (on) stand({ plan: on.id, ...on.part })
+  }
+  const nameOf = (id: string) => accessPoints.find((a) => a.id === id)?.name ?? id
+  const dots = measurements.flatMap((m) => {
+    const plan = plans.find((p) => p.id === m.spot.plan)
+    return plan ? [{ measurement: m, at: toMap(plan, m.spot), signal: signalAt(m, shown) }] : []
+  })
+
+  return (
+    <>
+      <NetworkMap
+        {...map}
+        flat
+        floorPlans={floorPlans}
+        onOpen={() => {}}
+        cover={{
+          heat,
+          chosen: chosen && keyOf('item', chosen),
+          foot: CARD,
+          onHub: (node) => accessPoints.some((a) => a.id === node.id) && setAccessPoint(node.id === chosen ? undefined : node.id),
+          onTap: isMeasuring ? onTap : undefined,
+          over: (screen) => (
+            <svg className="pointer-events-none absolute inset-0 size-full">
+              <g role="list" aria-label="Measured places">
+                {dots.map(({ measurement, at, signal }, i) => (
+                  <Dot
+                    key={measurement.id}
+                    at={screen(at)}
+                    label={`Place ${i + 1}: ${signal ? `${dbmText(signal.signal_dbm)}${signal.heard_by === 'access_point' ? ', heard by the access point' : ''}` : 'not measured'}`}
+                    signal={signal}
+                    onOpen={isMeasuring ? undefined : () => openSheet((sheet) => <PlaceSheet id={measurement.id} {...sheet} />)}
+                  />
+                ))}
+              </g>
+              {isMeasuring && spot && <Standing at={screen(spotOnMap(plans, spot))} done={!!measuring?.place?.done} />}
+            </svg>
+          ),
+        }}
+      />
+      <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
+        <section aria-label="Coverage" className="pointer-events-auto flex w-full max-w-md flex-col gap-3 rounded-2xl bg-white p-4 shadow-lg">
+          {isMeasuring ? (
+            <>
+              <p role="status" className="text-lg font-semibold">
+                {refused ?? says(measuring, !!spot, wifi, nameOf)}
+              </p>
+              {spot && !refused && !measuring?.trouble && <Signals rows={rowsOf(measuring?.place ?? { signals: [] }, accessPoints)} done={!!measuring?.place?.done} />}
+            </>
+          ) : measurements.length === 0 ? (
+            <p role="status">Tap Measure on a phone that is on {wifi}.</p>
+          ) : (
+            <>
+              <div role="group" aria-label="Access point" className="-mx-4 flex gap-2 overflow-x-auto px-4">
+                <Chip on={!chosen} onClick={() => setAccessPoint(undefined)}>
+                  Best
+                </Chip>
+                {accessPoints.map(({ id, name }) => (
+                  <Chip key={id} on={chosen === id} onClick={() => setAccessPoint(id)}>
+                    {name}
+                  </Chip>
+                ))}
+              </div>
+              <div className="flex items-center justify-between gap-4">
+                <Scale />
+                {bands.length > 1 && <Segmented small aria-label="Band" options={bands.map(bandText)} value={bandText(band)} onChange={(text) => setBand(bands.find((b) => bandText(b) === text)!)} />}
+              </div>
+              <Key signals={dots.map((d) => d.signal)} />
+            </>
+          )}
+        </section>
+      </div>
+    </>
+  )
+}
+
+const bandText = (band: Band) => `${band} GHz`
+
+/** The access points that can have a heatmap, by name: those the owner trusts, and the router where its own Wi-Fi was measured. */
+function useAccessPoints(floorPlans: FloorPlans): AccessPoint[] {
+  const infrastructure = useLive('infrastructure')
+  return useMemo(() => {
+    const measured = new Set(floorPlans.status.measurements.flatMap((m) => m.signals.map((s) => s.access_point)))
+    return (infrastructure ?? [])
+      .filter((i) => measured.has(i.id) || (i.spec.kind === 'access_point' && !apartIn(i)))
+      .map((i) => ({ id: i.id, name: i.spec.name }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }, [infrastructure, floorPlans])
+}
+
+function spotOnMap(plans: Laid[], spot: Spot): Pt {
+  const plan = plans.find((p) => p.id === spot.plan)
+  return plan ? toMap(plan, spot) : { x: 0, y: 0 }
+}
+
+/** A place that was measured: a tap, Enter or Space opens it. */
+function Dot({ at, label, signal, onOpen }: { at: Pt; label: string; signal: Signal | undefined; onOpen?: () => void }) {
+  return (
+    <g role="listitem">
+      <g
+        role="button"
+        tabIndex={onOpen ? 0 : -1}
+        aria-label={label}
+        aria-disabled={!onOpen || undefined}
+        transform={`translate(${at.x},${at.y})`}
+        onClick={onOpen}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' && e.key !== ' ') return
+          e.preventDefault()
+          onOpen?.()
+        }}
+        className={cx('outline-none focus-visible:[&>circle:first-child]:stroke-blue-600', onOpen && 'pointer-events-auto cursor-pointer')}
+      >
+        <title>{label}</title>
+        {/* Room for a finger. */}
+        <circle r={18} fill="transparent" />
+        <Shape signal={signal} />
+      </g>
+    </g>
+  )
+}
+
+function Shape({ signal }: { signal: Pick<Signal, 'heard_by'> | undefined }) {
+  if (!signal) return <circle r={4} fill="#94a3b8" stroke="white" strokeWidth={2} />
+  if (signal.heard_by === 'phone') return <circle r={6} fill={INK} stroke="white" strokeWidth={2} />
+  return (
+    <>
+      <circle r={7} fill="white" />
+      <circle r={4.5} fill="white" stroke={INK} strokeWidth={2.5} />
+    </>
+  )
+}
+
+/** Where the phone stands now. */
+function Standing({ at, done }: { at: Pt; done: boolean }) {
+  return (
+    <g transform={`translate(${at.x},${at.y})`} data-standing={done ? 'done' : 'measuring'}>
+      <circle r={20} fill="#2563eb" opacity={0.25} className={cx(!done && 'animate-pulse')} />
+      <circle r={9} fill={done ? '#059669' : '#2563eb'} stroke="white" strokeWidth={3} />
+    </g>
+  )
+}
+
+function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-pressed={on} onClick={onClick} className={cx('min-h-10 shrink-0 rounded-full px-4 text-sm font-semibold whitespace-nowrap', on ? 'bg-blue-600 text-white' : 'bg-slate-100 text-slate-700 active:bg-slate-200')}>
+      {children}
+    </button>
+  )
+}
+
+/** Which colour is which signal. */
+function Scale() {
+  return (
+    <div className="flex min-w-0 flex-1 items-center gap-2 text-sm whitespace-nowrap text-slate-600 tabular-nums">
+      <span>−{-SCALE.weak}</span>
+      <span aria-hidden="true" className="h-3 min-w-8 flex-1 rounded-full" style={{ background: `linear-gradient(to right, ${RAMP.join(', ')})` }} />
+      <span>{dbmText(SCALE.strong)}</span>
+    </div>
+  )
+}
+
+/** What the dots mean, once they aren't all alike. */
+function Key({ signals }: { signals: (Signal | undefined)[] }) {
+  const has = (heard: Signal['heard_by'] | undefined) => signals.some((s) => s?.heard_by === heard)
+  const kinds = [
+    { heard: 'phone', text: 'Heard by the phone' },
+    { heard: 'access_point', text: 'Heard by the access point' },
+    { heard: undefined, text: 'Not measured' },
+  ] as const
+  const there = kinds.filter(({ heard }) => has(heard))
+  if (!there.some(({ heard }) => heard !== 'phone')) return null
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
+      {there.map(({ heard, text }) => (
+        <li key={text} className="flex items-center gap-1.5">
+          <svg viewBox="-9 -9 18 18" className="size-4" aria-hidden="true">
+            <Shape signal={heard && { heard_by: heard }} />
+          </svg>
+          {text}
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Each access point's signals at a place. Until it is `done`, one with none may still come. */
+function Signals({ rows, done }: { rows: Row[]; done: boolean }) {
+  return (
+    <ul className="max-h-40 divide-y divide-slate-100 overflow-y-auto">
+      {rows.map(({ id, name, signals }) => (
+        <li key={id} className="flex items-baseline justify-between gap-4 py-2">
+          <span className="min-w-0 truncate">{name}</span>
+          <span className="shrink-0 text-right text-sm text-slate-600 tabular-nums">
+            {signals.map((s) => (
+              <span key={s.band} className="block">
+                {bandText(s.band)} · {dbmText(s.signal_dbm)}
+                {s.heard_by === 'access_point' && <span className="block text-xs text-slate-500">Heard by the access point</span>}
+              </span>
+            ))}
+            {signals.length === 0 && (done ? 'Not measured' : '…')}
+          </span>
+        </li>
+      ))}
+    </ul>
+  )
+}
+
+/** Everything measured at one place. */
+function PlaceSheet({ id, open, onClose }: { id: string } & SheetProps) {
+  const floorPlans = useLive('floor_plans')?.[0]
+  const live = floorPlans?.status.measurements.find((m) => m.id === id)
+  // Kept while the sheet slides away, once it is removed.
+  const [measurement, setMeasurement] = useState<Measurement | undefined>(live)
+  if (live && live !== measurement) setMeasurement(live)
+  const [removing, setRemoving] = useState(false)
+  const accessPoints = useAccessPoints(floorPlans ?? { spec: { plans: [], places: [] }, status: { images: [], measurements: [] } })
+  if (!measurement) return null
+  const remove = async (request: ReturnType<typeof write>) => {
+    if (!(await request).refusal) onClose()
+  }
+  return (
+    <BottomSheet
+      open={open}
+      onClose={onClose}
+      label="Measured place"
+      actions={[
+        { label: 'Remove', onClick: () => remove(write(api.DELETE('/api/v1/floor-plans/measurements/{id}', { params: { path: { id } } }))) },
+        { label: 'Remove all places', onClick: () => setRemoving(true), local: true },
+      ]}
+    >
+      <h2 className="text-xl font-bold">Measured place</h2>
+      {measurement.measured_at && <p className="text-slate-500">{WHEN.format(new Date(measurement.measured_at))}</p>}
+      <div className="mt-4 rounded-2xl bg-white px-4 py-1 shadow-sm">
+        <Signals rows={rowsOf(measurement, accessPoints)} done />
+      </div>
+      <ConfirmDialog
+        open={removing}
+        title="Remove all measured places?"
+        action="Remove"
+        onConfirm={async () => {
+          await remove(write(api.DELETE('/api/v1/floor-plans/measurements')))
+          setRemoving(false)
+        }}
+        onCancel={() => setRemoving(false)}
+      >
+        The heatmaps go with them.
+      </ConfirmDialog>
+    </BottomSheet>
+  )
+}
