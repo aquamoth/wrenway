@@ -235,7 +235,19 @@ Tests: `crates/core/src/sites/tests.rs`, `crates/core/tests/api/sites.rs`, `web/
 
 **A place is done** after 5 seconds once the phone told what it heard there. One that hasn't told waits up to 10 seconds, or 30 if it told something earlier on the walk; then what the access point heard of the phone is kept, marked `heard_by: access_point`. A phone that never tells so still gives a heatmap of each access point it is on.
 
-**In the web UI** (`web/src/pages/network/`): `coverage.ts` is the arithmetic, from signals to pixels: between places each counts by how near it is, and the colour ends a third of the plan's longer side beyond the last one. `PlanCanvas.tsx` draws it with the plan's own shader, multiplied, so that the walls show. `Coverage.tsx` is the map with its card, and `useMeasuring.ts` the requests while someone measures.
+**The rest of the plan is a guess** (`guessed` in `web/src/pages/network/coverage.ts`), made for each access point and band by itself. Where the access point is placed on the plan, its signal is taken to fall with the distance from there, as fast as the places measured say; near each place it is drawn to what was measured. Where it isn't placed on that plan, the guess goes by the places alone. Best is the strongest guess at each point. The guess knows nothing of the walls, except by what was measured behind them.
+
+What it takes for granted before anything is measured (`PRIOR`) was tuned on made-up homes: random rooms, walls of 3 to 9 dB, and a phone that is off by 2 dB. The typical error on 250 others, in dB, away from the places measured:
+
+| Places measured | 3 | 5 | 10 | 20 | 40 |
+| --- | --- | --- | --- | --- | --- |
+| Blending between the places | 11.5 | 9.4 | 7.3 | 5.8 | 4.8 |
+| The guess, access point not placed | 10.7 | 8.7 | 6.6 | 5.1 | 4.2 |
+| The guess, access point placed | 6.2 | 5.6 | 5.1 | 4.4 | 3.9 |
+
+No real home has been compared yet: a walk of 30 places or more would do it, by guessing each from the others.
+
+**In the web UI** (`web/src/pages/network/`): `coverage.ts` is the arithmetic, from signals to pixels, the guess below included. `PlanCanvas.tsx` draws it with the plan's own shader, multiplied, so that the walls show. `Coverage.tsx` is the map with its card, and `useMeasuring.ts` the requests while someone measures.
 
 Tests: `crates/core/src/measuring.rs`, `crates/core/tests/api/floor_plans.rs`, the driver's in `crates/drivers/openwrt`, `web/src/pages/network/coverage.test.ts` and `web/e2e/coverage.spec.ts`. Try it: adopt a `wrenway-sim openwrt … --wifi-router`, then `wrenway-sim lease PHONE --on` it, `wrenway-sim hears PHONE 02:00:00:00:00:42/5=-61`, and open the web UI on the phone with `wrenway-sim browse PHONE`.
 

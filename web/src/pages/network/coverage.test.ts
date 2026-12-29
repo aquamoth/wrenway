@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { bandsOf, between, colourOf, heatOf, pointsOn, RAMP, rowsOf, says, SCALE, signalAt, type Measurement, type Measuring, type Signal } from './coverage'
+import { bandsOf, colourOf, guessed, heatOf, knownOn, RAMP, rowsOf, says, signalAt, type Heat, type Measurement, type Measuring, type Shown, type Signal } from './coverage'
 
 const signal = (access_point: string, band: Signal['band'], signal_dbm: number, heard_by: Signal['heard_by'] = 'phone'): Signal => ({ access_point, band, signal_dbm, heard_by })
 const measured = (id: string, x: number, signals: Signal[], plan = 'ground'): Measurement => ({ id, spot: { plan, x, y: 0.5 }, measured_at: null, signals })
@@ -14,8 +14,19 @@ test('the best at a place is the loudest there on that band, and one not measure
   expect(signalAt(PLACES[0], { band: '5' })?.access_point).toBe('3')
   expect(signalAt(PLACES[0], { band: '2.4' })?.access_point).toBe('4')
   expect(signalAt(PLACES[1], { accessPoint: '3', band: '5' })).toBeUndefined()
-  expect(pointsOn('ground', PLACES, { accessPoint: '3', band: '5' })).toEqual([{ x: 0.2, y: 0.5, dbm: -45 }])
-  expect(pointsOn('ground', PLACES, { band: '5' }).map((p) => p.dbm)).toEqual([-45, -50])
+})
+
+test('what is known of an access point on a plan is where it was measured there, and where it is placed on it', () => {
+  const places = [
+    { item: { kind: 'infrastructure' as const, id: '3' }, plan: 'attic', x: 0.1, y: 0.2 },
+    { item: { kind: 'infrastructure' as const, id: '4' }, plan: 'ground', x: 0.7, y: 0.6 },
+  ]
+  const known = (shown: Shown) => knownOn('ground', PLACES, shown, { plans: [], places })
+  expect(known({ accessPoint: '3', band: '5' })).toEqual([{ points: [{ x: 0.2, y: 0.5, dbm: -45 }], at: undefined }])
+  expect(known({ band: '5' })).toEqual([
+    { points: [{ x: 0.2, y: 0.5, dbm: -45 }], at: undefined },
+    { points: [{ x: 0.2, y: 0.5, dbm: -80 }, { x: 0.8, y: 0.5, dbm: -50 }], at: { x: 0.7, y: 0.6 } },
+  ])
 })
 
 test('the bands are those anything was measured on', () => {
@@ -23,31 +34,55 @@ test('the bands are those anything was measured on', () => {
   expect(bandsOf([])).toEqual(['5'])
 })
 
-test('a colour runs from the lightest to the darkest, and no further', () => {
+test('a colour runs from deep red to deep green, and no further', () => {
   const hex = (dbm: number) => `#${colourOf(dbm).map((c) => c.toString(16).padStart(2, '0')).join('')}`
-  expect([hex(SCALE.weak), hex(-120)]).toEqual([RAMP[0], RAMP[0]])
-  expect([hex(SCALE.strong), hex(-10)]).toEqual([RAMP.at(-1), RAMP.at(-1)])
-  expect(hex(-65)).toBe(RAMP[3])
+  for (const [dbm, colour] of RAMP) expect(hex(dbm)).toBe(colour)
+  expect([hex(-120), hex(-10)]).toEqual([RAMP[0][1], RAMP.at(-1)![1]])
+  const [red, green] = colourOf(-80)
+  expect(red).toBeGreaterThan(green)
 })
 
-test('at a place it is what was measured there, and halfway between two halfway', () => {
-  const plan = { w: 200, h: 100 }
-  const points = [{ x: 0.25, y: 0.5, dbm: -40 }, { x: 0.75, y: 0.5, dbm: -80 }]
-  expect(between(points, plan, 0.25, 0.5).dbm).toBeCloseTo(-40, 1)
-  expect(between(points, plan, 0.5, 0.5)).toEqual({ dbm: expect.closeTo(-60, 5), near: expect.closeTo(0.25, 5) })
+const PLAN = { w: 200, h: 100 }
+
+test('at a measured place the guess is close to what was measured there', () => {
+  const points = [{ x: 0.1, y: 0.2, dbm: -40 }, { x: 0.5, y: 0.5, dbm: -75 }, { x: 0.9, y: 0.8, dbm: -60 }]
+  for (const at of [undefined, { x: 0.1, y: 0.1 }]) {
+    const guess = guessed({ points, at }, PLAN)
+    for (const p of points) expect(Math.abs(guess(p) - p.dbm)).toBeLessThan(3)
+  }
+})
+
+test('the signal falls with the distance from where the access point is, where nobody measured too', () => {
+  const guess = guessed({ points: [{ x: 0.3, y: 0.5, dbm: -55 }], at: { x: 0.1, y: 0.5 } }, PLAN)
+  const along = [0.1, 0.3, 0.6, 0.95].map((x) => guess({ x, y: 0.5 }))
+  expect(along).toEqual([...along].sort((a, b) => b - a))
+  expect(along[3]).toBeLessThan(-70)
   // A plan twice as wide as high: as far down as across is as far away.
-  expect(between(points, plan, 0.25, 1).near).toBeCloseTo(0.25, 5)
+  const round = guessed({ points: [{ x: 0.5, y: 0.5, dbm: -45 }], at: { x: 0.5, y: 0.5 } }, PLAN)
+  expect(round({ x: 0.75, y: 0.5 })).toBeCloseTo(round({ x: 0.5, y: 1 }), 5)
 })
 
-test('the heatmap ends a short way beyond its places, and is as wide as its plan', () => {
-  const heat = heatOf({ w: 200, h: 100 }, [{ x: 0.1, y: 0.5, dbm: -45 }])!
+test('the guess learns how fast the signal falls from the places measured', () => {
+  const at = { x: 0, y: 0.5 }
+  const far = (dbm: number) => guessed({ at, points: [{ x: 0.1, y: 0.5, dbm: -45 }, { x: 0.3, y: 0.5, dbm }, { x: 0.5, y: 0.5, dbm: dbm - 8 }] }, PLAN)({ x: 1, y: 0.5 })
+  expect(far(-75)).toBeLessThan(far(-55) - 10)
+})
+
+test('many places close together are one, their average', () => {
+  const many = Array.from({ length: 500 }, (_, i) => ({ x: 0.5, y: 0.5, dbm: i % 2 ? -50 : -60 }))
+  expect(guessed({ points: many }, PLAN)({ x: 0.5, y: 0.5 })).toBeCloseTo(-55, 0)
+})
+
+test('the heatmap covers the whole plan, with the best of the access points everywhere', () => {
+  const left = { points: [{ x: 0.1, y: 0.5, dbm: -45 }], at: { x: 0.1, y: 0.5 } }
+  const right = { points: [{ x: 0.9, y: 0.5, dbm: -45 }], at: { x: 0.9, y: 0.5 } }
+  const heat = heatOf(PLAN, [left, right])!
   expect([heat.width, heat.height]).toEqual([96, 48])
-  const alpha = (x: number) => heat.pixels[(24 * 96 + x) * 4 + 3]
-  expect(alpha(9)).toBe(230)
-  expect(alpha(35)).toBeGreaterThan(0)
-  expect(alpha(35)).toBeLessThan(230)
-  expect(alpha(45)).toBe(0)
-  expect(heatOf({ w: 200, h: 100 }, [])).toBeUndefined()
+  expect(new Set(heat.pixels.filter((_, i) => i % 4 === 3)).size).toBe(1)
+  const pixel = (of: Heat, x: number) => [...of.pixels.slice((24 * 96 + x) * 4, (24 * 96 + x) * 4 + 3)]
+  expect(pixel(heat, 9)).toEqual(pixel(heat, 86))
+  expect(pixel(heatOf(PLAN, [left])!, 86)).not.toEqual(pixel(heat, 86))
+  expect(heatOf(PLAN, [])).toBeUndefined()
 })
 
 test('each access point has a row, one that was not measured an empty one', () => {

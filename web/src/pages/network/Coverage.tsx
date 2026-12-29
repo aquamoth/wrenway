@@ -1,11 +1,12 @@
 // The Wi-Fi's coverage on the floor plans (#421): a heatmap over the network map, of the best signal at
-// each place or of one access point, on one band (coverage.ts), with a dot at each place that was measured.
+// each place or of one access point, on one band (coverage.ts), from deep green to deep red over the whole
+// plan. Each place that was measured is a dot in its own signal's colour; the rest is a guess from them.
 // A tap on an access point shows its heatmap, and on a dot everything measured there.
 //
 // While someone measures with the phone the page is open on (`measuring`, useMeasuring.ts), a tap is
 // where they stand, and the card at the bottom says what to do now and what is measured there so far.
 //
-// A dot is filled where the phone heard the access point, hollow where only the access point heard the
+// A dot is filled where the phone heard the access point, a ring where only the access point heard the
 // phone, and a small grey one where the access point wasn't measured, which is no weak signal.
 import { useMemo, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
@@ -17,7 +18,7 @@ import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { cx } from '../../ui/cx'
 import { Segmented } from '../../ui/Segmented'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
-import { bandsOf, heatOf, pointsOn, RAMP, rowsOf, SCALE, says, signalAt, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
+import { bandsOf, colourOf, heatOf, knownOn, RAMP, rowsOf, says, signalAt, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
 import type { Pt } from './layout'
 import { NetworkMap, type NetworkMapProps } from './NetworkMap'
 import { laid, planAt, toMap, type FloorPlans, type Laid } from './plans'
@@ -53,11 +54,11 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
     () =>
       new Map(
         plans.flatMap((plan): [string, Heat][] => {
-          const made = heatOf(plan, pointsOn(plan.id, measurements, shown))
+          const made = heatOf(plan, knownOn(plan.id, measurements, shown, floorPlans.spec))
           return made ? [[plan.id, made]] : []
         }),
       ),
-    [plans, measurements, shown],
+    [plans, measurements, shown, floorPlans],
   )
 
   const onTap = (at: Pt) => {
@@ -142,13 +143,16 @@ const bandText = (band: Band) => `${band} GHz`
 /** The access points that can have a heatmap, by name: those the owner trusts, and the router where its own Wi-Fi was measured. */
 function useAccessPoints(floorPlans: FloorPlans): AccessPoint[] {
   const infrastructure = useLive('infrastructure')
-  return useMemo(() => {
+  // The infrastructure changes every few seconds and these seldom do: the same ones until then, so that no heatmap is made again.
+  const now = useMemo(() => {
     const measured = new Set(floorPlans.status.measurements.flatMap((m) => m.signals.map((s) => s.access_point)))
-    return (infrastructure ?? [])
+    const all = (infrastructure ?? [])
       .filter((i) => measured.has(i.id) || (i.spec.kind === 'access_point' && !apartIn(i)))
       .map((i) => ({ id: i.id, name: i.spec.name }))
       .sort((a, b) => a.name.localeCompare(b.name))
+    return JSON.stringify(all)
   }, [infrastructure, floorPlans])
+  return useMemo(() => JSON.parse(now) as AccessPoint[], [now])
 }
 
 function spotOnMap(plans: Laid[], spot: Spot): Pt {
@@ -183,23 +187,26 @@ function Dot({ at, label, signal, onOpen }: { at: Pt; label: string; signal: Sig
   )
 }
 
-function Shape({ signal }: { signal: Pick<Signal, 'heard_by'> | undefined }) {
+/** A dot, grey while it is of no signal in particular. */
+function Shape({ signal }: { signal: (Pick<Signal, 'heard_by'> & Partial<Signal>) | undefined }) {
   if (!signal) return <circle r={4} fill="#94a3b8" stroke="white" strokeWidth={2} />
-  if (signal.heard_by === 'phone') return <circle r={6} fill={INK} stroke="white" strokeWidth={2} />
+  const colour = signal.signal_dbm === undefined ? '#64748b' : `rgb(${colourOf(signal.signal_dbm).join(' ')})`
   return (
     <>
-      <circle r={7} fill="white" />
-      <circle r={4.5} fill="white" stroke={INK} strokeWidth={2.5} />
+      {/* Its colour is much the same as the heatmap's round it, so it is outlined. */}
+      <circle r={9} fill="white" stroke={INK} strokeWidth={1.5} />
+      {signal.heard_by === 'phone' ? <circle r={6.5} fill={colour} /> : <circle r={5} fill="white" stroke={colour} strokeWidth={3} />}
     </>
   )
 }
 
-/** Where the phone stands now. */
+/** Where the phone stands now: a ring, round the place's own dot once it is done. */
 function Standing({ at, done }: { at: Pt; done: boolean }) {
   return (
     <g transform={`translate(${at.x},${at.y})`} data-standing={done ? 'done' : 'measuring'}>
-      <circle r={20} fill="#2563eb" opacity={0.25} className={cx(!done && 'animate-pulse')} />
-      <circle r={9} fill={done ? '#059669' : '#2563eb'} stroke="white" strokeWidth={3} />
+      <circle r={17} fill="none" stroke="white" strokeWidth={7} />
+      <circle r={17} fill="none" stroke="#2563eb" strokeWidth={4} className={cx(!done && 'animate-pulse')} />
+      {!done && <circle r={8} fill="#2563eb" stroke="white" strokeWidth={2} />}
     </g>
   )
 }
@@ -214,11 +221,13 @@ function Chip({ on, onClick, children }: { on: boolean; onClick: () => void; chi
 
 /** Which colour is which signal. */
 function Scale() {
+  const [weak, strong] = [RAMP[0][0], RAMP.at(-1)![0]]
+  const stops = RAMP.map(([dbm, colour]) => `${colour} ${((dbm - weak) / (strong - weak)) * 100}%`)
   return (
     <div className="flex min-w-0 flex-1 items-center gap-2 text-sm whitespace-nowrap text-slate-600 tabular-nums">
-      <span>−{-SCALE.weak}</span>
-      <span aria-hidden="true" className="h-3 min-w-8 flex-1 rounded-full" style={{ background: `linear-gradient(to right, ${RAMP.join(', ')})` }} />
-      <span>{dbmText(SCALE.strong)}</span>
+      <span>−{-weak}</span>
+      <span aria-hidden="true" className="h-3 min-w-8 flex-1 rounded-full" style={{ background: `linear-gradient(to right, ${stops.join(', ')})` }} />
+      <span>{dbmText(strong)}</span>
     </div>
   )
 }
@@ -237,7 +246,7 @@ function Key({ signals }: { signals: (Signal | undefined)[] }) {
     <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-slate-600">
       {there.map(({ heard, text }) => (
         <li key={text} className="flex items-center gap-1.5">
-          <svg viewBox="-9 -9 18 18" className="size-4" aria-hidden="true">
+          <svg viewBox="-10 -10 20 20" className="size-4" aria-hidden="true">
             <Shape signal={heard && { heard_by: heard }} />
           </svg>
           {text}
