@@ -29,7 +29,7 @@ fn place(item: PlacedItem, plan: Option<&str>, x: f64, y: f64) -> Place {
 }
 
 fn refused(kept: &mut Kept, patch: FloorPlansSpecPatch) -> &'static str {
-    match kept.save(patch) {
+    match kept.save(patch, &[]) {
         Err(Error::Refused(refusal)) => refusal.code(),
         other => panic!("{:?}", other.map(|(now, _)| now)),
     }
@@ -92,14 +92,14 @@ fn what_is_arranged_is_there_when_the_file_is_opened_again() {
     ];
     let patch = FloorPlansSpecPatch { plans: Some(vec![plan("ground", &image)]), places: Some(places) };
 
-    let (saved, new) = kept.save(patch).unwrap();
+    let (saved, new) = kept.save(patch, &[]).unwrap();
 
     assert!(new);
     assert_eq!(saved.status.images, std::slice::from_ref(&image.about));
     let mut again = Kept::at(&path);
     assert_eq!(again.read().unwrap(), saved);
     assert!(again.image(&image.about.id).unwrap() == Some((image.media_type.into(), image.bytes)));
-    assert!(!again.save(FloorPlansSpecPatch::default()).unwrap().1, "nothing changed");
+    assert!(!again.save(FloorPlansSpecPatch::default(), &[]).unwrap().1, "nothing changed");
 }
 
 #[test]
@@ -108,7 +108,7 @@ fn an_image_goes_with_its_last_plan_and_one_never_named_a_day_after_its_upload()
     let mut kept = Kept::default();
     kept.keep(&first, Some(0)).unwrap();
     kept.keep(&second, Some(0)).unwrap();
-    kept.save(plans(vec![plan("a", &first), plan("b", &first)])).unwrap();
+    kept.save(plans(vec![plan("a", &first), plan("b", &first)]), &[]).unwrap();
     let has = |kept: &mut Kept, image: &Image| kept.image(&image.about.id).unwrap().is_some();
 
     kept.keep(&third, Some(UNNAMED_KEPT_FOR)).unwrap();
@@ -116,9 +116,9 @@ fn an_image_goes_with_its_last_plan_and_one_never_named_a_day_after_its_upload()
     kept.keep(&third, Some(UNNAMED_KEPT_FOR + 1)).unwrap();
     assert!(has(&mut kept, &first) && !has(&mut kept, &second) && has(&mut kept, &third));
 
-    kept.save(plans(vec![plan("b", &first)])).unwrap();
+    kept.save(plans(vec![plan("b", &first)]), &[]).unwrap();
     assert!(has(&mut kept, &first));
-    kept.save(plans(vec![])).unwrap();
+    kept.save(plans(vec![]), &[]).unwrap();
     assert!(!has(&mut kept, &first));
 }
 
@@ -128,7 +128,7 @@ fn what_cannot_be_drawn_is_refused_and_changes_nothing() {
     let mut kept = Kept::default();
     kept.keep(&image, None).unwrap();
     let ground = plan("ground", &image);
-    let (before, _) = kept.save(plans(vec![ground.clone()])).unwrap();
+    let (before, _) = kept.save(plans(vec![ground.clone()]), &[]).unwrap();
     let on = |places: Vec<Place>| FloorPlansSpecPatch { plans: None, places: Some(places) };
 
     for bad in [
@@ -151,7 +151,7 @@ fn what_cannot_be_drawn_is_refused_and_changes_nothing() {
     ] {
         assert_eq!(refused(&mut kept, on(bad)), "invalid_floor_plans");
     }
-    kept.save(on(vec![place(PlacedItem::Internet, Some("ground"), 0.5, 0.5)])).unwrap();
+    kept.save(on(vec![place(PlacedItem::Internet, Some("ground"), 0.5, 0.5)]), &[]).unwrap();
     assert_eq!(refused(&mut kept, plans(vec![])), "invalid_floor_plans", "an item is on the plan");
     assert_eq!(kept.read().unwrap().spec.plans, before.spec.plans);
 }
@@ -186,7 +186,7 @@ fn what_was_measured_is_kept_replaced_at_the_same_place_and_goes_with_its_plan()
     let mut kept = Kept::at(&dir.path().join(FILE));
     let image = keep(&upload(30, 20, ImageFormat::Png)).unwrap();
     kept.keep(&image, None).unwrap();
-    kept.save(plans(vec![plan("ground", &image), plan("attic", &image)])).unwrap();
+    kept.save(plans(vec![plan("ground", &image), plan("attic", &image)]), &[]).unwrap();
     let there = |kept: &mut Kept| -> Vec<(String, f64, i32)> {
         let measurements = kept.read().unwrap().status.measurements;
         measurements.into_iter().map(|m| (m.spot.plan, m.spot.x, m.signals[0].signal_dbm)).collect()
@@ -208,7 +208,7 @@ fn what_was_measured_is_kept_replaced_at_the_same_place_and_goes_with_its_plan()
     for wrong in [measured("cellar", 0.2, -40), measured("ground", 1.2, -40)] {
         assert!(matches!(kept.measured(&wrong, None), Err(Error::Refused(_))));
     }
-    kept.save(plans(vec![plan("ground", &image)])).unwrap();
+    kept.save(plans(vec![plan("ground", &image)]), &[]).unwrap();
     assert_eq!(there(&mut kept), all[1..], "the attic's went with it");
     let first = kept.read().unwrap().status.measurements[0].id.clone();
     assert_eq!(kept.forget_measured(Some(&first)).unwrap().unwrap().status.measurements.len(), 1);
@@ -224,6 +224,26 @@ fn a_file_from_before_measurements_gets_them() {
     let mut kept = Kept::at(&path);
     let image = keep(&upload(30, 20, ImageFormat::Png)).unwrap();
     kept.keep(&image, None).unwrap();
-    kept.save(plans(vec![plan("ground", &image)])).unwrap();
+    kept.save(plans(vec![plan("ground", &image)]), &[]).unwrap();
     assert_eq!(kept.measured(&measured("ground", 0.2, -40), None).unwrap().status.measurements.len(), 1);
+}
+
+#[test]
+fn what_was_measured_of_an_access_point_that_moved_goes_and_the_rest_stays() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kept = Kept::at(&dir.path().join(FILE));
+    let image = keep(&upload(30, 20, ImageFormat::Png)).unwrap();
+    kept.keep(&image, None).unwrap();
+    kept.save(plans(vec![plan("ground", &image)]), &[]).unwrap();
+    let mut both = measured("ground", 0.2, -40);
+    both.signals.push(measured("ground", 0.2, -70).signals.remove(0));
+    both.signals[1].access_point = InfrastructureId("4".into());
+    kept.measured(&both, None).unwrap();
+    kept.measured(&measured("ground", 0.8, -50), None).unwrap();
+
+    let (now, new) = kept.save(FloorPlansSpecPatch::default(), &[InfrastructureId("3".into())]).unwrap();
+
+    assert!(new);
+    let left: Vec<_> = now.status.measurements.iter().map(|m| (m.spot.x, m.signals.clone())).collect();
+    assert_eq!(left, [(0.2, both.signals[1..].to_vec())], "a place that says nothing any more goes too");
 }

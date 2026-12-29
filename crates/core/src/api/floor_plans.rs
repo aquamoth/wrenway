@@ -23,6 +23,7 @@ use crate::{
     floor_plans::MOST_BYTES,
     refusal::Refusal,
     resources::{Author, FloorPlanImage, FloorPlans, FloorPlansSpecPatch, Measuring, Spot},
+    state::InfrastructureId,
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
@@ -48,6 +49,10 @@ async fn get_floor_plans(State(engine): State<Arc<Engine>>) -> Json<FloorPlans> 
 #[serde(deny_unknown_fields)]
 pub struct FloorPlansUpdate {
     pub spec: FloorPlansSpecPatch,
+    /// The access points that were moved in the home, by id: what was measured of their Wi-Fi is of where
+    /// they were, and is removed (#421). One whose place on the map was only corrected isn't one of them.
+    #[serde(default)]
+    pub moved: Vec<InfrastructureId>,
 }
 
 /// Change the floor plans, and where items are placed: each list is replaced whole. It is no revision:
@@ -69,7 +74,7 @@ async fn update_floor_plans(
     by: Option<Extension<Author>>,
     Json(update): Json<FloorPlansUpdate>,
 ) -> Result<Json<FloorPlans>, Rejection> {
-    Ok(Json(engine.update_floor_plans(update.spec, by.map(|Extension(author)| author))?))
+    Ok(Json(engine.update_floor_plans(update.spec, &update.moved, by.map(|Extension(author)| author))?))
 }
 
 /// Upload an image for a floor plan: a PNG, a JPEG or a WebP of at most 10 MB and 16 megapixels, as the

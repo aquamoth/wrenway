@@ -193,10 +193,10 @@ impl Driver for OpenWrt {
             fast_handover: FeatureSupport::DependsOnDevice,
             restores_hand_edits: true,
             reads_clients: true,
+            measures_coverage: true,
         });
         // Not the switch below: its chip forwards at the cable's speed, which its processor doesn't come near.
         ap.speed_test = true;
-        ap.hears = true;
 
         let mut router = ap.clone();
         router.pattern = ModelPattern::exact(MODEL_ROUTER);

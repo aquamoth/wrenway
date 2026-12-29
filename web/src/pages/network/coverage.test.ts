@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { bandsOf, colourOf, guessed, heatOf, knownOn, RAMP, rowsOf, says, signalAt, type Heat, type Measurement, type Measuring, type Shown, type Signal } from './coverage'
+import { bandsOf, colourOf, guessed, heatOf, knownOn, RAMP, rowsOf, says, signalAt, unmeasured, type Heat, type Measurement, type Measuring, type Shown, type Signal } from './coverage'
 
 const signal = (access_point: string, band: Signal['band'], signal_dbm: number, heard_by: Signal['heard_by'] = 'phone'): Signal => ({ access_point, band, signal_dbm, heard_by })
 const measured = (id: string, x: number, signals: Signal[], plan = 'ground'): Measurement => ({ id, spot: { plan, x, y: 0.5 }, measured_at: null, signals })
@@ -101,4 +101,11 @@ test('whoever measures is told the one thing to do now', () => {
   expect(say(at({ on }))).toBe('Tap where you stand.')
   expect(say(at({ on, place: { ...place, done: false } }), true)).toBe('Hold still.')
   expect(say(at({ on, place: { ...place, done: true } }), true)).toBe('Done. Tap the next place.')
+})
+
+test('one that is placed on a plan and can be measured, but was nowhere, is to be measured', () => {
+  const places = ['3', '5', '6'].map((id) => ({ item: { kind: 'infrastructure' as const, id }, plan: 'ground', x: 0.5, y: 0.5 }))
+  const all = [['3', 'Attic', true], ['5', 'Hall', true], ['6', 'Old', false], ['7', 'Loose', true]] as const
+  const accessPoints = all.map(([id, name, measurable]) => ({ id, name, measurable }))
+  expect(unmeasured(PLACES, { plans: [], places }, accessPoints)).toEqual(['Hall'])
 })

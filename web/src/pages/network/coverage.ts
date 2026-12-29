@@ -199,4 +199,13 @@ export function says(measuring: Measuring | undefined, spot: boolean, wifi: stri
   return measuring?.on ? 'Tap where you stand.' : 'Finding this phone…'
 }
 
-const either = (names: string[]) => (names.length > 1 ? `${names.slice(0, -1).join(', ')} or ${names.at(-1)}` : (names[0] ?? 'an access point'))
+/** Those that are placed on a plan and can be measured, but were nowhere: after one was moved, say. */
+export function unmeasured(measurements: Pick<Measurement, 'signals'>[], { places }: FloorPlans['spec'], accessPoints: { id: string; name: string; measurable: boolean }[]): string[] {
+  const placed = (id: string) => places.some((p) => p.plan != null && p.item.kind === 'infrastructure' && p.item.id === id)
+  return accessPoints.filter(({ id, measurable }) => measurable && placed(id) && !measurements.some((m) => m.signals.some((s) => s.access_point === id))).map((a) => a.name)
+}
+
+/** Names in a sentence: "Attic, Hall and Office". */
+export const listed = (names: string[], word: 'and' | 'or') => (names.length > 1 ? `${names.slice(0, -1).join(', ')} ${word} ${names.at(-1)}` : names[0])
+
+const either = (names: string[]) => listed(names, 'or') ?? 'an access point'

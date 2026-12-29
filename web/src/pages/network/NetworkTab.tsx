@@ -19,7 +19,8 @@
 //
 // Arrange, beside the funnel, lets the owner put the home's floor plans behind the map and drag items to
 // where they are (#419, ArrangeMap.tsx). Meanwhile Done and Cancel stand in its place: Done saves it all
-// at once, Cancel drops it. The filters pick what is drawn there too; what they leave out stays placed.
+// at once, Cancel drops it. Where an access point that was measured is placed elsewhere, Done first asks whether
+// it moved in the house: what was measured of it goes then (#421). The filters pick what is drawn there too; what they leave out stays placed.
 //
 // The grid beside the funnel turns the fisheye on or off, for a flat map (#477, fisheye.ts): off to begin with
 // over floor plans, and on without them. The map is flat while arranging, whichever it is.
@@ -40,6 +41,7 @@ import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
 import type { Target } from '../../infrastructure/follow'
 import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
+import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { cx } from '../../ui/cx'
 import { blocked, useSend } from '../../ui/send'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
@@ -53,7 +55,7 @@ import { Coverage } from './Coverage'
 import { Funnel } from './Filters'
 import { useMark } from './mark'
 import { NetworkMap } from './NetworkMap'
-import type { FloorPlans } from './plans'
+import { movedOnPlans, type FloorPlans } from './plans'
 import { keyOf, ROUTER, tree, type Node } from './tree'
 
 export function NetworkTab({ go }: TabProps) {
@@ -106,7 +108,7 @@ export function NetworkTab({ go }: TabProps) {
             </HeadButton>
           </>
         )}
-        {coverage ? null : draft ? <Finish draft={draft} /> : floorPlans && <HeadButton onClick={() => arrange(() => floorPlans)}>Arrange</HeadButton>}
+        {coverage ? null : draft && floorPlans ? <Finish draft={draft} saved={floorPlans} /> : floorPlans && <HeadButton onClick={() => arrange(() => floorPlans)}>Arrange</HeadButton>}
         {!coverage && !draft && floorPlans && <FisheyeToggle on={fisheye} onChange={(on) => setFisheye(on, floorPlans)} />}
         {!coverage && <Funnel />}
       </div>
@@ -127,18 +129,42 @@ export function NetworkTab({ go }: TabProps) {
 }
 
 /** What ends the arranging: Done saves it, Cancel drops it. */
-function Finish({ draft }: { draft: FloorPlans }) {
+function Finish({ draft, saved }: { draft: FloorPlans; saved: FloorPlans }) {
   const { hint, pending, send } = useSend()
-  const save = async () => {
-    const { data } = await write(api.PATCH('/api/v1/floor-plans', { body: { spec: draft.spec } }))
+  const infrastructure = useLive('infrastructure')
+  /** Those there is still to ask about, and those that moved. */
+  const [asking, setAsking] = useState<{ left: string[]; moved: string[] }>()
+  const save = async (moved: string[]) => {
+    const { data } = await write(api.PATCH('/api/v1/floor-plans', { body: { spec: draft.spec, moved } }))
+    setAsking(undefined)
     if (data) arrange(() => undefined)
+  }
+  const done = () => {
+    const left = movedOnPlans(saved, draft).filter((id) => saved.status.measurements.some((m) => m.signals.some((s) => s.access_point === id)))
+    if (left.length) setAsking({ left, moved: [] })
+    else send('done', () => save([]))
+  }
+  const answer = (hasMoved: boolean) => {
+    const [id, ...left] = asking!.left
+    const moved = hasMoved ? [...asking!.moved, id] : asking!.moved
+    return left.length ? setAsking({ left, moved }) : save(moved)
   }
   return (
     <>
       <HeadButton onClick={() => arrange(() => undefined)}>Cancel</HeadButton>
-      <HeadButton primary why={hint} busy={!!pending} onClick={() => send('done', save)}>
+      <HeadButton primary why={hint} busy={!!pending} onClick={done}>
         Done
       </HeadButton>
+      <ConfirmDialog
+        open={!!asking}
+        title={`Did you move ${infrastructure?.find((i) => i.id === asking?.left[0])?.spec.name ?? 'it'} in the house?`}
+        action="Yes, it moved"
+        onConfirm={() => answer(true)}
+        other={{ label: 'No, I corrected the map', onClick: () => answer(false) }}
+        onCancel={() => setAsking(undefined)}
+      >
+        If it moved, its measurements are removed.
+      </ConfirmDialog>
     </>
   )
 }

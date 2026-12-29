@@ -102,11 +102,6 @@ impl Catalog {
         self.lookup(model).is_some_and(|(_, spec)| spec.speed_test)
     }
 
-    /// Whether the adopted units of `model` tell what a device on their Wi-Fi hears (#421).
-    pub fn hears(&self, model: Option<&str>) -> bool {
-        self.lookup(model).is_some_and(|(_, spec)| spec.hears)
-    }
-
     /// Where the adopted units of `model` are managed (#291): on the Infrastructure network's VLAN
     /// unless its driver says otherwise.
     pub fn managed_on(&self, model: Option<&str>) -> crate::ManagedOn {
@@ -215,7 +210,7 @@ impl Registry {
     /// Looks up the driver of `model` when its adopted units tell what a device on their Wi-Fi hears (#421).
     pub fn hearing_driver(&self, model: Option<&str>) -> Option<(&DriverManifest, Arc<dyn Driver>)> {
         let (manifest, spec, driver) = self.driver_for(model)?;
-        spec.hears.then_some((manifest, driver))
+        spec.wifi.as_ref().is_some_and(|wifi| wifi.measures_coverage).then_some((manifest, driver))
     }
 
     /// What the first registered driver that knows the DHCP hostname `hostname` takes it for.
@@ -254,6 +249,7 @@ mod tests {
             fast_handover: FeatureSupport::Unsupported,
             restores_hand_edits: false,
             reads_clients: false,
+            measures_coverage: false,
         });
         let mut switch = ModelSpec::confirmed(ModelPattern::prefix("Acme"), DeviceKind::Switch, &["1.0"]);
         switch.mac_authentication = MacAuthSupport::Unsupported;

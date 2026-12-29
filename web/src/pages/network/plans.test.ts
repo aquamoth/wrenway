@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { addPlan, corners, laid, movePlan, put, removePlan, resizePlan, spots, toMap, toPart, turnPlan, unplace, type FloorPlans } from './plans'
+import { addPlan, corners, laid, movedOnPlans, movePlan, put, removePlan, resizePlan, spots, toMap, toPart, turnPlan, unplace, type FloorPlans } from './plans'
 import type { Node } from './tree'
 
 const NONE: FloorPlans = { spec: { plans: [], places: [] }, status: { images: [], measurements: [] } }
@@ -67,5 +67,23 @@ describe('floor plans on the map', () => {
 
   it('never makes a plan so small that its corners can’t be told apart', () => {
     expect(planOf(resizePlan(home, 'ground', 2, { x: -5000, y: -5000 }), 'ground').w).toBe(100)
+  })
+})
+
+describe('an access point placed elsewhere', () => {
+  const HALL = { kind: 'access_point' as const, id: '4', key: 'item:4' }
+  const at = (plans: FloorPlans, x: number, y: number) => put(plans, HALL, toMap(planOf(plans, 'ground'), { x, y }))
+  const there = at(home, 0.3, 0.5)
+
+  it('moved when it is on another spot, or another plan', () => {
+    expect(movedOnPlans(there, at(there, 0.6, 0.5))).toEqual(['4'])
+    expect(movedOnPlans(there, put(there, HALL, planOf(there, 'attic')))).toEqual(['4'])
+  })
+
+  it('did not when it was only nudged, placed for the first time, or taken along by its plan', () => {
+    expect(movedOnPlans(there, at(there, 0.32, 0.5))).toEqual([])
+    expect(movedOnPlans(home, there)).toEqual([])
+    expect(movedOnPlans(there, turnPlan(movePlan(there, 'ground', { x: 500, y: 90 }), 'ground'))).toEqual([])
+    expect(movedOnPlans(there, removePlan(there, 'ground'))).toEqual([])
   })
 })

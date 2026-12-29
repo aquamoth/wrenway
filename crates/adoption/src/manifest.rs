@@ -177,10 +177,6 @@ pub struct ModelSpec {
     /// other the test would tell how fast its processor is, not its cable.
     #[serde(default)]
     pub speed_test: bool,
-    /// Whether, once adopted, its driver tells what it and a device on its Wi-Fi hear of each other
-    /// ([`crate::Driver::hearing`], #421).
-    #[serde(default)]
-    pub hears: bool,
 }
 
 /// Where an adopted model's management is (#291).
@@ -226,7 +222,6 @@ impl ModelSpec {
             managed_on: ManagedOn::InfrastructureVlan,
             poe: false,
             speed_test: false,
-            hears: false,
         }
     }
 
@@ -244,7 +239,6 @@ impl ModelSpec {
             managed_on: ManagedOn::InfrastructureVlan,
             poe: false,
             speed_test: false,
-            hears: false,
         }
     }
 
@@ -322,6 +316,10 @@ pub struct WifiCapabilities {
     pub restores_hand_edits: bool,
     /// Whether the driver can read connected Wi-Fi clients and their signal strength.
     pub reads_clients: bool,
+    /// Whether its driver tells what it and a device on its Wi-Fi hear of each other
+    /// ([`crate::Driver::hearing`], #421).
+    #[serde(default)]
+    pub measures_coverage: bool,
 }
 
 /// Whether a model can deliver one household Wi-Fi feature.
@@ -376,6 +374,7 @@ mod tests {
             fast_handover: FeatureSupport::DependsOnDevice,
             restores_hand_edits: true,
             reads_clients: false,
+            measures_coverage: false,
         });
         let manifest = DriverManifest {
             admin_user: Some("admin".into()),

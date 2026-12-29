@@ -3425,6 +3425,11 @@ export interface components {
         };
         /** @description A change to the floor plans. */
         FloorPlansUpdate: {
+            /**
+             * @description The access points that were moved in the home, by id: what was measured of their Wi-Fi is of where
+             *     they were, and is removed (#421). One whose place on the map was only corrected isn't one of them.
+             */
+            moved?: components["schemas"]["InfrastructureId"][];
             spec: components["schemas"]["FloorPlansSpecPatch"];
         };
         /**
@@ -6122,6 +6127,8 @@ export interface components {
             fast_handover: components["schemas"]["WifiFeatureSupport"];
             /** @description Per-device group separation over Wi-Fi. */
             group_vlans: components["schemas"]["WifiFeatureSupport"];
+            /** @description Whether a phone on its Wi-Fi can measure the coverage of the home's access points (#421). */
+            measures_coverage: boolean;
             /** @description Whether the router reads connected Wi-Fi clients and signal from the access point. */
             reads_clients: boolean;
             /** @description Whether the router restores hand edits made directly on the access point. */

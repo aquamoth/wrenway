@@ -15,6 +15,14 @@ export function useMeasuring(on: boolean) {
   const [spot, setSpot] = useState<Spot>()
   const [measuring, setMeasuring] = useState<Measuring>()
   const [refused, setRefused] = useState<string>()
+  // Each time begins with nowhere tapped.
+  const [wasOn, setWasOn] = useState(on)
+  if (on !== wasOn) {
+    setWasOn(on)
+    setSpot(undefined)
+    setMeasuring(undefined)
+    setRefused(undefined)
+  }
 
   useEffect(() => {
     if (!on) return

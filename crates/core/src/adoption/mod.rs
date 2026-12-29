@@ -91,6 +91,7 @@ pub fn from_wifi_capabilities(caps: &WifiCapabilities) -> ResourceWifiCapabiliti
         fast_handover: from_feature_support(caps.fast_handover),
         restores_hand_edits: caps.restores_hand_edits,
         reads_clients: caps.reads_clients,
+        measures_coverage: caps.measures_coverage,
     }
 }
 

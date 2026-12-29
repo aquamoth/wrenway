@@ -91,6 +91,25 @@ export function put(plans: FloorPlans, node: Pick<Node, 'kind' | 'id' | 'key'>, 
   return withSpec(plans, { places: [...plans.spec.places.filter((p) => keyOfItem(p.item) !== node.key), place] })
 }
 
+/** How far an item is moved on its plan before it may be more than placing it better, as a part of the plan's longer side: about its own size. */
+const NUDGE = 0.05
+
+/**
+ * The switches and access points that are placed elsewhere on a plan than they were, by id. One placed for the
+ * first time isn't: it says where it always was. Nor is one whose plan was moved, turned or resized with it.
+ */
+export function movedOnPlans(before: FloorPlans, after: FloorPlans): string[] {
+  const plans = new Map(laid(after).map((plan) => [plan.id, plan]))
+  return after.spec.places.flatMap(({ item, plan: on, x, y }) => {
+    if (item.kind !== 'infrastructure') return []
+    const was = before.spec.places.find((p) => keyOfItem(p.item) === keyOfItem(item))
+    if (!was?.plan) return []
+    const plan = on ? plans.get(on) : undefined
+    const nudged = plan && was.plan === on && Math.hypot((x - was.x) * plan.w, (y - was.y) * plan.h) < NUDGE * Math.max(plan.w, plan.h)
+    return nudged ? [] : [item.id]
+  })
+}
+
 /** An item is placed no longer: it sits by what it hangs off again. */
 export const unplace = (plans: FloorPlans, key: string) => withSpec(plans, { places: plans.spec.places.filter((p) => keyOfItem(p.item) !== key) })
 

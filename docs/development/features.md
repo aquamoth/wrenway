@@ -224,7 +224,7 @@ Tests: `crates/core/src/sites/tests.rs`, `crates/core/tests/api/sites.rs`, `web/
 
 (issue #421; `crates/core/src/measuring.rs` and `engine/measuring.rs`, `floor_plans/`; the API in [`docs/design/rest-api.md`](../design/rest-api.md), "Floor plans".) Someone walks through the home with a phone and taps the floor plan where they stand; the router asks the phone, through the access points, which of them it hears.
 
-**What can measure** is up to the model: `hears: true` in the driver's `ModelSpec`, and `Driver::hearing`. Of what the router adopts only OpenWrt can. An access point is asked about only once it is signed in to, since that is how its radios' BSSIDs are known; a BSSID nobody knows is left out.
+**What can measure** is up to the model: `measures_coverage: true` in the driver's `WifiCapabilities`, and `Driver::hearing`. Of what the router adopts only OpenWrt can. An access point is asked about only once it is signed in to, since that is how its radios' BSSIDs are known; a BSSID nobody knows is left out.
 
 **On an adopted OpenWrt** (`crates/drivers/openwrt/src/hearing.rs`) hostapd sends an 802.11k beacon request, by a LuCI custom command, `Wi-Fi measurement (Wrenway)`, run as the forwarding table is read. The Wi-Fi the router sets up has `ieee80211k` on for it. Tried on two real access points with one Android phone:
 
@@ -233,7 +233,7 @@ Tests: `crates/core/src/sites/tests.rs`, `crates/core/tests/api/sites.rs`, `web/
 - **Asleep it answers nothing.** The page's requests, one a second, are there to keep it awake.
 - The access point hears the phone within 1 dB of what the phone hears on 5 GHz.
 
-**A place is done** after 5 seconds once the phone told what it heard there. One that hasn't told waits up to 10 seconds, or 30 if it told something earlier on the walk; then what the access point heard of the phone is kept, marked `heard_by: access_point`. A phone that never tells so still gives a heatmap of each access point it is on.
+**A place is done** after 5 seconds once the phone told what it heard there. One that hasn't told waits up to 10 seconds, or 30 if it told something earlier on the walk; then what the access point heard of the phone is kept, marked `heard_by: access_point`. A phone that never tells so still gives a heatmap of each access point it is on. A place within a twentieth of the plan of an older one (`SAME_PLACE`) takes its place, so that a walk months later renews the map rather than mixing with it.
 
 **The rest of the plan is a guess** (`guessed` in `web/src/pages/network/coverage.ts`), made for each access point and band by itself. Where the access point is placed on the plan, its signal is taken to fall with the distance from there, as fast as the places measured say; near each place it is drawn to what was measured. Where it isn't placed on that plan, the guess goes by the places alone. Best is the strongest guess at each point. The guess knows nothing of the walls, except by what was measured behind them.
 

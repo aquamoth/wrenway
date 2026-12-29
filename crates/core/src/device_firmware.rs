@@ -226,7 +226,6 @@ mod tests {
             managed_on: Default::default(),
             poe: false,
             speed_test: false,
-            hears: false,
         }
     }
 

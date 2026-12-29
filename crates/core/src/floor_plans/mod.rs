@@ -21,6 +21,7 @@ use crate::{
         FloorPlan, FloorPlanImage, FloorPlans, FloorPlansSpec, FloorPlansSpecPatch, FloorPlansStatus, Measurement,
         Place, Spot,
     },
+    state::InfrastructureId,
     uploads::{self, Refused, hash_of},
 };
 
@@ -52,7 +53,7 @@ const MOST_MEASUREMENTS: usize = 2000;
 
 /// How near a measurement is another one of the same place, which it replaces: in parts of the plan's
 /// width and height.
-const SAME_PLACE: f64 = 0.02;
+const SAME_PLACE: f64 = 0.05;
 
 /// How far out something may be on the map, and how wide a plan may be drawn, in the map's units.
 const FAR: f64 = 1_000_000.0;
@@ -238,11 +239,16 @@ impl Kept {
     }
 
     /// Makes `patch`, on the disk before it answers, and drops the images whose plans it took away.
+    /// What was measured of an access point that `moved` in the home is of where it was, and goes too.
     /// What there is after it, and whether that is anything new.
-    pub fn save(&mut self, patch: FloorPlansSpecPatch) -> Result<(FloorPlans, bool), Error> {
+    pub fn save(
+        &mut self,
+        patch: FloorPlansSpecPatch,
+        moved: &[InfrastructureId],
+    ) -> Result<(FloorPlans, bool), Error> {
         let before = self.read()?;
         let spec = patched(before.spec.clone(), patch)?;
-        if spec == before.spec {
+        if spec == before.spec && moved.is_empty() {
             return Ok((before, false));
         }
         let db = self.db(true)?.expect("made");
@@ -261,6 +267,16 @@ impl Kept {
         let ids: Vec<&str> = spec.plans.iter().map(|plan| plan.id.as_str()).collect();
         let ids = serde_json::to_string(&ids).expect("the ids serialise");
         tx.execute("DELETE FROM measurements WHERE plan NOT IN (SELECT value FROM json_each(?1))", [ids])?;
+        for Measurement { id, mut signals, .. } in before.status.measurements {
+            let all = signals.len();
+            signals.retain(|signal| !moved.contains(&signal.access_point));
+            if signals.is_empty() {
+                tx.execute("DELETE FROM measurements WHERE CAST(id AS TEXT) = ?1", [id])?;
+            } else if signals.len() < all {
+                let signals = serde_json::to_string(&signals).expect("the signals serialise");
+                tx.execute("UPDATE measurements SET signals = ?2 WHERE CAST(id AS TEXT) = ?1", [id, signals])?;
+            }
+        }
         let json = serde_json::to_string(&spec).expect("the floor plans serialise");
         tx.execute("INSERT OR REPLACE INTO arrangement (id, spec) VALUES (1, ?1)", [json])?;
         tx.commit()?;

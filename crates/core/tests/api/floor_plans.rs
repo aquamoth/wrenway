@@ -161,6 +161,9 @@ async fn a_phone_on_an_openwrt_measures_the_wifi_where_its_owner_stands() {
     let kept = kept["status"]["measurements"][0].clone();
     assert_eq!((&kept["spot"], &kept["signals"]), (&spot, &json!([signal])));
 
+    // Another one that moved in the home says nothing of it.
+    let (status, still) = core.patch(PLANS, json!({ "spec": {}, "moved": ["appliance"] })).await;
+    assert_eq!((status, &still["status"]["measurements"]), (200, &json!([kept])));
     let path = format!("{MEASUREMENTS}/{}", kept["id"].as_str().unwrap());
     assert_eq!(core.delete(&path).await.0, 204);
     assert_eq!(core.delete(&path).await.0, 404);

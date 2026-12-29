@@ -9044,6 +9044,13 @@
           "spec"
         ],
         "properties": {
+          "moved": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InfrastructureId"
+            },
+            "description": "The access points that were moved in the home, by id: what was measured of their Wi-Fi is of where\nthey were, and is removed (#421). One whose place on the map was only corrected isn't one of them."
+          },
           "spec": {
             "$ref": "#/components/schemas/FloorPlansSpecPatch"
           }
@@ -14777,7 +14784,8 @@
           "group_vlans",
           "fast_handover",
           "restores_hand_edits",
-          "reads_clients"
+          "reads_clients",
+          "measures_coverage"
         ],
         "properties": {
           "fast_handover": {
@@ -14787,6 +14795,10 @@
           "group_vlans": {
             "$ref": "#/components/schemas/WifiFeatureSupport",
             "description": "Per-device group separation over Wi-Fi."
+          },
+          "measures_coverage": {
+            "type": "boolean",
+            "description": "Whether a phone on its Wi-Fi can measure the coverage of the home's access points (#421)."
           },
           "reads_clients": {
             "type": "boolean",
