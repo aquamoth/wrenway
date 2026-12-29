@@ -933,10 +933,6 @@ impl Client {
         answer(self.write(Method::POST, path).json(&body).send().await.unwrap()).await
     }
 
-    pub async fn put(&self, path: &str, body: Value) -> (u16, Value) {
-        answer(self.write(Method::PUT, path).json(&body).send().await.unwrap()).await
-    }
-
     pub async fn delete(&self, path: &str) -> (u16, Value) {
         answer(self.write(Method::DELETE, path).send().await.unwrap()).await
     }
