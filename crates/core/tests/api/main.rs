@@ -31,6 +31,7 @@ mod openapi;
 mod openwrt;
 mod plugins;
 mod recovery;
+mod reserved_addresses;
 mod revisions;
 mod schedules;
 mod sessions;

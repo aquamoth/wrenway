@@ -1774,7 +1774,7 @@
         "tags": [
           "groups"
         ],
-        "summary": "Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless\ngiven) in the same change, and its schedules lose it: a schedule that covered no other group is\ndeleted with it. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,\nwith its devices and schedules.",
+        "summary": "Delete an access group the owner created. Its devices move to `devices_to` (Untrusted unless\ngiven) in the same change, and its schedules lose it: a schedule that covered no other group is\ndeleted with it, as are the addresses reserved in its subnet. A built-in group (`status.built_in`) can't be deleted. A rollback brings it back,\nwith its devices and schedules.",
         "operationId": "delete_group",
         "parameters": [
           {
@@ -1870,7 +1870,7 @@
             }
           },
           "422": {
-            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
+            "description": "The change can't be made, such as an empty name, a new name for a group that keeps its own, the name of another group (`name_taken`), a pause of the group the device the request comes from is in (`cuts_your_own_access`), a group in `reaches` that doesn't exist (`no_such_group`) or is the Black hole, or anything the Black hole may connect to (`black_hole`), the management access of the last group that has it (`last_management`), a subnet that isn't private or written as `192.168.42.0/24` (`invalid_subnet`) or that overlaps the LAN subnet, another group's or a network upstream (`subnet_taken`) or has no room for an address reserved in the one it has (`no_room_for_reserved`), VLAN 1 or one out of range (`invalid_vlan`), another group's VLAN (`vlan_taken`), or an icon not named as one (`invalid_icon`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -3364,6 +3364,158 @@
           },
           "409": {
             "description": "It can't be updated: it isn't installed (`not_installed`), there is no newer version (`no_update`), Wrenway itself is on trial (`on_trial`), or it needs more memory (`no_memory`) or disk (`no_room`) than there is",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reserved-addresses": {
+      "get": {
+        "tags": [
+          "reserved_addresses"
+        ],
+        "summary": "List the reserved addresses, lowest first.",
+        "operationId": "list_reserved_addresses",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReservedAddressList"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/reserved-addresses/{id}": {
+      "get": {
+        "tags": [
+          "reserved_addresses"
+        ],
+        "summary": "Read the address reserved for one hardware address.",
+        "operationId": "get_reserved_address",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's hardware address, such as `02:00:00:00:00:01`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReservedAddress"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "reserved_addresses"
+        ],
+        "summary": "Reserve an address for a device, or change the one reserved for it. From now on the DHCP server\ngives it to that device and to nobody else; whoever holds another address, or this one without it\nbeing theirs, changes when it next renews, within minutes. The device may be offline, or one the\nrouter has never seen: that one goes into the access group whose subnet the address is in when it\nturns up, under the `name` given here.",
+        "operationId": "reserve_address",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's hardware address, such as `02:00:00:00:00:01`, in either case, with colons, dashes or nothing between its bytes",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReservedAddressUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The reserved address",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReservedAddress"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The router isn't activated yet (`not_activated`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "It can't be reserved: what is written is no hardware address (`invalid_hardware_address`) or no IPv4 address (`invalid_address`), the hardware address is a switch's or an access point's (`not_a_device`), the address is in no access group's subnet (`no_such_subnet`), is the router's own, the network's or the broadcast address (`address_not_free`), is reserved for another device (`address_reserved`), or is in the subnet of another access group than the device is in (`other_group`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "reserved_addresses"
+        ],
+        "summary": "Reserve no address for this hardware address any longer. Its device stays in its access\ngroup, and may keep the address for as long as it goes on renewing it.",
+        "operationId": "release_address",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The device's hardware address, such as `02:00:00:00:00:01`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "No longer reserved"
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6864,6 +7016,90 @@
         ],
         "description": "The kinds of message every topic sends."
       },
+      "CollectionEvent_ReservedAddress": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "Every item as it is now. Sent first after a subscribe, and again whenever the server can't\nvouch that the client missed nothing, or after an item is gone.",
+            "required": [
+              "items",
+              "kind"
+            ],
+            "properties": {
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "description": "An address kept for one device: the DHCP server gives it to that device and to nobody else.",
+                  "required": [
+                    "id",
+                    "spec",
+                    "status"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string",
+                      "description": "The hardware address it is reserved for, lowercase.",
+                      "example": "02:00:00:00:00:01"
+                    },
+                    "spec": {
+                      "$ref": "#/components/schemas/ReservedAddressSpec"
+                    },
+                    "status": {
+                      "$ref": "#/components/schemas/ReservedAddressStatus"
+                    }
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "One item as it is now, after it appeared or changed.",
+            "required": [
+              "item",
+              "kind"
+            ],
+            "properties": {
+              "item": {
+                "type": "object",
+                "description": "An address kept for one device: the DHCP server gives it to that device and to nobody else.",
+                "required": [
+                  "id",
+                  "spec",
+                  "status"
+                ],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "description": "The hardware address it is reserved for, lowercase.",
+                    "example": "02:00:00:00:00:01"
+                  },
+                  "spec": {
+                    "$ref": "#/components/schemas/ReservedAddressSpec"
+                  },
+                  "status": {
+                    "$ref": "#/components/schemas/ReservedAddressStatus"
+                  }
+                }
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "changed"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "The kinds of message every topic sends."
+      },
       "CollectionEvent_RevertNotice": {
         "oneOf": [
           {
@@ -8137,6 +8373,45 @@
                 "type": "string",
                 "enum": [
                   "schedules"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "A reserved address: reserved (`before` is null), changed, or no longer reserved (`after` is null).",
+            "required": [
+              "id",
+              "resource"
+            ],
+            "properties": {
+              "after": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ReservedAddress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "before": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ReservedAddress"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "id": {
+                "type": "string"
+              },
+              "resource": {
+                "type": "string",
+                "enum": [
+                  "reserved_addresses"
                 ]
               }
             }
@@ -10649,6 +10924,50 @@
           },
           {
             "type": "object",
+            "description": "Reserve an address for a device, or change the one reserved for it, by its hardware address\n(`PUT /reserved-addresses/{id}`).",
+            "required": [
+              "id",
+              "spec",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "02:00:00:00:00:01"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "reserve_address"
+                ]
+              },
+              "spec": {
+                "$ref": "#/components/schemas/ReservedAddressSpecPatch"
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "Reserve an address for a device no longer (`DELETE /reserved-addresses/{id}`).",
+            "required": [
+              "id",
+              "op"
+            ],
+            "properties": {
+              "id": {
+                "type": "string",
+                "example": "02:00:00:00:00:01"
+              },
+              "op": {
+                "type": "string",
+                "enum": [
+                  "release_address"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
             "description": "Create a schedule, as `POST /schedules` does. It gets the next id of the appliance's own.",
             "required": [
               "spec",
@@ -11836,7 +12155,7 @@
             "items": {
               "$ref": "#/components/schemas/Difference"
             },
-            "description": "Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, every link and plugin,\nthat it would change, as clients would see it before and after: what people set, and what the\nappliance works out from it, such as an access group's next block once a schedule covers it."
+            "description": "Every device, access group, WAN, schedule, reserved address, switch and access point, the Wi-Fi, every link and plugin,\nthat it would change, as clients would see it before and after: what people set, and what the\nappliance works out from it, such as an access group's next block once a schedule covers it."
           },
           "joins": {
             "oneOf": [
@@ -12027,6 +12346,130 @@
             "description": "Whether the list couldn't be fetched the last time: `newest` is as it was before."
           }
         }
+      },
+      "ReservedAddress": {
+        "type": "object",
+        "description": "An address kept for one device: the DHCP server gives it to that device and to nobody else.",
+        "required": [
+          "id",
+          "spec",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The hardware address it is reserved for, lowercase.",
+            "example": "02:00:00:00:00:01"
+          },
+          "spec": {
+            "$ref": "#/components/schemas/ReservedAddressSpec"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ReservedAddressStatus"
+          }
+        }
+      },
+      "ReservedAddressList": {
+        "type": "object",
+        "description": "Every reserved address.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ReservedAddress"
+            }
+          }
+        }
+      },
+      "ReservedAddressSpec": {
+        "type": "object",
+        "description": "An address kept for one hardware address (#496), by which the state has it\n([`super::State::reserved_addresses`]): the DHCP server gives it to that device and to nobody else.",
+        "required": [
+          "ip_address",
+          "name"
+        ],
+        "properties": {
+          "ip_address": {
+            "type": "string",
+            "description": "The address: any in the subnet of an access group, but its first, which is the router's.",
+            "example": "192.168.42.20"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The name of a device the router hasn't seen yet, which it has once it turns up. Null when\nnobody gave one.",
+            "example": "Smart-home hub"
+          }
+        }
+      },
+      "ReservedAddressSpecPatch": {
+        "type": "object",
+        "description": "An address to reserve, as a client writes it.",
+        "required": [
+          "ip_address"
+        ],
+        "properties": {
+          "ip_address": {
+            "type": "string",
+            "description": "The address to reserve: any in the subnet of the access group the device is in, but its first,\nwhich is the router's. For a device the router hasn't seen yet, any in any group's: it goes into\nthat group when it turns up.",
+            "example": "192.168.42.20"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A name for a device the router hasn't seen yet: 1 to 64 characters. Left out, the name there is\nstays."
+          }
+        },
+        "additionalProperties": false
+      },
+      "ReservedAddressStatus": {
+        "type": "object",
+        "description": "What the appliance works out about a reserved address.",
+        "required": [
+          "in_use"
+        ],
+        "properties": {
+          "device": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The device it is for; null while the appliance has never seen that hardware address.",
+            "example": "1"
+          },
+          "group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The access group whose subnet it is in.",
+            "example": "home"
+          },
+          "in_use": {
+            "type": "boolean",
+            "description": "Whether its device gets it. False while the device is in another access group than `group`:\nthere it gets an ordinary address."
+          }
+        }
+      },
+      "ReservedAddressUpdate": {
+        "type": "object",
+        "description": "An address to reserve.",
+        "required": [
+          "spec"
+        ],
+        "properties": {
+          "spec": {
+            "$ref": "#/components/schemas/ReservedAddressSpecPatch"
+          }
+        },
+        "additionalProperties": false
       },
       "Restore": {
         "type": "object",
@@ -12896,6 +13339,27 @@
             ]
           },
           {
+            "allOf": [
+              {
+                "$ref": "#/components/schemas/CollectionEvent_ReservedAddress"
+              },
+              {
+                "type": "object",
+                "required": [
+                  "topic"
+                ],
+                "properties": {
+                  "topic": {
+                    "type": "string",
+                    "enum": [
+                      "reserved_addresses"
+                    ]
+                  }
+                }
+              }
+            ]
+          },
+          {
             "type": "object",
             "description": "The socket is alive: sent as it opens and every two seconds (`HEARTBEAT`) from then on,\nsubscribed or not. It is no topic: nobody subscribes to it.",
             "required": [
@@ -13626,7 +14090,8 @@
           "plugin_offers",
           "floor_plans",
           "speed_tests",
-          "open_door"
+          "open_door",
+          "reserved_addresses"
         ]
       },
       "TrafficHistory": {

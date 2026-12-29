@@ -450,6 +450,10 @@ impl TestCore {
         self.client.patch(path, body).await
     }
 
+    pub async fn put(&self, path: &str, body: Value) -> (u16, Value) {
+        self.client.put(path, body).await
+    }
+
     pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {
         self.client.post(path, body).await
     }
@@ -919,6 +923,10 @@ impl Client {
 
     pub async fn patch(&self, path: &str, body: Value) -> (u16, Value) {
         answer(self.write(Method::PATCH, path).json(&body).send().await.unwrap()).await
+    }
+
+    pub async fn put(&self, path: &str, body: Value) -> (u16, Value) {
+        answer(self.write(Method::PUT, path).json(&body).send().await.unwrap()).await
     }
 
     pub async fn post(&self, path: &str, body: Value) -> (u16, Value) {

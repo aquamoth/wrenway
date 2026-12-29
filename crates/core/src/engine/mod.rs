@@ -144,7 +144,10 @@ use {accounts::*, firmware::the_root, jobs::*, window::*, write::*};
 
 use crate::{
     adoption::{self, Adoptions},
-    changeset::{self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_schedule, no_wifi},
+    changeset::{
+        self, Made, Operation, find_wan, no_device, no_group, no_infrastructure, no_reserved_address, no_schedule,
+        no_wifi,
+    },
     community,
     configuration::{self, Origin},
     credentials,
@@ -161,8 +164,8 @@ use crate::{
         Account, Anomaly, AnomalySpecPatch, AppliedChangeset, AppliedStatus, Author, BuiltInRadio, ChangesetSpec,
         ConfirmWindow, Device, Firmware, FirmwareStatus, Group, Infrastructure, InstallDisk, InstallPhase, Job, JobId,
         JobKind, JobState, JobStatus, Link, OpenDoor, PortsReading, Preview, PreviewStatus, Progress,
-        REVISIONS_PER_PAGE, RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus, Schedule, Setup,
-        SpeedTest, System, TrafficReading, Via, Wan, WanId, Wifi,
+        REVISIONS_PER_PAGE, ReservedAddress, RevertNotice, RevertNoticeStatus, Revision, RevisionId, RevisionStatus,
+        Schedule, Setup, SpeedTest, System, TrafficReading, Via, Wan, WanId, Wifi,
     },
     revert_notice,
     rules::{self, Verdict},
@@ -170,7 +173,8 @@ use crate::{
     snmp::{self, Found, SnmpReader},
     state::{
         self, AccountId, DeviceId, DeviceSpecPatch, GroupId, GroupSpecPatch, InfrastructureId, InfrastructureSpecPatch,
-        OverrideKind, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch, WanSpecPatch, WifiSpecPatch,
+        OverrideKind, ReservedAddressSpecPatch, Role, ScheduleId, ScheduleSpec, ScheduleSpecPatch, SetupSpecPatch,
+        WanSpecPatch, WifiSpecPatch,
     },
     store::{SqliteStore, Store, StoreError, WindowAfter},
     usage::Tally,
@@ -207,6 +211,8 @@ pub enum Changed {
     Schedule(Schedule),
     /// Every schedule, as they are now: after one is deleted, so that clients drop it.
     Schedules(Vec<Schedule>),
+    /// Every reserved address, as they are now: whenever any came, went or changed.
+    ReservedAddresses(Vec<ReservedAddress>),
     /// The confirm window as it is now: open, or `None` once it is confirmed or reverted.
     ConfirmWindow(Option<ConfirmWindow>),
     /// Setup as it is now: the wizard moved, the password was saved, setup was taken over, or the
@@ -878,6 +884,7 @@ struct Shown {
     links: Vec<Link>,
     anomalies: Vec<Anomaly>,
     speed_tests: Vec<SpeedTest>,
+    reserved_addresses: Vec<ReservedAddress>,
 }
 
 impl Shown {
@@ -951,12 +958,13 @@ impl Shown {
         }
         let speed_tests = derive::speed_tests(state, ports, &items, &wiring, catalog, speed);
         let (links, anomalies) = (derive::links(&wiring), derive::anomalies(&plan));
-        Shown { devices, infrastructure: items, links, anomalies, speed_tests }
+        let reserved_addresses = derive::reserved_addresses(state, seen);
+        Shown { devices, infrastructure: items, links, anomalies, speed_tests, reserved_addresses }
     }
 
     /// What clients must hear for what changed from `self` to `now`: each device and item of
     /// infrastructure that isn't as it was, or all of them when one is gone, so that clients drop
-    /// it; and every link when any isn't as it was, as every anomaly and every speed test.
+    /// it; and every link when any isn't as it was, as every anomaly, every speed test and every reserved address.
     fn changes(&self, now: Shown) -> Vec<Changed> {
         log::wiring(self, &now);
         log::overdue(self, &now);
@@ -984,6 +992,9 @@ impl Shown {
         }
         if self.speed_tests != now.speed_tests {
             changed.push(Changed::SpeedTests(now.speed_tests));
+        }
+        if self.reserved_addresses != now.reserved_addresses {
+            changed.push(Changed::ReservedAddresses(now.reserved_addresses));
         }
         changed
     }

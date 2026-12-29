@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use crate::{Dhcp, DhcpGroup, Hal, HalError};
+use crate::{Dhcp, DhcpGroup, DhcpReservation, Hal, HalError};
 
 pub(super) struct DhcpInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Dhcp", types = [Dhcp, DhcpGroup])]
+#[zlink::interface("org.wrenway.hal.Dhcp", types = [Dhcp, DhcpGroup, DhcpReservation])]
 impl DhcpInterface {
     /// Converge the DHCP server to this whole desired state.
     async fn apply(&self, desired: Dhcp) -> Result<(), DhcpError> {

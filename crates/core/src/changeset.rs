@@ -5,7 +5,7 @@
 //! ([`group_addressing::pick`]), so a preview shows one and applying saves another.
 //!
 //! The writes people make every day are each an [`Operation`]: a change to a device, an access group
-//! created, changed or deleted, a change to the WAN, a schedule created, changed or deleted, an
+//! created, changed or deleted, an address reserved or released, a change to the WAN, a schedule created, changed or deleted, an
 //! override of one of its blocks, a change to a switch, an access point or the Wi-Fi, a plugin
 //! installed, changed or removed, and a change to what the router updates to. A single
 //! write (such as `PATCH /devices/{id}`) is a changeset with one operation, and it is worked out by
@@ -31,8 +31,8 @@ use crate::{
     state::{
         AnomalyKey, AnomalyKind, DeviceId, DeviceSpecPatch, FirmwareSpecPatch, GroupId, GroupSpec, GroupSpecPatch,
         InfrastructureId, InfrastructureIntent, InfrastructureSpecPatch, ItemPort, Override, OverrideKind, Plugin,
-        PluginId, PluginSpecPatch, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State, TimeZoneSpecPatch, WanSpecPatch,
-        WifiSpec, WifiSpecPatch, no_plugin,
+        PluginId, PluginSpecPatch, ReservedAddressSpecPatch, ScheduleId, ScheduleSpec, ScheduleSpecPatch, State,
+        TimeZoneSpecPatch, WanSpecPatch, WifiSpec, WifiSpecPatch, checked_hardware_address, no_plugin,
     },
 };
 
@@ -99,6 +99,18 @@ pub enum Operation {
         #[schema(value_type = String, example = "1")]
         id: WanId,
         spec: WanSpecPatch,
+    },
+    /// Reserve an address for a device, or change the one reserved for it, by its hardware address
+    /// (`PUT /reserved-addresses/{id}`).
+    ReserveAddress {
+        #[schema(example = "02:00:00:00:00:01")]
+        id: String,
+        spec: ReservedAddressSpecPatch,
+    },
+    /// Reserve an address for a device no longer (`DELETE /reserved-addresses/{id}`).
+    ReleaseAddress {
+        #[schema(example = "02:00:00:00:00:01")]
+        id: String,
     },
     /// Create a schedule, as `POST /schedules` does. It gets the next id of the appliance's own.
     CreateSchedule { spec: ScheduleSpec },
@@ -289,6 +301,8 @@ impl Operation {
                         ));
                     }
                 };
+                // A device in it only by its reserved address moves with the others.
+                after = derive::placed_for_good(state, context.seen, |_, spec| spec.group == *id);
                 after.groups.remove(id);
                 for spec in after.groups.values_mut() {
                     spec.reaches.remove(id);
@@ -314,6 +328,18 @@ impl Operation {
                     let devices = if moved == 1 { "its device".to_string() } else { format!("its {moved} devices") };
                     done.push(format!("moved {devices} to {}", to.spec.name));
                 }
+                // The addresses reserved in its subnet go with the subnet.
+                let mut released = Vec::new();
+                after.reserved_addresses.retain(|_, reserved| {
+                    let keep = !group.spec.subnet.is_some_and(|subnet| subnet.contains(reserved.ip_address));
+                    if !keep {
+                        released.push(reserved.ip_address.to_string());
+                    }
+                    keep
+                });
+                if !released.is_empty() {
+                    done.push(format!("removed the reserved {}", addresses(&released)));
+                }
                 if !gone.is_empty() {
                     done.push(format!("deleted {}, which covered only it", gone.join(" and ")));
                 }
@@ -338,8 +364,53 @@ impl Operation {
                 if spec.subnet != current.spec.subnet && group_addressing::moves_the_lan(state, id) {
                     after.lan = spec.subnet;
                 }
+                // The addresses reserved in it go along, each with the same host part.
+                if let (Some(from), Some(to)) =
+                    (current.spec.subnet, spec.subnet.filter(|s| current.spec.subnet != Some(*s)))
+                {
+                    for reserved in after.reserved_addresses.values_mut().filter(|r| from.contains(r.ip_address)) {
+                        reserved.ip_address = to
+                            .same_host(reserved.ip_address, &from)
+                            .ok_or_else(|| no_room_for_reserved(&to, reserved.ip_address))?;
+                    }
+                }
                 after.groups.insert(id.clone(), spec);
                 summary
+            }
+            Operation::ReserveAddress { id, spec: patch } => {
+                let hardware_address = checked_hardware_address(id)?;
+                let current = state.reserved_addresses.get(&hardware_address);
+                let spec = patch.apply_to(current)?;
+                if current == Some(&spec) {
+                    return Ok(None);
+                }
+                let whose = may_reserve(state, context, &hardware_address, &spec)?;
+                let summary = match current {
+                    Some(current) if current.ip_address == spec.ip_address => {
+                        format!("Named the device {} is reserved for {whose}", spec.ip_address)
+                    }
+                    Some(current) => {
+                        format!(
+                            "Changed the address reserved for {whose} from {} to {}",
+                            current.ip_address, spec.ip_address
+                        )
+                    }
+                    None => format!("Reserved {} for {whose}", spec.ip_address),
+                };
+                after.reserved_addresses.insert(hardware_address, spec);
+                summary
+            }
+            Operation::ReleaseAddress { id } => {
+                let hardware_address = checked_hardware_address(id).map_err(|_| no_reserved_address(id))?;
+                let spec =
+                    state.reserved_addresses.get(&hardware_address).ok_or_else(|| no_reserved_address(id))?.clone();
+                let whose = whose_address(state, context, &hardware_address, &spec);
+                // Its device stays where it is.
+                after = derive::placed_for_good(state, context.seen, |device, _| {
+                    device.hardware_addresses.contains(&hardware_address)
+                });
+                after.reserved_addresses.remove(&hardware_address);
+                format!("Removed the address {} reserved for {whose}", spec.ip_address)
             }
             Operation::UpdateWan { id, spec: patch } => {
                 find_wan(derive::wans(state, context.ports), id)?;
@@ -392,6 +463,12 @@ impl Operation {
             Operation::ForgetDevice { id } => {
                 let seen = known_device(state, context, id)?;
                 let name = derive::device_spec(state, seen).name;
+                // The addresses reserved for it, at any of its hardware addresses, go with it.
+                let mut released = Vec::new();
+                let machine = derive::known_device(state, context.seen, id);
+                for address in machine.iter().flat_map(|machine| &machine.hardware_addresses) {
+                    released.extend(after.reserved_addresses.remove(address).map(|r| r.ip_address.to_string()));
+                }
                 after.devices.remove(id);
                 // This generation of it: heard again, it is the next, a new device under the same id.
                 after.forgotten_devices.insert(id.clone(), seen.generation);
@@ -407,7 +484,10 @@ impl Operation {
                         after.forgotten_devices.insert(part, seen.generation);
                     }
                 }
-                format!("Forgot device \"{name}\"")
+                match released.is_empty() {
+                    true => format!("Forgot device \"{name}\""),
+                    false => format!("Forgot device \"{name}\" and removed its reserved {}", addresses(&released)),
+                }
             }
             Operation::MergeDevices { id, with } => {
                 if id == with {
@@ -621,7 +701,7 @@ pub fn apply_all(state: &State, operations: &[Operation], context: &Context) -> 
 /// Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, and every link and
 /// anomaly, that differs from `before` to `after`, as clients would see it then: what people set, and what the
 /// appliance works out from it at `context.now`, with what it observes (`online`) as it is now. In the
-/// order the API lists them: devices, access groups, WANs, schedules, switches and access points, the
+/// order the API lists them: devices, access groups, WANs, schedules, reserved addresses, switches and access points, the
 /// Wi-Fi, the links, the anomalies, the plugins, what the router updates to.
 pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -> Vec<Difference> {
     let Context { seen, ports, now, infrastructure, checks, readings, handed_over, catalog, .. } = *context;
@@ -653,6 +733,11 @@ pub fn diff(before: &State, after: &State, context: &Context, online: &Online) -
         let (before, after) = (derive::schedule(before, id, now), derive::schedule(after, id, now));
         (before != after).then(|| Difference::Schedules { id: id.clone(), before, after })
     }));
+    let reserved =
+        come_and_go(derive::reserved_addresses(before, seen), derive::reserved_addresses(after, seen), |reserved| {
+            &reserved.id
+        });
+    diff.extend(reserved.map(|(id, before, after)| Difference::ReservedAddresses { id, before, after }));
     let checks = checks.cloned().unwrap_or_default();
     // An item goes when it is forgotten, and an inferred switch comes and goes with the wiring.
     let infrastructure = come_and_go(
@@ -763,6 +848,8 @@ enum Touched {
     Group(GroupId),
     /// The ids the access groups owners create take: a new one gets the next one.
     GroupIds,
+    /// The address reserved for a hardware address.
+    ReservedAddress(String),
     Wan,
     Schedule(ScheduleId),
     /// The ids the schedules take: a new schedule gets the next one.
@@ -788,6 +875,9 @@ impl Operation {
             }
             Operation::UpdateGroup { id, .. } | Operation::DeleteGroup { id, .. } => Touched::Group(id.clone()),
             Operation::CreateGroup { .. } => Touched::GroupIds,
+            Operation::ReserveAddress { id, .. } | Operation::ReleaseAddress { id } => {
+                Touched::ReservedAddress(checked_hardware_address(id).unwrap_or_else(|_| id.clone()))
+            }
             Operation::UpdateWan { .. } => Touched::Wan,
             Operation::CreateSchedule { .. } => Touched::ScheduleIds,
             Operation::UpdateSchedule { id, .. }
@@ -821,6 +911,7 @@ impl Touched {
             }
             Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
             Touched::GroupIds => a.next_own_group(0) == b.next_own_group(0),
+            Touched::ReservedAddress(id) => a.reserved_addresses.get(id) == b.reserved_addresses.get(id),
             Touched::Wan => a.wan_port == b.wan_port,
             Touched::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
@@ -842,6 +933,7 @@ impl Touched {
             Touched::Device(id) => format!("device {id}"),
             Touched::Group(id) => format!("access group {id}"),
             Touched::GroupIds => "the access groups".into(),
+            Touched::ReservedAddress(id) => format!("the address reserved for {id}"),
             Touched::Wan => "the WAN".into(),
             Touched::Schedule(id) => format!("schedule {id}"),
             Touched::ScheduleIds => "the schedules".into(),
@@ -853,6 +945,83 @@ impl Touched {
             Touched::TimeZone => "the time zone".into(),
         }
     }
+}
+
+/// These addresses, as a summary names them after "the reserved": `address 192.168.42.20`.
+fn addresses(addresses: &[String]) -> String {
+    format!("{} {}", if addresses.len() == 1 { "address" } else { "addresses" }, listed(addresses))
+}
+
+/// Whose `spec`, reserved for `hardware_address`, is, as a summary names it: the device's name, or for
+/// one the appliance has never seen the name given with it, or else the hardware address.
+fn whose_address(
+    state: &State,
+    context: &Context,
+    hardware_address: &str,
+    spec: &crate::state::ReservedAddressSpec,
+) -> String {
+    let known = derive::known_devices(state, context.seen);
+    let device = known.iter().find(|seen| seen.hardware_addresses.iter().any(|a| a == hardware_address));
+    let name = device.map(|device| derive::device_spec(state, device).name).or_else(|| spec.name.clone());
+    name.map_or_else(|| hardware_address.to_string(), |name| format!("\"{name}\""))
+}
+
+/// Whether `spec` may be reserved for `hardware_address`, and whose it is ([`whose_address`]): from
+/// Activate on, for a device, which is no switch or access point, an address that an access group's
+/// subnet hands out, the one the device is in, which nobody else has reserved.
+fn may_reserve(
+    state: &State,
+    context: &Context,
+    hardware_address: &str,
+    spec: &crate::state::ReservedAddressSpec,
+) -> Result<String, Refusal> {
+    if !state.activated {
+        return Err(Refusal::conflict("not_activated", "Finish setting up the router first."));
+    }
+    let items = derive::known_infrastructure(state, context.infrastructure);
+    if let Some(item) = items.iter().find(|item| item.hardware_address == hardware_address) {
+        let name = derive::infrastructure_spec(state, item).name;
+        let message = format!("\"{name}\" is a switch or an access point: only a device can have a reserved address.");
+        return Err(Refusal::invalid("not_a_device", message));
+    }
+    let address = spec.ip_address;
+    let Some(group) = derive::group_at(state, address) else {
+        let message = format!("{address} is in no access group's subnet.");
+        return Err(Refusal::invalid("no_such_subnet", message));
+    };
+    let name = group_name(state, &group);
+    if let Some(subnet) = derive::group_subnet(state, &group).filter(|subnet| !subnet.hands_out(address)) {
+        let message = match subnet.address() == address {
+            true => format!("{address} is the router's own address in {name}."),
+            false => format!("{address} can't be a device's address in {subnet}."),
+        };
+        return Err(Refusal::invalid("address_not_free", message));
+    }
+    let taken = state.reserved_addresses.iter().find(|(id, r)| r.ip_address == address && *id != hardware_address);
+    if let Some((id, reserved)) = taken {
+        let whose = whose_address(state, context, id, reserved);
+        return Err(Refusal::invalid("address_reserved", format!("{address} is reserved for {whose} already.")));
+    }
+    let whose = whose_address(state, context, hardware_address, spec);
+    let known = derive::known_devices(state, context.seen);
+    if let Some(device) = known.iter().find(|seen| seen.hardware_addresses.iter().any(|a| a == hardware_address)) {
+        let is_in = derive::device_spec(state, device).group;
+        if is_in != group {
+            let is_in = group_name(state, &is_in);
+            let message = format!("{address} is an address in {name}, and {whose} is in {is_in}.");
+            return Err(Refusal::invalid("other_group", message));
+        }
+    }
+    Ok(whose)
+}
+
+fn no_room_for_reserved(subnet: &crate::state::LanSubnet, address: std::net::Ipv4Addr) -> Refusal {
+    let message = format!("{subnet} has no room for the reserved address {address}: remove or change that one first.");
+    Refusal::invalid("no_room_for_reserved", message)
+}
+
+pub(crate) fn no_reserved_address(id: &str) -> Refusal {
+    Refusal::not_found("no_such_reserved_address", format!("No address is reserved for {id}."))
 }
 
 /// `parts` as one sentence: `a`, `a and b`, `a, b and c`.

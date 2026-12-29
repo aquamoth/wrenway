@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Anomaly, Device, Group, Infrastructure, Link, Moment, Plugin, Revision, RevisionId, Schedule, Wan, WanId, Wifi,
+    Anomaly, Device, Group, Infrastructure, Link, Moment, Plugin, ReservedAddress, Revision, RevisionId, Schedule, Wan,
+    WanId, Wifi,
 };
 use crate::{
     changeset::Operation,
@@ -122,7 +123,7 @@ pub struct Preview {
 pub struct PreviewStatus {
     /// What its revision would say it did; null when it changes nothing.
     pub summary: Option<String>,
-    /// Every device, access group, WAN, schedule, switch and access point, the Wi-Fi, every link and plugin,
+    /// Every device, access group, WAN, schedule, reserved address, switch and access point, the Wi-Fi, every link and plugin,
     /// that it would change, as clients would see it before and after: what people set, and what the
     /// appliance works out from it, such as an access group's next block once a schedule covers it.
     pub diff: Vec<Difference>,
@@ -173,6 +174,8 @@ pub enum Difference {
         before: Option<Schedule>,
         after: Option<Schedule>,
     },
+    /// A reserved address: reserved (`before` is null), changed, or no longer reserved (`after` is null).
+    ReservedAddresses { id: String, before: Option<ReservedAddress>, after: Option<ReservedAddress> },
     /// An item of infrastructure: a switch or an access point changed or forgotten (`after` is null), or
     /// an inferred switch the change brings (`before` is null), changes or takes away.
     Infrastructure {

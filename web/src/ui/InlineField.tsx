@@ -10,13 +10,13 @@
 //
 // While the page can't reach the router it is read-only, with "Can't reach the router" as its
 // tooltip and accessible description (ui/send.ts): an edit would have nowhere to go.
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { cx } from './cx'
 import { useFitText } from './fitText'
 import { Eye } from './PasswordField'
 import { blocked, useSend } from './send'
 
-export function InlineField({ label, value, save, maxLength, className, secret = false, optional = false, whole = false, inputMode, placeholder, unit }: {
+export function InlineField({ label, value, save, maxLength, className, secret = false, optional = false, whole = false, inputMode, placeholder, prefix, unit }: {
   label: string
   /** The appliance's value. */
   value: string
@@ -33,10 +33,13 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   inputMode?: 'numeric' | 'decimal'
   /** What it says while it is empty, for one that is `optional`. */
   placeholder?: string
+  /** What its value always starts with, shown before it and never typed, such as a network's part of an address. */
+  prefix?: string
   /** What its number counts, shown after it. */
   unit?: string
 }) {
   const { hint } = useSend()
+  const id = useId()
   const [draft, setDraft] = useState(value)
   const [failed, setFailed] = useState(false)
   const [shown, setShown] = useState(true)
@@ -79,8 +82,10 @@ export function InlineField({ label, value, save, maxLength, className, secret =
   useEffect(() => flush, [flush])
 
   return (
-    <div className={cx('flex items-center gap-2 rounded-xl bg-white px-3 shadow-sm inset-ring-2', failed ? 'inset-ring-red-500' : 'inset-ring-transparent focus-within:inset-ring-blue-500', className)}>
+    <div className={cx('flex items-center rounded-xl bg-white px-3 shadow-sm inset-ring-2', failed ? 'inset-ring-red-500' : 'inset-ring-transparent focus-within:inset-ring-blue-500', !prefix && 'gap-2', className)}>
+      {prefix && <label htmlFor={id} className="shrink-0 text-xl font-semibold text-slate-400">{prefix}</label>}
       <input
+        id={id}
         ref={input}
         aria-label={label}
         aria-invalid={failed}

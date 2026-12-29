@@ -3,7 +3,8 @@
 //! server the lease came from, so it asks again when it renews or rebinds and its link never goes
 //! down: within 5 minutes with systemd-networkd's client too, which hears a refusal only when it
 //! rebinds. Alone on a port, the core has the HAL drop that port's link for a moment, and it asks
-//! again at once, while a port with others behind it stays up. Whatever the address, the new
+//! again at once, while a port with others behind it stays up. A device takes an address reserved for
+//! it (#496) the same way, at its next renewal, and whoever held it another. Whatever the address, the new
 //! group's rules apply at once, by the device's hardware address. The leases last as long as the
 //! DHCP area says.
 
@@ -13,7 +14,7 @@ use std::{
 };
 
 use wrenway_behaviour::{Client, Core, Probe, Testbed};
-use wrenway_hal::{AccessGroup, Dhcp, DhcpGroup, Hal, Networks, Reachability};
+use wrenway_hal::{AccessGroup, Dhcp, DhcpGroup, DhcpReservation, Hal, Networks, Reachability};
 
 use crate::networks::LAN;
 
@@ -59,6 +60,7 @@ fn dhcp(home: &[&str], visitors: &[&str]) -> Dhcp {
         quiet_untagged: false,
         listen_vlans: vec![],
         quiet_everywhere: false,
+        reserved: vec![],
     }
 }
 
@@ -305,4 +307,117 @@ async fn a_laptop_behind_a_plain_switch_whose_group_changed_subnet_gets_an_addre
     let probes = [(&laptop, Probe::Dns(HOME_MOVED.into())), (&laptop, Probe::Tcp(format!("{HOME_MOVED}:443")))];
     assert_eq!(bed.answered(&probes).await, [true, true], "the box answers in Home's new subnet");
     assert_eq!(bed.link_drops(&laptop).await, 0, "its link never went down");
+}
+
+/// The DHCP area with everyone in Home, and `address` reserved for `device`.
+fn reserving(home: &[&str], device: &str, address: &str) -> Dhcp {
+    let reserved = vec![DhcpReservation { hardware_address: Some(device.into()), ip_address: address.into() }];
+    Dhcp { reserved, ..dhcp(home, &[]) }
+}
+
+/// Whether `client` holds `address` once it renewed, waiting up to 20 seconds.
+async fn takes_at_renewal(bed: &Testbed, client: &Client, address: &str) -> bool {
+    bed.renew(client).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline {
+        if bed.lease(client).await.is_some_and(|(held, _)| held == address) {
+            return true;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_device_that_never_asked_before_gets_the_address_reserved_for_it_and_one_nobody_else_is_offered() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
+    let printer = bed.plug_dhcp_client_into(&switch, "printer", PRINTER).await;
+    let core = the_box(&bed, &[PRINTER]).await;
+    // Where dnsmasq would put the printer by itself.
+    let printers = bed.ask_for_address(&printer).await.expect("an address in Home");
+
+    core.apply_dhcp(reserving(&[LAPTOP, PRINTER], LAPTOP, &printers)).await.unwrap();
+    let after = bed.ask_for_address(&printer).await.expect("another address in Home");
+    let laptops = bed.ask_for_address(&laptop).await;
+
+    assert!(in_subnet_of(&after, HOME) && after != printers, "{after}, not the laptop's {printers}");
+    assert_eq!(laptops, Some(printers));
+}
+
+#[tokio::test]
+async fn a_device_takes_the_address_reserved_for_it_at_its_renewal_also_from_another_that_holds_it() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
+    let printer = bed.plug_dhcp_client_into(&switch, "printer", PRINTER).await;
+    let home = [LAPTOP, PRINTER];
+    let core = the_box(&bed, &home).await;
+    bed.keep_lease(&laptop).await;
+    bed.keep_lease(&printer).await;
+    lease_in(&bed, &laptop, HOME, Duration::from_secs(15)).await.expect("the laptop is in Home");
+    let (printers, _) = lease_in(&bed, &printer, HOME, Duration::from_secs(15)).await.expect("the printer is in Home");
+
+    // One nobody holds: the last address the subnet has.
+    core.apply_dhcp(reserving(&home, LAPTOP, "192.168.42.254")).await.unwrap();
+    assert!(takes_at_renewal(&bed, &laptop, "192.168.42.254").await, "{:?}", bed.lease(&laptop).await);
+
+    // The one the printer holds: it gives it up as it renews, and the laptop has it from then on.
+    core.apply_dhcp(reserving(&home, LAPTOP, &printers)).await.unwrap();
+    bed.renew(&printer).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bed.lease(&printer).await.is_some_and(|(held, _)| held == printers) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    assert!(takes_at_renewal(&bed, &laptop, &printers).await, "{:?}", bed.lease(&laptop).await);
+    let (after, _) = bed.lease(&printer).await.unwrap();
+    assert!(in_subnet_of(&after, HOME) && after != printers, "{after}");
+
+    // Reserved no longer, the laptop keeps it for as long as it renews it.
+    core.apply_dhcp(dhcp(&home, &[])).await.unwrap();
+    bed.renew(&laptop).await;
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    assert_eq!(bed.lease(&laptop).await, Some((printers, GROUP_LEASE)));
+    assert_eq!((bed.link_drops(&laptop).await, bed.link_drops(&printer).await), (0, 0));
+}
+
+#[tokio::test]
+async fn an_address_held_for_a_device_that_is_elsewhere_goes_to_nobody_and_reserved_ones_follow_a_new_subnet() {
+    let bed = Testbed::start().await;
+    let switch = bed.plug_switch(3).await;
+    let laptop = bed.plug_dhcp_client_into(&switch, "laptop", LAPTOP).await;
+    let printer = bed.plug_dhcp_client_into(&switch, "printer", PRINTER).await;
+    let home = [LAPTOP, PRINTER];
+    let core = the_box(&bed, &home).await;
+    bed.keep_lease(&printer).await;
+    let (printers, _) = lease_in(&bed, &printer, HOME, Duration::from_secs(15)).await.expect("the printer is in Home");
+
+    // Held for the laptop, which is in Visitors: the printer, which has it, gives it up, and the
+    // laptop gets one of Visitors'.
+    let held = vec![DhcpReservation { hardware_address: None, ip_address: printers.clone() }];
+    core.apply_reachability(reachability(&[PRINTER], &[LAPTOP], &[])).await.unwrap();
+    core.apply_dhcp(Dhcp { reserved: held, ..dhcp(&[PRINTER], &[LAPTOP]) }).await.unwrap();
+    bed.renew(&printer).await;
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while bed.lease(&printer).await.is_some_and(|(it, _)| it == printers) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    let (after, _) = bed.lease(&printer).await.unwrap();
+    assert!(in_subnet_of(&after, HOME) && after != printers, "{after}, not the held {printers}");
+    let away = bed.ask_for_address(&laptop).await.expect("an address in Visitors");
+    assert!(in_subnet_of(&away, VISITORS), "{away}");
+
+    // Back in Home, it has the address at once: nobody took it.
+    core.apply_reachability(reachability(&home, &[], &[])).await.unwrap();
+    core.apply_dhcp(reserving(&home, LAPTOP, &printers)).await.unwrap();
+    assert_eq!(bed.ask_for_address(&laptop).await.as_ref(), Some(&printers));
+
+    // Home gets another subnet: the laptop's address there has the same last number.
+    let moved = printers.replace("192.168.42.", "192.168.50.");
+    let mut changed = networks();
+    changed.groups[0].address = HOME_MOVED.into();
+    core.apply_networks(changed).await.unwrap();
+    core.apply_dhcp(reserving(&home, LAPTOP, &moved)).await.unwrap();
+    assert_eq!(bed.ask_for_address(&laptop).await, Some(moved));
 }
