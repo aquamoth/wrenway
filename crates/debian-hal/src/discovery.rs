@@ -82,7 +82,7 @@ const MOST_AT_ONCE: usize = 16;
 const MOST_UNCOMPRESSED: usize = 16 * 1024;
 
 const PTR: u16 = 12;
-const SRV: u16 = 33;
+pub(crate) const SRV: u16 = 33;
 const ANY: u16 = 255;
 /// The top bit of a class: a question's `QU`, a record's cache-flush.
 const TOP_BIT: u16 = 0x8000;
@@ -464,31 +464,31 @@ impl Question {
 
 /// An mDNS record, with the names in it uncompressed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Record {
-    name: Vec<u8>,
-    kind: u16,
+pub(crate) struct Record {
+    pub(crate) name: Vec<u8>,
+    pub(crate) kind: u16,
     class: u16,
-    ttl: u32,
-    data: Vec<u8>,
+    pub(crate) ttl: u32,
+    pub(crate) data: Vec<u8>,
 }
 
 /// An mDNS message, as far as it is read here.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Message {
+pub(crate) struct Message {
     id: u16,
-    response: bool,
+    pub(crate) response: bool,
     /// Whether a query names the records its device wants (RFC 6762, 8.1).
     probe: bool,
     questions: Vec<Question>,
-    answers: Vec<Record>,
+    pub(crate) answers: Vec<Record>,
     /// Those of the authority section too, which an answer has no use for, but which some take in.
-    additional: Vec<Record>,
+    pub(crate) additional: Vec<Record>,
 }
 
 impl Message {
     /// None for another opcode than a standard query's, for a message cut short, and for one that takes more
     /// than [`MOST_UNCOMPRESSED`].
-    fn read(message: &[u8]) -> Option<Message> {
+    pub(crate) fn read(message: &[u8]) -> Option<Message> {
         let flags = u16_at(message, 2)?;
         if (flags >> 11) & 0xf != 0 {
             return None;

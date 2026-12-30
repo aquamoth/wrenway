@@ -4,7 +4,8 @@
 //! internet keeps the other groups it may reach, and so does one whose internet a schedule turns off.
 //!
 //! A group finds the devices of the groups it may connect to, over mDNS and SSDP, on another subnet and on
-//! a group VLAN, and no others; it finds the box's web UI when it may open it; and what a device sends to everyone stays in its own group.
+//! a group VLAN, and no others; it finds the box's web UI when it may open it; and what a device sends to
+//! everyone stays in its own group.
 
 use std::time::Duration;
 

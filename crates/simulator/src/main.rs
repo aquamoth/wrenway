@@ -177,6 +177,13 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
+    /// A device announces a name for itself on the network, as a printer or a TV does over mDNS (#506).
+    Announce {
+        /// Its hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// The name, such as "Kitchen printer".
+        name: String,
+    },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
     /// answering SNMP too, until `snmp` starts it again.
@@ -1093,6 +1100,11 @@ async fn run(cli: Cli) -> Result<(), String> {
             let present =
                 conn.leave(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
+            Ok(())
+        }
+        Command::Announce { hardware_address, name } => {
+            let mut conn = control::connect(&cli.control).await?;
+            conn.announce(&hardware_address, &name).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             Ok(())
         }
         Command::Join { hardware_address } => {

@@ -229,6 +229,10 @@ pub trait Store: Send {
     /// seen then; a known one is the same device, seen again. Answers the device as recorded, even
     /// when it answered as a switch or an access point, which reads of devices leave out.
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;
+    /// Records `name` as the one the device with the hardware address `hardware_address` (any case) announced
+    /// for itself (#506). One the store doesn't know is no device yet, and nothing is recorded. Answers
+    /// whether that changed what the store had.
+    fn record_announced(&mut self, hardware_address: &str, name: &str) -> Result<bool, StoreError>;
     /// Records a hardware address the HAL heard online at `at`, at `ip_address` when it said: one
     /// no device and no switch or access point has is a new device, first seen then, at that
     /// address, with no name. Answers the new device, or `None` when the hardware address is known.

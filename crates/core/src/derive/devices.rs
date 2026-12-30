@@ -79,7 +79,8 @@ fn describe(
 
 /// A device's spec: the one someone set, or else the default one: in Home before Activate, as every
 /// device found during setup is (#203), and in Untrusted from Activate on; named after the name it
-/// gave for itself, or after the end of its hardware address when it gave none. With an address
+/// announces for itself on the network (#506), or else the one it gave the DHCP server, or after the end of
+/// its hardware address when it gave none. With an address
 /// reserved for it (#496) it is in the group whose subnet that is in, under the name given with it. A
 /// device merged
 /// into another has the other's (#287), since it is part of that machine.
@@ -131,9 +132,10 @@ pub(super) fn placed_in(state: &State, seen: &SeenDevice) -> GroupId {
 
 fn default_spec(state: &State, seen: &SeenDevice) -> DeviceSpec {
     let reserved = super::reserved_for(state, seen).filter(|_| state.activated);
-    let given = reserved.and_then(|reserved| reserved.name.as_ref()).or(seen.hostname.as_ref());
-    let name = match given {
-        Some(hostname) if !hostname.trim().is_empty() => hostname.trim().to_string(),
+    let reserved_as = reserved.and_then(|reserved| reserved.name.as_ref());
+    let given = [reserved_as, seen.told.announced_name.as_ref(), seen.hostname.as_ref()];
+    let name = match given.into_iter().flatten().map(|name| name.trim()).find(|name| !name.is_empty()) {
+        Some(name) => name.to_string(),
         _ => {
             let address = seen.hardware_addresses.first().map(String::as_str).unwrap_or("");
             let tail = address.get(address.len().saturating_sub(5)..).unwrap_or(address);
@@ -228,6 +230,25 @@ mod tests {
         );
         assert_eq!(kept.devices[&DeviceId("2".into())], visitors, "placed on the Devices step");
         assert_eq!(spec(&kept, &seen("9", "laptop")).group, GroupId::untrusted(), "found after Activate");
+    }
+
+    #[test]
+    fn a_device_is_named_after_what_it_announces_before_its_hostname_until_it_is_placed() {
+        let announces = |name: &str, hostname: &str| SeenDevice {
+            told: crate::observations::Told { announced_name: Some(name.into()), ..Default::default() },
+            ..seen("1", hostname)
+        };
+        let named = |name: &str| DeviceSpec { name: name.into(), group: GroupId::home(), paused: false, icon: None };
+        let given = State {
+            devices: [(DeviceId("1".into()), named("Grandma's TV"))].into(),
+            activated: true,
+            ..State::default()
+        };
+
+        assert_eq!(spec(&State::default(), &announces("Living Room", "tv-1")).name, "Living Room");
+        assert_eq!(spec(&State::default(), &announces("Living Room", "")).name, "Living Room");
+        assert_eq!(spec(&State::default(), &announces(" ", "tv-1")).name, "tv-1");
+        assert_eq!(spec(&given, &announces("Living Room", "tv-1")), named("Grandma's TV"), "the owner named it");
     }
 
     #[test]

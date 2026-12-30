@@ -7,6 +7,9 @@
 //! It also passes on what the devices search for and answer, over mDNS and SSDP, between the access groups'
 //! networks, as far as each group may connect to the others (`wrenway_debian_hal::discovery`, #454).
 //!
+//! And it hears the names the devices announce for themselves (`wrenway_debian_hal::announced`, #506), and
+//! writes them to a file of its own, which the HAL reads: once a second at most, when they changed.
+//!
 //! A UDP socket for each protocol, on ports 5353 and 1900, joins the protocol's group on each of those
 //! interfaces, again whenever one appears (a group VLAN's device, made after the responder started) or
 //! comes back as a new interface, looking once a second. It reads its file again just as often, so a change
@@ -42,6 +45,7 @@ mod linux {
     };
 
     use wrenway_debian_hal::{
+        announced::{self, Announcements},
         discovery::{Discovery, PASSED_ON, Protocol, Received},
         mdns::{self, Held, To},
         render,
@@ -75,6 +79,9 @@ mod linux {
         let mut discovery = Discovery::default();
         discovery.set_groups(render::mdns::groups(&text));
         let mut unlisted = render::mdns::unlisted(&text);
+        let mut announcements = Announcements::default();
+        // The file as last written, and whether it couldn't be, so that is said once.
+        let (mut told, mut untold) = (String::new(), false);
         let mut looked: Option<Instant> = None;
         let mut buffer = vec![0u8; 9000];
         loop {
@@ -90,6 +97,18 @@ mod linux {
                 }
                 for (protocol, socket, membership) in &mut sockets {
                     membership.join(socket, *protocol.group().ip(), &interfaces);
+                }
+                let now = announcements.file(Instant::now());
+                if now != told || untold {
+                    match write(announced::FILE, &now) {
+                        Ok(()) => (told, untold) = (now, false),
+                        Err(e) => {
+                            if !untold {
+                                tracing::warn!("can't tell the names devices announce: {}: {e}", announced::FILE);
+                            }
+                            untold = true;
+                        }
+                    }
                 }
                 looked = Some(Instant::now());
             }
@@ -124,6 +143,15 @@ mod linux {
                     let dscp = if answer.for_its_group { PASSED_ON } else { 0 };
                     tell(socket, &answer.message, to, received.interface, answer.from, dscp);
                 }
+                // What a device tells everyone, from the network it is on.
+                let its_network = |h: &Held| h.subnet_holds(*received.from.ip()) && h.address != *received.from.ip();
+                if *protocol == Protocol::Mdns
+                    && to_everyone
+                    && received.from.port() == mdns::PORT
+                    && held.get(interface).is_some_and(|held| held.iter().any(its_network))
+                {
+                    announcements.hear(message, *received.from.ip(), Instant::now());
+                }
                 let sides: Vec<(u32, Vec<Held>)> = interfaces
                     .iter()
                     .filter_map(|name| Some((*membership.joined.get(name)?, held.get(name)?.clone())))
@@ -140,6 +168,13 @@ mod linux {
                 }
             }
         }
+    }
+
+    /// Writes the file whole, so the HAL never reads half of it.
+    fn write(path: &str, text: &str) -> io::Result<()> {
+        let new = format!("{path}.new");
+        std::fs::write(&new, text)?;
+        std::fs::rename(&new, path)
     }
 
     /// Sends a message ([`send`]), or says why it can't.

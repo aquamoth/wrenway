@@ -157,6 +157,16 @@ impl DevicesInterface {
         Ok(Present { presence })
     }
 
+    /// A device announces `name` for itself on the network, as a printer or a TV does over mDNS (#506), which
+    /// the simulator reports to the core.
+    async fn announce(&self, hardware_address: String, name: String) -> Result<(), DevicesError> {
+        let hardware_address =
+            normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
+        println!("{hardware_address} announces itself as {name}");
+        self.0.announce(hardware_address, name);
+        Ok(())
+    }
+
     /// A device leaves the network, which the simulator reports to the core: it is offline. It
     /// comes back by asking for an address again. A switch, an access point or a printer that
     /// answers SNMP (`org.wrenway.simulator.Snmp`) leaves the same way, as when it is unplugged: it
@@ -252,6 +262,7 @@ pub trait DevicesProxy {
         on: Option<&str>,
         on_port: Option<u32>,
     ) -> zlink::Result<Result<Present, DevicesError>>;
+    async fn announce(&mut self, hardware_address: &str, name: &str) -> zlink::Result<Result<(), DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
     async fn join(&mut self, hardware_address: &str) -> zlink::Result<Result<(), DevicesError>>;
     async fn device_traffic(

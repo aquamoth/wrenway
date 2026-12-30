@@ -33,13 +33,14 @@ pub struct SeenDevice {
     /// under the same id, and what was set for it before is a rollback's to bring back
     /// ([`crate::state::State::forgotten_devices`]). 0 for one never forgotten and heard again.
     pub generation: u32,
-    /// What it sent that tells which operating system it likely runs (#224), beside its hostname.
+    /// What it sent that tells which operating system it likely runs (#224), and what to call it (#506),
+    /// beside its hostname.
     pub told: Told,
 }
 
-/// What a device sent that tells which operating system it likely runs (#224), as the store keeps
-/// it: what its DHCP client sent when it last asked, and the browser someone last signed in from on
-/// it. Each is the latest the appliance heard; none is ever set by anyone.
+/// What a device sent that tells which operating system it likely runs (#224), and what to call it, as
+/// the store keeps it: what its DHCP client sent when it last asked, the browser someone last signed in
+/// from on it, and the name it announced. Each is the latest the appliance heard; none is ever set by anyone.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Told {
     /// Its DHCP client's vendor class (option 60).
@@ -48,6 +49,9 @@ pub struct Told {
     pub parameter_request_list: Vec<u8>,
     /// The User-Agent of the browser someone last signed in from on it.
     pub user_agent: Option<String>,
+    /// The name it last announced for itself on the network (#506), which it is named after before the one
+    /// it gave the DHCP server.
+    pub announced_name: Option<String>,
 }
 
 impl SeenDevice {

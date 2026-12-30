@@ -14,11 +14,11 @@ use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
-    AccessGroup, Alarm, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan, DroppedVlans,
-    FactoryAnswer, FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff, Lease,
-    LldpNeighbour, LldpNeighbours, NameAnswer, NameFilter, NameFilters, NameInstead, Networks, Observation, Plugins,
-    PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters, Time,
-    Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
+    AccessGroup, Alarm, Announced, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan,
+    DroppedVlans, FactoryAnswer, FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff,
+    Lease, LldpNeighbour, LldpNeighbours, NameAnswer, NameFilter, NameFilters, NameInstead, Networks, Observation,
+    Plugins, PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters,
+    Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -280,6 +280,9 @@ struct Inner {
     /// the tagged frames it drops of each, on its port. A core that connects hears them first.
     lldp: Vec<LldpNeighbour>,
     dropped: Vec<DroppedVlan>,
+    /// The name each device last announced for itself (`announce`, #506), by its hardware address. A core
+    /// that connects hears them first.
+    announced: BTreeMap<String, String>,
     /// What each port runs at, as `speed` set it: a port it never set has no link the NIC tells of.
     /// A core that connects hears every port's first.
     speeds: BTreeMap<u32, PortSpeed>,
@@ -353,6 +356,7 @@ impl Default for Inner {
             heard: Vec::new(),
             lldp: Vec::new(),
             dropped: Vec::new(),
+            announced: BTreeMap::new(),
             speeds: BTreeMap::new(),
             carried: BTreeMap::new(),
             device_traffic: BTreeMap::new(),
@@ -1139,6 +1143,14 @@ impl World {
         self.lock().clients.insert(hardware_address.to_string(), sent);
     }
 
+    /// The device with `hardware_address` announces `name` for itself on the network (#506), which the
+    /// simulator reports as a HAL does.
+    pub fn announce(&self, hardware_address: String, name: String) {
+        let mut inner = self.lock();
+        inner.announced.insert(hardware_address.clone(), name.clone());
+        let _ = self.live.send(Observation::announced(Announced { hardware_address, name }));
+    }
+
     /// Port `port` of the switch `item` the simulator runs runs at `speed_mbps` (`None`: it has no
     /// link), and it and the far end both advertise the speeds up to `can_mbps`, which its agent tells
     /// over MAU-MIB (`None`: it answers no MAU-MIB for the port): its agent says so from now on.
@@ -1317,8 +1329,16 @@ impl World {
         let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
         let held = Observation::held(HeldAddresses { addresses: inner.held.clone() });
         let on_vlans = Observation::vlan_servers(VlanServers { servers: inner.vlan_servers.clone() });
-        let first =
-            leases.chain(online).chain(upstreams).chain([heard]).chain(speeds).chain([lldp, dropped, held, on_vlans]);
+        let announced = inner.announced.iter().map(|(hardware_address, name)| {
+            Observation::announced(Announced { hardware_address: hardware_address.clone(), name: name.clone() })
+        });
+        let first = leases
+            .chain(online)
+            .chain(announced)
+            .chain(upstreams)
+            .chain([heard])
+            .chain(speeds)
+            .chain([lldp, dropped, held, on_vlans]);
         (first.chain(plugins).collect(), live)
     }
 

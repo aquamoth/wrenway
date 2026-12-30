@@ -49,6 +49,10 @@ pub struct Observation {
     // replaces the one before (#207).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lldp: Option<LldpNeighbours>,
+    // The name a device announced for itself on the network (contract version 61, #506): a new one for
+    // the same hardware address replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announced: Option<Announced>,
     // Every address the appliance holds on the LAN side in another DHCP server's range now
     // (contract version 46, #318): a new report replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +106,10 @@ impl Observation {
 
     pub fn lldp(neighbours: LldpNeighbours) -> Self {
         Observation { lldp: Some(neighbours), ..Observation::default() }
+    }
+
+    pub fn announced(announced: Announced) -> Self {
+        Observation { announced: Some(announced), ..Observation::default() }
     }
 
     pub fn held(held: HeldAddresses) -> Self {
@@ -237,6 +245,17 @@ pub struct UpstreamLease {
     // the HAL heard no offer there itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_hardware_address: Option<String>,
+}
+
+/// The name a device announced for itself on the network (contract version 61, #506), over mDNS as the name
+/// of a service of its own: the one it shows its owner, such as `Kitchen printer`. Any device may announce
+/// anything, so it only suggests what to call it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Announced {
+    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The name: one line of at most 64 characters, all printed.
+    pub name: String,
 }
 
 /// Every address the appliance holds on the LAN side in another DHCP server's range, as it is now

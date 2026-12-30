@@ -153,6 +153,21 @@ fn a_lease_for_a_known_hardware_address_is_the_same_device_seen_again() {
 }
 
 #[test]
+fn the_name_a_known_device_announces_is_kept_through_its_leases_and_an_unknown_one_is_no_device() {
+    let mut store = SqliteStore::open_in_memory().unwrap();
+    let tv = lease("02:00:00:00:00:0a", "192.0.2.10", Some("tv-1"));
+    store.record_lease(&tv, at("2030-01-01T10:00:00Z")).unwrap();
+
+    assert!(store.record_announced("02:00:00:00:00:0A", "Living Room").unwrap());
+    assert!(!store.record_announced("02:00:00:00:00:0a", "Living Room").unwrap(), "it changed nothing");
+    assert!(!store.record_announced("02:00:00:00:00:0b", "Kitchen").unwrap());
+
+    let again = store.record_lease(&tv, at("2030-01-02T10:00:00Z")).unwrap();
+    assert_eq!(again.told.announced_name.as_deref(), Some("Living Room"));
+    assert_eq!(store.seen_devices().unwrap(), [again]);
+}
+
+#[test]
 fn devices_are_listed_in_the_order_they_were_first_seen_each_with_an_id_of_its_own() {
     let mut store = SqliteStore::open_in_memory().unwrap();
     let a = store.record_lease(&lease("02:00:00:00:00:02", "192.0.2.10", None), at("2030-01-01T10:00:00Z")).unwrap();

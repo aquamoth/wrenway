@@ -52,6 +52,8 @@
 //! - [`mdns`]: what the mDNS responder (`wrenway-mdns`) answers: `router.local` and `wrenway.local`
 //!   to each device from the box's address in the device's own subnet; and [`discovery`]: what it passes
 //!   on between the groups' networks, so that a group finds the devices it may connect to (#454).
+//! - [`announced`]: the names devices announce for themselves, which `wrenway-mdns` hears and tells the HAL in
+//!   a file, and whose each is (#506).
 //! - [`install`]: what the HAL and the install program (`wrenway-install`) agree on, and their
 //!   decisions: the request, the tools' arguments, the phases as the unit's status, the staging tree.
 //! - [`plugins`]: what the HAL, its program for the plugins (`wrenway-plugins`) and their units agree on,
@@ -99,6 +101,7 @@
 //!
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
+pub mod announced;
 pub mod box_id;
 pub mod bpf;
 #[cfg(target_os = "linux")]

@@ -43,6 +43,30 @@ pub(super) async fn a_report_that_changes_nothing_is_not_announced() {
     assert!(live.try_recv().is_err(), "nothing was announced");
 }
 
+#[tokio::test]
+pub(super) async fn a_name_a_device_announces_is_shown_at_once_and_never_over_one_it_was_given() {
+    let (engine, mock) = connected_engine().await;
+    engine.observed(lease("02:00:00:00:00:01", "tv-1")).await.unwrap();
+    mock.clear_calls();
+    let mut live = engine.subscribe();
+    let announced = |name: &str| {
+        Observation::announced(wrenway_hal::Announced {
+            hardware_address: "02:00:00:00:00:01".into(),
+            name: name.into(),
+        })
+    };
+
+    engine.observed(announced("Living Room")).await.unwrap();
+    let Ok(Changed::Device(device)) = live.try_recv() else { panic!("the device was announced") };
+    assert_eq!(device.spec.name, "Living Room");
+    engine.observed(announced("Living Room")).await.unwrap();
+    assert!(live.try_recv().is_err(), "nothing changed");
+
+    engine.update_device(&device.id, &rename("Grandma's TV"), root_on_the_web(), None).await.unwrap();
+    engine.observed(announced("Loft")).await.unwrap();
+    assert_eq!(engine.devices().unwrap()[0].spec.name, "Grandma's TV");
+}
+
 /// What the core logs while `f` runs, one line per event, without colours or times:
 /// `WARN wrenway_core::engine: …`. The engine's tests run on one thread, so the log of this
 /// thread is the engine's.
