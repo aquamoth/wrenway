@@ -1,6 +1,6 @@
 //! `wrenway-mdns`: the box's mDNS responder, which answers `router.local` and `wrenway.local` on the
 //! LAN side, each device from the appliance's address in the device's own subnet and with that
-//! address (what it answers is `wrenway_debian_hal::mdns`). It runs in the image's `wrenway-mdns.service`,
+//! address, and lists the web UI for whoever browses the network and may open it (what it answers is `wrenway_debian_hal::mdns`). It runs in the image's `wrenway-mdns.service`,
 //! unprivileged, which the HAL starts once it has written the file naming the LAN side's
 //! interfaces (`render::mdns`, given as its one argument). Linux only.
 //!
@@ -74,6 +74,7 @@ mod linux {
 
         let mut discovery = Discovery::default();
         discovery.set_groups(render::mdns::groups(&text));
+        let mut unlisted = render::mdns::unlisted(&text);
         let mut looked: Option<Instant> = None;
         let mut buffer = vec![0u8; 9000];
         loop {
@@ -85,6 +86,7 @@ mod linux {
                     text = new;
                     interfaces = render::mdns::interfaces(&text);
                     discovery.set_groups(render::mdns::groups(&text));
+                    unlisted = render::mdns::unlisted(&text);
                 }
                 for (protocol, socket, membership) in &mut sockets {
                     membership.join(socket, *protocol.group().ip(), &interfaces);
@@ -111,13 +113,16 @@ mod linux {
                         received.from,
                         to_everyone,
                         held.get(interface).map_or(&[], Vec::as_slice),
+                        &unlisted,
                     )
                 {
                     let to = match answer.to {
                         To::Group => protocol.group(),
                         To::Asker => received.from,
                     };
-                    tell(socket, &answer.message, to, received.interface, answer.from, 0);
+                    // By which the firewall keeps it to the ports the asker's group is on.
+                    let dscp = if answer.for_its_group { PASSED_ON } else { 0 };
+                    tell(socket, &answer.message, to, received.interface, answer.from, dscp);
                 }
                 let sides: Vec<(u32, Vec<Held>)> = interfaces
                     .iter()

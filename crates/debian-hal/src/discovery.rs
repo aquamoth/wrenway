@@ -49,7 +49,8 @@ pub const SSDP_PORT: u16 = 1900;
 pub const SSDP_GROUP: Ipv4Addr = Ipv4Addr::new(239, 255, 255, 250);
 
 /// The DSCP of what is passed on (lower effort, RFC 8622), by which the firewall tells it from the box's own
-/// answers: it goes only to the ports its group's devices are on ([`crate::render::nftables`]).
+/// answers: it goes only to the ports its group's devices are on ([`crate::render::nftables`]). The answers that
+/// list the box have it too, for the same reason ([`mdns::Answer::for_its_group`]).
 pub const PASSED_ON: u8 = 1;
 
 /// How long the same message isn't passed on to the same place again.
@@ -400,9 +401,10 @@ fn to_everyone(protocol: Protocol, to: Place<'_>, message: Vec<u8>) -> Passed {
     Passed { protocol, message, interface: to.interface, from: to.group.held.address, to: protocol.group() }
 }
 
-/// Whether `name` is one the box answers for itself: its own, and the reverse names of its addresses.
+/// Whether `name` is one the box answers for itself: its own, its services', and the reverse names of its
+/// addresses.
 fn the_boxs(name: &str, ours: &[Ipv4Addr]) -> bool {
-    mdns::NAMES.contains(&name) || reversed(name).is_some_and(|address| ours.contains(&address))
+    mdns::is_the_boxs(name) || reversed(name).is_some_and(|address| ours.contains(&address))
 }
 
 /// Whether `name` is a type of service, as `_ipp._tcp.local` (RFC 6763, 4.1, 7.1 and 9), not one device's or
