@@ -759,6 +759,27 @@ async fn only_the_uplink_is_trusted_even_when_both_ports_are_trunks() {
 }
 
 #[tokio::test]
+async fn its_forwarding_table_is_read_whether_its_luci_takes_a_command_posted_or_fetched() {
+    for older in [false, true] {
+        let bench = bench().await;
+        bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
+        if older {
+            bench.device.has_older_commands();
+        }
+        let mut session = bench.driver.session(&Reach::direct(AT)).await;
+        adopt(&mut *session, ALL).await.unwrap();
+        bench.device.forwards([("02:00:00:00:00:51".to_string(), 2)].into());
+
+        let read = bench.driver.read(&pinned(&bench.device), &adopted_creds(PASSWORD)).await;
+
+        let reading = read.reading.unwrap();
+        assert!(reading.forwarding_table, "older: {older}: {reading:?}");
+        let learned: Vec<_> = reading.learned.iter().map(|l| (l.hardware_address.as_str(), l.port)).collect();
+        assert!(learned.contains(&("02:00:00:00:00:51", 2)), "older: {older}: {learned:?}");
+    }
+}
+
+#[tokio::test]
 async fn an_unrelated_firewall_file_is_left_alone_even_if_the_include_remains() {
     let bench = bench().await;
     bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);

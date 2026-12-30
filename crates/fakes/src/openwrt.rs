@@ -134,6 +134,8 @@ struct Inner {
     to_arm: Option<Duration>,
     /// The packages installed beyond its first boot's, by name (#214).
     packages: BTreeSet<String>,
+    /// Its luci-app-commands is one from before it took a POST alone.
+    older_commands: bool,
     /// What its forwarding table learned beyond its own addresses: each hardware address's port.
     learned: BTreeMap<String, u32>,
     /// Its release and revision, as its board tells them.
@@ -220,6 +222,7 @@ impl OpenWrt {
                 keeps_time: false,
                 to_arm: None,
                 packages: BTreeSet::new(),
+                older_commands: false,
                 learned: BTreeMap::new(),
                 version: (VERSION.into(), REVISION.into()),
                 uploaded: None,
@@ -358,6 +361,11 @@ impl OpenWrt {
     /// Its packages installed, as from OpenWrt's feed.
     pub fn install(&self, packages: &[&str]) {
         self.inner().packages.extend(packages.iter().map(|p| p.to_string()));
+    }
+
+    /// Its luci-app-commands is one from before 26.363, which runs a command for a GET.
+    pub fn has_older_commands(&self) {
+        self.inner().older_commands = true;
     }
 
     /// A firmware upgrade that kept its settings: its packages beyond its first boot's are gone, and
@@ -649,8 +657,10 @@ impl OpenWrt {
     }
 
     /// LuCI at `target` (#214), as its ucode dispatcher answers: its sign-in form at `/cgi-bin/luci/`,
-    /// which sets the session's cookie, and luci-app-commands' `admin/system/commands/run/<id>`,
-    /// which runs the command kept in `luci` for a signed-in session. Only `bridge -j fdb show`
+    /// which sets the session's cookie, and luci-app-commands' page, `admin/system/commands`, with the
+    /// session's token in it, and `admin/system/commands/run/<id>`, which runs the command kept in `luci`
+    /// for a signed-in session, posted with that token (an older one ran it for a GET:
+    /// [`Self::has_older_commands`]). Only `bridge -j fdb show`
     /// runs, with the bridge's own addresses and what it learned, and `iperf3 -s`, which serves nothing.
     fn luci(&self, head: &str, target: &str, body: &str) -> String {
         let reply = |status: &str, headers: &str, body: &str| {
@@ -678,21 +688,34 @@ impl OpenWrt {
             );
             return reply("302 Found", &cookie, "");
         }
-        let signed_in = head.lines().filter_map(|l| l.split_once(':')).any(|(name, value)| {
-            name.eq_ignore_ascii_case("cookie")
-                && value
-                    .split(';')
-                    .filter_map(|c| c.trim().split_once('='))
-                    .any(|(n, token)| n.starts_with("sysauth") && inner.sessions.contains_key(token))
-        });
-        let Some(id) = target.strip_prefix("/cgi-bin/luci/admin/system/commands/run/") else {
+        let cookies = head.lines().filter_map(|l| l.split_once(':')).filter(|(n, _)| n.eq_ignore_ascii_case("cookie"));
+        let session = cookies
+            .flat_map(|(_, value)| value.split(';').filter_map(|c| c.trim().split_once('=')))
+            .find(|(n, session)| n.starts_with("sysauth") && inner.sessions.contains_key(*session));
+        let Some(rest) = target.strip_prefix("/cgi-bin/luci/admin/system/commands") else {
             return reply("404 Not Found", "", "");
         };
-        if !signed_in {
+        let Some((_, session)) = session else {
             return reply("403 Forbidden", "Content-Type: text/html\r\n", "<form>Authorization Required</form>");
-        }
+        };
         if !inner.packages.contains("luci-app-commands") {
             return reply("404 Not Found", "", "");
+        }
+        // Another than the session's id, as LuCI's is.
+        let token: String = session.chars().rev().collect();
+        let Some(id) = rest.strip_prefix("/run/") else {
+            let page = format!(
+                "<script>\n\tL = new LuCI({{ \"sessionid\": \"{session}\", \"token\": \"{token}\", \"rollback_token\": null }});\n</script>"
+            );
+            return reply("200 OK", "Content-Type: text/html\r\n", &page);
+        };
+        if !inner.older_commands {
+            if !head.starts_with("POST") {
+                return reply("405 Method Not Allowed", "Allow: POST\r\n", "");
+            }
+            if !crate::request::form_fields(body).contains(&("token".to_string(), token)) {
+                return reply("403 Forbidden", "Content-Type: text/html\r\n", "<h2>Form token mismatch</h2>");
+            }
         }
         let command = inner
             .running

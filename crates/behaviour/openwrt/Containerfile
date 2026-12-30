@@ -17,7 +17,8 @@
 # With `--build-arg BUILD=switch-reader` it is the switch build with the packages an adopted one
 # gets (#214) installed already: its forwarding table's reader and its guard's bridge filtering, and
 # iperf3, which it gets at its first speed test (#417), as the router installs them from OpenWrt's
-# feed, which the testbed has no internet to reach.
+# feed, which the testbed has no internet to reach. LuCI's commands from 26.363 on, which are posted
+# (crates/drivers/openwrt/src/table.rs): an image from before is built again.
 FROM docker.io/openwrt/rootfs:x86-64-25.12.6@sha256:14401c04218c2e0da0448f099710ada2460636a92395f353351cc616cf3f67af
 ARG BUILD=switch
 RUN if [ "$BUILD" != router ]; then \
@@ -30,5 +31,5 @@ RUN if [ "$BUILD" != router ]; then \
       && ln -s /usr/lib/wrenway-testbed/dnsmasq /usr/sbin/dnsmasq; \
     fi
 RUN if [ "$BUILD" = switch-reader ]; then \
-      mkdir -p /var/lock && apk update && apk add ip-bridge luci-app-commands kmod-nft-bridge iperf3; \
+      mkdir -p /var/lock && apk update && apk add ip-bridge 'luci-app-commands>26.363' kmod-nft-bridge iperf3; \
     fi

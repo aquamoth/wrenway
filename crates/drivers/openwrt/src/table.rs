@@ -7,7 +7,7 @@
 //! refuses an uploaded one (`UNTRUSTED signature`).
 //!
 //! - **Read**: the command [`COMMAND`] is kept in `luci` (written again where it differs), LuCI is
-//!   signed in to with its own form, and the command run at `admin/system/commands/run`. What a
+//!   signed in to with its own form, and the command run at `admin/system/commands/run` ([`run`]). What a
 //!   bridge port learned is the table ([`learned`]); the switch's own and multicast addresses aren't.
 //! - **Installed on sight** ([`install`]): a read that finds a package missing, after the adoption
 //!   or after a firmware upgrade wiped them, installs what is missing in the background, never
@@ -143,21 +143,37 @@ pub async fn keep(ubus: &mut Ubus, at: Ipv4Addr, command: &Command) -> Result<()
 }
 
 /// Runs the kept `command`, LuCI signed in to as root with `password`: what it told.
+///
+/// LuCI's Custom Commands page fetched it with a GET until December 2026, and since then posts it with the
+/// page's token, and takes nothing else: a GET is answered with an error, and runs nothing. The GET comes
+/// first, since a LuCI from before runs a POST with its input closed, which can lose what a command told.
 pub async fn run(ubus: &Ubus, at: Ipv4Addr, password: &str, command: &Command) -> Result<String, Failure> {
     let Command { section, line, what, .. } = command;
     let mut luci = ubus.web.alongside();
     let fields = form(&[("luci_username", crate::ROOT), ("luci_password", password)]);
     luci.request(at, "POST", LUCI, Some(&fields)).await?;
-    let answer = luci
-        .request(at, "GET", &format!("{LUCI}admin/system/commands/run/{section}"), None)
-        .await?
-        .ok_or_else(|| Failure::new(format!("{what}: LuCI gave no answer")))?;
-    let ran: Value = serde_json::from_str(answer.trim())
-        .map_err(|_| Failure::new(format!("{what}: LuCI didn't run the command")))?;
+    let none = || Failure::new(format!("{what}: LuCI gave no answer"));
+    let read = |answer: String| serde_json::from_str::<Value>(answer.trim()).ok();
+    let run = format!("{LUCI}admin/system/commands/run/{section}");
+    let mut ran = read(luci.request(at, "GET", &run, None).await?.ok_or_else(none)?);
+    if ran.is_none() {
+        let page = luci.request(at, "GET", &format!("{LUCI}admin/system/commands"), None).await?.ok_or_else(none)?;
+        if let Some(token) = token(&page) {
+            ran = read(luci.request(at, "POST", &run, Some(&form(&[("token", token)]))).await?.ok_or_else(none)?);
+        }
+    }
+    let ran = ran.ok_or_else(|| Failure::new(format!("{what}: LuCI didn't run the command")))?;
     if ran["exitcode"] != 0 {
         return Err(Failure::new(format!("{what}: {line} failed: {}", ran["stderr"])));
     }
     Ok(ran["stdout"].as_str().unwrap_or_default().to_string())
+}
+
+/// The token in one of LuCI's pages, which its forms are posted with: `"token": "…"` of the settings the page
+/// starts its scripts with.
+fn token(page: &str) -> Option<&str> {
+    let (_, after) = page.split_once("\"token\":")?;
+    after.trim_start().strip_prefix('"')?.split('"').next()
 }
 
 /// What `bridge -j fdb show` (`table`) tells each front port learned, each hardware address once: an
