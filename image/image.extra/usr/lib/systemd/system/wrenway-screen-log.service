@@ -1,6 +1,6 @@
-# The system log on the second virtual console (Alt+F2 on the box's screen), only to read; and,
-# under QEMU, text consoles drawn right after Plymouth's screen (wrenway-screen-log says both). It
-# starts as soon as the journal is on /var, so a box that stops part way through booting shows why.
+# The system log on the second virtual console (Alt+F2 on the box's screen), only to read; and text
+# consoles drawn right after Plymouth's screen (wrenway-screen-log says both). It starts as soon as
+# the journal is on /var, so a box that stops part way through booting shows why.
 [Unit]
 Description=The system log on the second virtual console
 DefaultDependencies=no
