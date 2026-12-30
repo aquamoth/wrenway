@@ -1061,3 +1061,18 @@ async fn one_that_cant_list_its_packages_gets_what_lists_them_once_there_is_a_ne
     assert_eq!(installs(news.unwrap()), [true]);
     assert!(asked(&bench));
 }
+
+/// LuCI runs a command only when it is posted with the session's token (#501).
+#[tokio::test]
+async fn its_forwarding_table_is_read_and_its_speed_server_started_through_luci() {
+    let bench = bench().await;
+    bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge", "iperf3"]);
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    let reach = pinned(&bench.device);
+    bench.device.learn("02:00:00:00:00:77", 1);
+    let reading = bench.driver.read(&reach, &adopted_creds(PASSWORD)).await.reading.unwrap();
+    assert!(reading.forwarding_table, "{reading:?}");
+    assert!(reading.learned.iter().any(|l| l.port == 1 && l.hardware_address == "02:00:00:00:00:77"), "{reading:?}");
+    assert_eq!(crate::speed::serve(&bench.driver, &reach, PASSWORD).await, Ok(crate::speed::PORT));
+}

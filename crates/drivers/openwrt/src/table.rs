@@ -7,7 +7,9 @@
 //! refuses an uploaded one (`UNTRUSTED signature`).
 //!
 //! - **Read**: the command [`COMMAND`] is kept in `luci` (written again where it differs), LuCI is
-//!   signed in to with its own form, and the command run at `admin/system/commands/run`. What a
+//!   signed in to with its own form, and the command run at `admin/system/commands/run`, posted with
+//!   the session's token, which LuCI's pages carry ([`token`]) and its releases of 2026-12-30 on
+//!   require (#501). What a
 //!   bridge port learned is the table ([`learned`]); the switch's own and multicast addresses aren't.
 //! - **Installed on sight** ([`install`]): a read that finds a package missing, after the adoption
 //!   or after a firmware upgrade wiped them, installs what is missing in the background, never
@@ -42,6 +44,8 @@ pub const LINE: &str = "/usr/sbin/bridge -j fdb show";
 pub const MANAGER: &str = "/usr/libexec/package-manager-call";
 /// Where LuCI signs in.
 const LUCI: &str = "/cgi-bin/luci/";
+/// LuCI's Custom Commands, under [`LUCI`].
+const COMMANDS: &str = "admin/system/commands";
 /// How many times an install whose call went unanswered is made ([`install_these`]).
 const TRIES: usize = 3;
 /// How long after a failed install the next is tried.
@@ -148,16 +152,30 @@ pub async fn run(ubus: &Ubus, at: Ipv4Addr, password: &str, command: &Command) -
     let mut luci = ubus.web.alongside();
     let fields = form(&[("luci_username", crate::ROOT), ("luci_password", password)]);
     luci.request(at, "POST", LUCI, Some(&fields)).await?;
+    let silent = || Failure::new(format!("{what}: LuCI gave no answer"));
+    let page = luci.request(at, "GET", &format!("{LUCI}{COMMANDS}"), None).await?.ok_or_else(silent)?;
+    let token = token(&page)
+        .ok_or_else(|| Failure::new(format!("{what}: LuCI's page has no token to run the command with")))?;
     let answer = luci
-        .request(at, "GET", &format!("{LUCI}admin/system/commands/run/{section}"), None)
+        .request(at, "POST", &format!("{LUCI}{COMMANDS}/run/{section}"), Some(&form(&[("token", token)])))
         .await?
-        .ok_or_else(|| Failure::new(format!("{what}: LuCI gave no answer")))?;
+        .ok_or_else(silent)?;
     let ran: Value = serde_json::from_str(answer.trim())
         .map_err(|_| Failure::new(format!("{what}: LuCI didn't run the command")))?;
     if ran["exitcode"] != 0 {
         return Err(Failure::new(format!("{what}: {line} failed: {}", ran["stderr"])));
     }
     Ok(ran["stdout"].as_str().unwrap_or_default().to_string())
+}
+
+/// The session's token on a `page` LuCI serves it (`"token": "619f…"` in the page's `L`), which it
+/// takes a form with, against forged ones.
+fn token(page: &str) -> Option<&str> {
+    page.split("\"token\"").skip(1).find_map(|after| {
+        let value = after.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let token = &value[..value.find('"')?];
+        (!token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(token)
+    })
 }
 
 /// What `bridge -j fdb show` (`table`) tells each front port learned, each hardware address once: an
@@ -368,6 +386,14 @@ mod tests {
             {"mac":"02:00:00:00:00:06","ifname":"eth0","flags":["self"]}
         ]);
         assert_eq!(learned(&table), [Learned { hardware_address: "02:00:00:00:00:05".into(), port: 1 }]);
+    }
+
+    #[test]
+    fn the_sessions_token_is_read_from_luci_s_page() {
+        let page = r#"<script>L = new LuCI({ "media": "\/luci-static", "token": "619f40654d1bf43b", "apply_holdoff": 4 });</script>"#;
+        assert_eq!(token(page), Some("619f40654d1bf43b"));
+        assert_eq!(token("<form>Authorization Required</form>"), None);
+        assert_eq!(token(r#"{ "token": null, "x": "y" }"#), None);
     }
 
     #[test]
