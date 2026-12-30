@@ -52,8 +52,8 @@ const MOST_PLACES: usize = 5000;
 const MOST_MEASUREMENTS: usize = 2000;
 
 /// How near a measurement is another one of the same place, which it replaces: in parts of the plan's
-/// width and height.
-const SAME_PLACE: f64 = 0.05;
+/// width and height. Little, so that one on either side of a wall are two.
+const SAME_PLACE: f64 = 0.02;
 
 /// How far out something may be on the map, and how wide a plan may be drawn, in the map's units.
 const FAR: f64 = 1_000_000.0;

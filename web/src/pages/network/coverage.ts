@@ -97,8 +97,12 @@ const PRIOR = {
   off: 2,
   near: 0.1,
 }
-/** Places closer together than this are taken as one, their average: a guess from hundreds takes long. */
+/**
+ * Places closer together than this, with signals as alike as this in dB, are taken as one, their average: a
+ * guess from hundreds takes long. Unlike signals side by side have a wall between them, so both count.
+ */
 const TOGETHER = 1 / 24
+const ALIKE = 6
 
 /**
  * The signal anywhere on a plan `w` by `h`, by a part of it, guessed from what is known of one access point:
@@ -117,7 +121,7 @@ export function guessed({ points, at }: Known, { w, h }: Pick<Laid, 'w' | 'h'>):
   const together = new Map<string, Point[]>()
   for (const point of points) {
     const p = { ...scaled(point), dbm: point.dbm }
-    const cell = `${Math.floor(p.x / TOGETHER)} ${Math.floor(p.y / TOGETHER)}`
+    const cell = `${Math.floor(p.x / TOGETHER)} ${Math.floor(p.y / TOGETHER)} ${Math.floor(p.dbm / ALIKE)}`
     together.set(cell, [...(together.get(cell) ?? []), p])
   }
   const average = (of: Point[], key: keyof Point) => of.reduce((sum, p) => sum + p[key], 0) / of.length

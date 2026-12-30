@@ -217,6 +217,20 @@ fn what_was_measured_is_kept_replaced_at_the_same_place_and_goes_with_its_plan()
 }
 
 #[test]
+fn a_place_on_either_side_of_a_wall_are_two() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut kept = Kept::at(&dir.path().join(FILE));
+    let image = keep(&upload(30, 20, ImageFormat::Png)).unwrap();
+    kept.keep(&image, None).unwrap();
+    kept.save(plans(vec![plan("ground", &image)]), &[]).unwrap();
+
+    kept.measured(&measured("ground", 0.5, -59), None).unwrap();
+    let now = kept.measured(&measured("ground", 0.53, -74), None).unwrap();
+
+    assert_eq!(now.status.measurements.len(), 2);
+}
+
+#[test]
 fn a_file_from_before_measurements_gets_them() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(FILE);

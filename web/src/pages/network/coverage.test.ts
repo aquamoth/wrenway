@@ -73,6 +73,11 @@ test('many places close together are one, their average', () => {
   expect(guessed({ points: many }, PLAN)({ x: 0.5, y: 0.5 })).toBeCloseTo(-55, 0)
 })
 
+test('a jump between two places side by side, as across a wall, shows', () => {
+  const guess = guessed({ points: [{ x: 0.505, y: 0.5, dbm: -59 }, { x: 0.535, y: 0.5, dbm: -74 }] }, PLAN)
+  expect(guess({ x: 0.505, y: 0.5 }) - guess({ x: 0.535, y: 0.5 })).toBeGreaterThan(8)
+})
+
 test('the heatmap covers the whole plan, with the best of the access points everywhere', () => {
   const left = { points: [{ x: 0.1, y: 0.5, dbm: -45 }], at: { x: 0.1, y: 0.5 } }
   const right = { points: [{ x: 0.9, y: 0.5, dbm: -45 }], at: { x: 0.9, y: 0.5 } }
