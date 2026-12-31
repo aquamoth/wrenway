@@ -316,10 +316,10 @@ impl DebianHal {
             if there.as_ref() == Some(&now) {
                 continue;
             }
-            there = Some(now);
+            let came_or_went = there.replace(now).is_some();
             let radio = super::wifi::told(&self.sysfs).await;
             let told = *self.told_radio.lock().unwrap_or_else(|p| p.into_inner());
-            if told.is_some_and(|told| told != radio) {
+            if came_or_went || told.is_some_and(|told| told != radio) {
                 tracing::info!("the box's own radio isn't as the core was told: it connects again");
                 self.observations.end();
             }

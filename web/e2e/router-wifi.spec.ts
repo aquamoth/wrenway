@@ -68,16 +68,20 @@ test('with nothing but the internet’s cable in the router, its Wi-Fi turned of
   await expect(row(page)).toBeChecked()
 })
 
-test('a Wi-Fi card that can’t serve a Wi-Fi is said on the router’s page and the Wi-Fi’s, with no alarm', async ({ testbed }) => {
+test('a Wi-Fi card that can’t serve a Wi-Fi is said in setup, on the router’s page and the Wi-Fi’s, with no alarm', async ({ testbed }) => {
   const line = "This router's Wi-Fi card can't serve a Wi-Fi. Use an access point."
   await testbed.startSimulator(['--radio', 'unusable'])
   await testbed.startCore()
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
   await expect.poll(async () => (await testbed.get('/api/v1/wifi')).status, 'the access point brings the Wi-Fi in').toBe(200)
-  await testbed.activate()
+  await testbed.savePassword()
+  await expect.poll(async () => (await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'wifi' } })).status).toBe(200)
   const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await expect(page.getByText(line), 'the Wi-Fi step of setup').toBeVisible()
+  await testbed.activate()
   await page.goto('/#settings')
-  await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible()
   await expect(row(page), 'nothing to turn off').toHaveCount(0)
 
   const tab = (name: string) => page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name }).click()

@@ -57,7 +57,7 @@ impl Radio {
 }
 
 /// What the HAL found out of a radio that didn't serve with all it says it can do, kept in its runtime
-/// directory until the box restarts.
+/// directory until the box restarts or the radio goes: one put in anew is asked for all of it again.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum Fit {
     /// It serves when asked plainly ([`Radio::plainly`]), by the rules of this country, or of none.
@@ -72,7 +72,7 @@ impl Fit {
     }
 
     fn path(interface: &str) -> String {
-        format!("/run/wrenway-hal/{interface}.fit")
+        format!("/run/wrenway-hal/{interface}-{}.fit", link(Path::new(crate::interfaces::SYSFS), interface))
     }
 
     fn of(interface: &str) -> Option<Fit> {
@@ -98,6 +98,13 @@ impl Fit {
             tracing::warn!("what {interface} serves isn't kept: {e}");
         }
     }
+}
+
+/// The index the kernel gave `interface`: another one each time its radio goes and comes back under the
+/// same name, and nothing once it is gone.
+fn link(sys: &Path, interface: &str) -> String {
+    let index = fs::read_to_string(sys.join("class/net").join(interface).join("ifindex"));
+    index.unwrap_or_default().trim().to_string()
 }
 
 /// The standards a radio lists for the band it runs on ([`standards`]): each is switched on.
@@ -338,8 +345,11 @@ pub(super) struct Told {
 /// What the handshake tells of the box's own radios now. A Wi-Fi card counts without an interface too:
 /// its driver found no firmware, or Debian has none for it.
 pub(super) async fn told(sys: &Path) -> Told {
-    let radios = radios(sys).await;
+    let mut radios = radios(sys).await;
     let radio = !radios.is_empty();
+    for plain in radios.iter_mut().filter(|r| matches!(Fit::of(&r.interface), Some(Fit::Plain(_)))) {
+        *plain = plain.plainly();
+    }
     Told {
         radio,
         unusable: !radio && (!interfaces::radio(sys).is_empty() || interfaces::wifi_card(sys)),
@@ -353,15 +363,17 @@ pub(super) async fn told(sys: &Path) -> Told {
 pub(super) const LOOK_AT_RADIOS_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Every radio the box has in `sys` now, and each interface on one, with what the HAL found out of it: when
-/// this changes, so may what the handshake tells.
+/// this changes, so may what the handshake tells, and a radio that came back serves nothing yet.
 pub(super) fn there(sys: &Path) -> Vec<String> {
     let phys = fs::read_dir(sys.join("class/ieee80211")).into_iter().flatten().flatten();
     let mut there: Vec<String> = phys.map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     for interface in interfaces::radio(sys).into_iter().filter(|i| !i.starts_with("wwowe")) {
-        there.push(match Fit::of(&interface) {
-            Some(Fit::Unusable) => format!("{interface}, unusable"),
-            _ => interface,
-        });
+        let fit = match Fit::of(&interface) {
+            Some(Fit::Unusable) => ", unusable",
+            Some(Fit::Plain(_)) => ", plain",
+            None => "",
+        };
+        there.push(format!("{interface} ({}){fit}", link(sys, &interface)));
     }
     there.sort();
     there
@@ -673,7 +685,13 @@ async fn bring_up_or_plainly(radios: &[Radio], ask: &Ask<'_>) -> Result<Result<(
     let as_kept: Vec<Radio> =
         radios.iter().map(|r| if Fit::of(&r.interface) == fit { r.plainly() } else { r.clone() }).collect();
     let why = match bring_up(&as_kept, ask).await? {
-        Ok(()) => return Ok(Ok(())),
+        Ok(()) => {
+            // Kept for another country's rules: it serves in full by these.
+            for (radio, _) in radios.iter().zip(&as_kept).filter(|(radio, kept)| radio == kept) {
+                let _ = fs::remove_file(Fit::path(&radio.interface));
+            }
+            return Ok(Ok(()));
+        }
         Err(why) => why,
     };
     let plain: Vec<Radio> = radios.iter().map(Radio::plainly).collect();
@@ -691,7 +709,8 @@ async fn bring_up_or_plainly(radios: &[Radio], ask: &Ask<'_>) -> Result<Result<(
 }
 
 /// Has hostapd serve what is asked on `radios`, and tells whether every network of it came up; what
-/// hostapd refused otherwise. hostapd starts again only when its configuration changed or it doesn't run.
+/// hostapd refused otherwise. hostapd starts again only when its configuration changed, a radio is another
+/// than the one it started on, or it doesn't run.
 async fn bring_up(radios: &[Radio], ask: &Ask<'_>) -> Result<Result<(), String>, String> {
     let mut expected = Vec::new();
     let mut configs = Vec::new();
@@ -717,7 +736,9 @@ async fn bring_up(radios: &[Radio], ask: &Ask<'_>) -> Result<Result<(), String>,
         }
         configs.push(path);
     }
-    let args = format!("CONFIGS={}\n", configs.join(" "));
+    let sys = Path::new(crate::interfaces::SYSFS);
+    let links: Vec<String> = radios.iter().map(|r| link(sys, &r.interface)).collect();
+    let args = format!("CONFIGS={}\nLINKS={}\n", configs.join(" "), links.join(" "));
     changed |= fs::read_to_string(RADIOS).ok().as_ref() != Some(&args);
     fs::write(RADIOS, args).map_err(|e| e.to_string())?;
     let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
@@ -801,6 +822,21 @@ pub(super) async fn keep_hairpin(sys: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_radio_that_went_and_came_back_under_the_same_name_is_another_one() {
+        let sys = tempfile::tempdir().unwrap();
+        let interface = sys.path().join("class/net/wlx020000000001");
+        fs::create_dir_all(interface.join("phy80211")).unwrap();
+        fs::create_dir_all(sys.path().join("class/ieee80211/phy0")).unwrap();
+        fs::write(interface.join("ifindex"), "4\n").unwrap();
+        let before = there(sys.path());
+        assert_eq!(before, ["phy0", "wlx020000000001 (4)"]);
+        assert_eq!(there(sys.path()), before);
+
+        fs::write(interface.join("ifindex"), "7\n").unwrap();
+        assert_ne!(there(sys.path()), before);
+    }
+
     #[test]
     fn interface_combinations_use_the_ap_quota() {
         assert!(!simultaneous_aps("#{ managed } <= 4, #{ AP } <= 1"));
