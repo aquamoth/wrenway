@@ -13,8 +13,8 @@ const TABLET = '02:00:00:00:00:52'
 async function onGroup(testbed: Testbed, group: string): Promise<Page> {
   await testbed.start()
   await testbed.answering('access-point', '127.0.3.11', '02:00:00:00:00:22', 'attic-ap', 'Example AP-2')
+  await expect.poll(async () => (await testbed.get('/api/v1/wifi')).status, 'found during setup, the access point brings the Wi-Fi in').toBe(200)
   await testbed.activate()
-  await testbed.found('attic-ap')
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Family' }).click()
