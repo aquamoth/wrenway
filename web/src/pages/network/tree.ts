@@ -39,7 +39,7 @@
 import type { Likely } from '../../devices/icon'
 import type { Anomaly, Device, Infrastructure, Schemas, Wan } from '../../api/client'
 import { isShown } from '../../devices/shown'
-import { down, markOf, onlyPhone, PHONE_ICON, phoneState, type Marked, type Phone } from '../../wan/internet'
+import { down, markOf, onlyPhone, PHONE_ICON, phoneState, unconnected, type Marked, type Phone } from '../../wan/internet'
 
 export type Link = Schemas['Link']
 /** What an item is; `internet` is the map's own, on the router's WAN port; `phone` one on the router's USB (#507), which may be a device on its Wi-Fi too. */
@@ -59,10 +59,10 @@ export type Node = {
   online: boolean
   /** A device's access group, by id. */
   group?: string
-  /** On the router: its internet port has no internet, so the Internet's line is orange, though the home may be online over a phone (#507). */
+  /** On the router: its internet port has no internet, so the Internet's line is red, though the home may be online over a phone (#507). */
   internetDown?: boolean
-  /** On the router: how its Internet is drawn, once the appliance told of it. With mobile internet alone, the phone it comes over is the Internet's own (`via`), on its USB. */
-  internet?: { connection?: Marked; via?: string; usb?: number }
+  /** On the router: how its Internet is drawn, once the appliance told of it. With mobile internet alone, the phone it comes over is the Internet's own (`via`), on its USB. Null while the home has no internet connection: there is none to draw. */
+  internet?: { connection?: Marked; via?: string; usb?: number } | null
   /** One of the home's internet connections, the Internet itself or a phone that stands in for it: a globe, numbered once there are several (#507). */
   connection?: Marked
   /** On the Internet: the phone it comes over, where the home has no internet cable. */
@@ -111,6 +111,8 @@ export type Attach = {
   port?: number
   /** Its own port that leads back up to the parent: its uplink. */
   uplink?: number
+  /** One of the home's internet connections, which should have internet and has none: drawn red (#507). */
+  down?: boolean
   /** On the router's USB, not a port: a phone (#507), by a number no port has. */
   usb?: number
   /** On an access point's Wi-Fi, or the router's own, not a cable. */
@@ -242,12 +244,13 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
   if (wan) {
     root.internetDown = down(wan) || undefined
     const own = onlyPhone(wan)
-    root.internet = own ? { connection: markOf(wan, own), via: own.name, usb: usbOf(wan, own) } : { connection: markOf(wan) }
+    root.internet = unconnected(wan) ? null : own ? { connection: markOf(wan, own), via: own.name, usb: usbOf(wan, own) } : { connection: markOf(wan) }
     for (const phone of wan.status.mobile) {
       if (phone === own) continue
       const { text, hint } = phoneState(wan, phone)
       const attention = !!hint || undefined
-      root.children.push({ usb: usbOf(wan, phone), wifi: false, attention, item: { key: `phone:${phone.id}`, id: phone.id, kind: 'phone', name: phone.name, icon: PHONE_ICON, online: true, connection: markOf(wan, phone), state: text, attention, ports: [], children: [] } })
+      const connection = markOf(wan, phone)
+      root.children.push({ usb: usbOf(wan, phone), wifi: false, attention, down: connection?.broken || undefined, item: { key: `phone:${phone.id}`, id: phone.id, kind: 'phone', name: phone.name, icon: PHONE_ICON, online: true, connection, state: text, attention, ports: [], children: [] } })
     }
   }
   for (const node of nodes.values()) node.children = ordered(node.children)

@@ -18,8 +18,8 @@
 // Your network step draws the same map (setup/scan/ScanStep.tsx).
 //
 // A tap on the Internet opens its sheet, and one on a phone on the router's USB that phone's (#507,
-// ../../wan/). While the internet port has no internet, the Internet's line is orange; so is a phone's
-// that doesn't share its internet, while the home has none.
+// ../../wan/). While the internet port has no internet, the Internet's line is red; a phone's that
+// doesn't share its internet is orange while the home has none.
 //
 // Arrange, beside the funnel, lets the owner put the home's floor plans behind the map and drag items to
 // where they are (#419, ArrangeMap.tsx). Meanwhile Done and Cancel stand in its place: Done saves it all

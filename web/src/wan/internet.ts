@@ -28,27 +28,36 @@ const cableWorks = ({ status }: Wan) => !!status.lease && status.internet
 /** Whether the home has internet, over the cable or a phone. */
 export const online = (wan: Wan): boolean => !wan.status.checking && (cableWorks(wan) || !!phoneInUse(wan)?.internet)
 
+/** Whether the home has no internet connection: neither a port nor mobile internet is on, on purpose (`offline`) or because nobody chose yet. */
+export const unconnected = ({ spec, status }: Wan): boolean => !status.checking && spec.port == null && !spec.mobile
+
 /** Whether the home goes without internet on purpose: neither a port nor mobile internet is on. */
 export const offline = ({ spec }: Wan): boolean => spec.port == null && spec.mobile === false
 
 /** One of the home's internet connections: the cable in the internet port, or a phone that shares its internet. */
-export type Connection = { phone?: Phone; inUse: boolean }
+export type Connection = { phone?: Phone; inUse: boolean; broken: boolean }
 
 /** The home's internet connections, in the order it uses them: the one the owner chose, then those that stand in for it. */
 export function connections(wan: Wan): Connection[] {
-  const phones = wan.status.mobile.filter((p) => p.sharing && wan.spec.mobile !== false).map((phone) => ({ phone, inUse: phone.in_use && phone.internet }))
-  const cable = wan.spec.port != null ? [{ inUse: cableWorks(wan) && !phoneInUse(wan) }] : []
+  const phones = wan.status.mobile.filter((p) => p.sharing && wan.spec.mobile !== false).map((phone) => ({ phone, inUse: phone.in_use && phone.internet, broken: phone.in_use && !phone.internet }))
+  const cable = wan.spec.port != null ? [{ inUse: cableWorks(wan) && !phoneInUse(wan), broken: down(wan) }] : []
   return [...cable, ...phones]
 }
 
-/** A connection as it is marked: whether it is the one in use, and its number in the order once there are several. */
-export type Marked = { inUse: boolean; number?: number }
+/** A connection as it is marked: whether it is the one in use, or should be and has no internet, and its number in the order once there are several. */
+export type Marked = { inUse: boolean; broken: boolean; number?: number }
 
 /** How a connection is marked; `undefined` for a phone that is none. Without a `phone` it is the cable's. */
 export function markOf(wan: Wan, phone?: Phone): Marked | undefined {
   const all = connections(wan)
   const i = all.findIndex((c) => c.phone?.id === phone?.id)
-  return i < 0 ? undefined : { inUse: all[i].inUse, number: all.length > 1 ? i + 1 : undefined }
+  return i < 0 ? undefined : { inUse: all[i].inUse, broken: all[i].broken, number: all.length > 1 ? i + 1 : undefined }
+}
+
+/** Whether mobile internet, on, should have internet and has none: by the phone in use, or for want of one in a home without an internet cable. */
+export function mobileBroken(wan: Wan): boolean {
+  const used = phoneInUse(wan)
+  return used ? !used.internet : wan.spec.port == null && down(wan)
 }
 
 /** The phone that is the Internet itself in a home on mobile internet alone: the one in use, else the first that shares its internet. */

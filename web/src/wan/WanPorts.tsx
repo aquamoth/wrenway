@@ -8,8 +8,8 @@
 // spinner in place of its name until the appliance has answered (ui/send.ts). On the Internet's sheet,
 // on Ready and on Home (#488).
 //
-// Those that are on are outlined, green for the one in use and blue for the other, each with a globe and,
-// where both are on, its number in the order.
+// Those that are on are outlined, green for the one in use, red for one that should have internet and has
+// none, and blue for one that waits, each with a globe and, where both are on, its number in the order.
 import { useState, type ReactNode } from 'react'
 import { api, isUnreachable, type Schemas, type Wan } from '../api/client'
 import { IN_PLACE, write } from '../api/write'
@@ -18,7 +18,7 @@ import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { cx } from '../ui/cx'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
-import { INTERNET_ICON, markOf, MOBILE_ICON, phoneInUse } from './internet'
+import { down, INTERNET_ICON, markOf, MOBILE_ICON, mobileBroken, phoneInUse } from './internet'
 
 /** What asks for the internet port, wherever the appliance knows none of its ports as that one. */
 export const CHOOSE_PORT = 'Choose the port for the internet cable.'
@@ -56,11 +56,11 @@ export function WanPorts({ wan, labelledBy }: { wan: Wan; labelledBy: string }) 
     <>
       <div role="group" aria-labelledby={labelledBy} className="grid grid-cols-4 gap-x-2 gap-y-3">
         {wan.status.ports.map((p) => (
-          <Toggle key={p} label={`Port ${p}`} name={p} inUse={!!markOf(wan)?.inUse} number={both ? 1 : undefined} {...of(String(p), p === port, { port: p === port ? null : p })}>
+          <Toggle key={p} label={`Port ${p}`} name={p} inUse={!!markOf(wan)?.inUse} broken={down(wan)} number={both ? 1 : undefined} {...of(String(p), p === port, { port: p === port ? null : p })}>
             <span className="mt-auto mb-1 h-3 w-6 rounded-sm bg-current" />
           </Toggle>
         ))}
-        <Toggle label="Mobile internet" name="Mobile" inUse={!!phoneInUse(wan)?.internet} number={both ? 2 : undefined} {...of(MOBILE, mobile, { mobile: !mobile })}>
+        <Toggle label="Mobile internet" name="Mobile" inUse={!!phoneInUse(wan)?.internet} broken={mobileBroken(wan)} number={both ? 2 : undefined} {...of(MOBILE, mobile, { mobile: !mobile })}>
           <Icon name={MOBILE_ICON} fallback={MOBILE_ICON} size={28} />
         </Toggle>
       </div>
@@ -82,12 +82,14 @@ export function WanPorts({ wan, labelledBy }: { wan: Wan; labelledBy: string }) 
 }
 
 /** One of them: a port, drawn as its socket, or mobile internet as its signal, with its name under it. */
-function Toggle({ label, name, on, inUse, number, refused, why, pending, onToggle, children }: {
+function Toggle({ label, name, on, inUse, broken, number, refused, why, pending, onToggle, children }: {
   label: string
   name: ReactNode
   on: boolean
   /** Whether the internet goes over it now. */
   inUse: boolean
+  /** Whether it should have internet and has none. */
+  broken: boolean
   /** Its number in the order they are used, where there are two. */
   number: number | undefined
   refused: boolean
@@ -100,6 +102,7 @@ function Toggle({ label, name, on, inUse, number, refused, why, pending, onToggl
 }) {
   const look = !on ? { ring: 'ring-transparent', socket: 'border-slate-300 text-slate-700', text: 'text-slate-600' }
     : inUse ? { ring: 'ring-emerald-600', socket: 'border-emerald-600 bg-emerald-50 text-emerald-600', text: 'text-emerald-700', badge: 'bg-emerald-600' }
+    : broken ? { ring: 'ring-red-600', socket: 'border-red-600 bg-red-50 text-red-600', text: 'text-red-700', badge: 'bg-red-600' }
     : { ring: 'ring-blue-600', socket: 'border-blue-600 bg-blue-50 text-blue-600', text: 'text-blue-700', badge: 'bg-blue-600' }
   return (
     <button
@@ -107,7 +110,7 @@ function Toggle({ label, name, on, inUse, number, refused, why, pending, onToggl
       role="checkbox"
       aria-checked={on}
       aria-label={label}
-      aria-description={on ? [`Internet ${number ?? ''}`.trim(), inUse && 'in use'].filter(Boolean).join(', ') : undefined}
+      aria-description={on ? [`Internet ${number ?? ''}`.trim(), inUse && 'in use', !inUse && broken && 'no internet'].filter(Boolean).join(', ') : undefined}
       {...blocked(why)}
       aria-busy={pending || undefined}
       onClick={(e) => {

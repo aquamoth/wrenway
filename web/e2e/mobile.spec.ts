@@ -5,8 +5,8 @@ import type { Page } from '@playwright/test'
 import { PASSWORD, expect, test, type Testbed } from './testbed'
 
 const TABLET = '02:00:00:00:00:01'
-/** Orange, as what needs attention is drawn, green for the internet connection in use and blue for one that isn't (`ATTENTION`, `GREEN`, `BLUE` in src/pages/network/shapes.ts). */
-const [ORANGE, GREEN, BLUE] = ['#f97316', '#10b981', '#3b82f6']
+/** Orange, as what needs attention is drawn, and red for an internet connection with no internet, green for the one in use and blue for one that waits (`ATTENTION`, `RED`, `GREEN`, `BLUE` in src/pages/network/shapes.ts). */
+const [ORANGE, RED, GREEN, BLUE] = ['#f97316', '#ef4444', '#10b981', '#3b82f6']
 /** The core counts every 10 seconds. */
 const COUNTED = { timeout: 30_000 }
 
@@ -45,7 +45,8 @@ test('while the internet is down the home goes over a phone, which the map shows
   await expect(globes(page), 'a phone that shares nothing is no internet').toHaveCount(1)
 
   await testbed.sim('internet', '1', 'down')
-  await expect(lines(page, ORANGE), 'the internet’s and the phone’s').toHaveCount(2)
+  await expect(lines(page, RED), 'the internet’s').toHaveCount(1)
+  await expect(lines(page, ORANGE), 'the phone’s').toHaveCount(1)
   await onMap(page, 'Pixel 7a Not sharing').click()
   const phone = page.getByRole('dialog', { name: 'Pixel 7a' })
   await expect(phone.getByRole('alert')).toHaveText('Turn on USB tethering on Pixel 7a')
@@ -60,7 +61,8 @@ test('while the internet is down the home goes over a phone, which the map shows
   await expect(lines(page, GREEN), 'the phone’s').toHaveCount(1)
   await expect(globes(page)).toHaveCount(2)
   await expect(usb(page)).toHaveCount(1)
-  await expect(lines(page, ORANGE), 'the internet’s').toHaveCount(1)
+  await expect(lines(page, RED), 'the internet’s').toHaveCount(1)
+  await expect(lines(page, ORANGE)).toHaveCount(0)
   await page.screenshot({ path: test.info().outputPath('map.png') })
   await expect.poll(() => served(testbed)).toEqual({ ports: [2, 3, 4], internet: 101 })
 
@@ -72,7 +74,7 @@ test('while the internet is down the home goes over a phone, which the map shows
   await page.screenshot({ path: test.info().outputPath('internet.png'), animations: 'disabled' })
   const port = internet.getByRole('checkbox', { name: 'Port 1' })
   await expect(port).toBeChecked()
-  await expect(port).toHaveAccessibleDescription('Internet 1')
+  await expect(port).toHaveAccessibleDescription('Internet 1, no internet')
   await expect(modem(page)).toHaveAccessibleDescription('Internet 2, in use')
   await internet.getByLabel('Move open connections back').selectOption('After 5 minutes')
   await testbed.signIn()
@@ -135,8 +137,9 @@ test('the port and mobile internet are each turned on and off, and with neither 
   await page.screenshot({ path: test.info().outputPath('offline.png'), animations: 'disabled' })
   await expect.poll(() => served(testbed)).toEqual({ ports: [1, 2, 3, 4], internet: null })
   await page.keyboard.press('Escape')
-  await expect(onMap(page, 'Internet').getByLabel('Unknown')).toBeVisible()
-  await expect(lines(page, ORANGE)).toHaveCount(0)
+  await expect(onMap(page, 'Router')).toBeVisible()
+  await expect(onMap(page, 'Internet'), 'there is no internet to draw').toHaveCount(0)
+  await expect(page.locator('svg line')).toHaveCount(0)
   await expect(internet).toHaveCount(0)
   await page.screenshot({ path: test.info().outputPath('offline-map.png') })
   await tab(page, 'Home').click()
@@ -147,7 +150,10 @@ test('the port and mobile internet are each turned on and off, and with neither 
   await tab(page, 'Network').click()
   await expect(onMap(page, 'Pixel 7a Not used')).toBeVisible()
   expect((await served(testbed)).internet).toBeNull()
-  await onMap(page, 'Internet').click()
+  await onMap(page, 'Router').click()
+  await expect(page.getByRole('dialog', { name: 'Router' })).toBeVisible()
+  await page.screenshot({ path: test.info().outputPath('offline-router.png'), animations: 'disabled' })
+  await button(page, /^Internet No internet connection chosen/).click()
   await modem(page).click()
   await expect(internet).toContainText('Pixel 7a · Connected')
   await expect(modem(page)).toHaveAccessibleDescription('Internet, in use')
@@ -249,7 +255,7 @@ test('several phones on the router’s USB are one choice, each on the map, and 
   await expect(usb(page)).toHaveCount(0)
   await onMap(page, 'Internet').click()
   await expect(modem(page)).toBeChecked()
-  await expect(modem(page)).toHaveAccessibleDescription('Internet')
+  await expect(modem(page)).toHaveAccessibleDescription('Internet, no internet')
   await port.click()
   await expect(port).toBeChecked()
   await expect(modem(page)).toHaveAccessibleDescription('Internet 2')

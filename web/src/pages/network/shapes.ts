@@ -46,7 +46,9 @@ export function shapeOf(node: Node, root = node.kind === 'appliance'): Shape {
 export const ATTENTION = '#f97316'
 /** The way the home's internet goes now, and a port in use. */
 export const GREEN = '#10b981'
-/** An internet connection that isn't in use. */
+/** An internet connection that should have internet and has none. */
+export const RED = '#ef4444'
+/** An internet connection that waits. */
 export const BLUE = '#3b82f6'
 /** A Wi-Fi line, from an access point to what is on its Wi-Fi: solid, light blue. */
 export const WIFI = '#38bdf8'
@@ -54,10 +56,11 @@ export const WIFI = '#38bdf8'
 export const CABLE = '#94a3b8'
 
 /** An internet connection's colour, its line's and its number's. */
-export const connectionColour = (connection?: Marked) => (connection?.inUse ? GREEN : BLUE)
+export const connectionColour = (connection?: Marked) => (connection?.inUse ? GREEN : connection?.broken ? RED : BLUE)
 
-/** A line's colour: orange where an open anomaly is (a slow cable too), green for the internet connection in use and blue for one that isn't (#507), light blue on Wi-Fi, grey on a cable. */
+/** A line's colour: red for an internet connection that should have internet and has none, orange where an open anomaly is (a slow cable too), green for the internet connection in use and blue for one that waits (#507), light blue on Wi-Fi, grey on a cable. */
 export function lineColour(attach: Attach): string {
+  if (attach.down) return RED
   if (attach.attention) return ATTENTION
   const { connection, kind } = attach.item
   if (connection || kind === 'internet') return connectionColour(connection)

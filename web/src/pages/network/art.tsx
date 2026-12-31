@@ -21,7 +21,7 @@ import { Icon } from '../../icons/Icon'
 import { USB_ICON, type Marked } from '../../wan/internet'
 import { discOf } from './models'
 import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, markWidth, textWidth, type Iface, type Mark } from './scene'
-import { ATTENTION, cablePorts, connectionColour, GREEN, ICON, IFACE, shapeOf, WIFI, type Shape } from './shapes'
+import { ATTENTION, cablePorts, connectionColour, GREEN, ICON, IFACE, RED, shapeOf, WIFI, type Shape } from './shapes'
 import { speedSaid, speedText } from './speed'
 import type { Node } from './tree'
 import { WREN } from './wren'
@@ -119,7 +119,7 @@ export function HubArt({ node, shape, selected, ifaces }: { node: Node; shape: S
       <Pictogram node={node} r={r} />
       {ifaces.map((f) => (
         <g key={f.port} transform={`translate(${f.x},${f.y})`}>
-          <circle r={IFACE} fill={f.attention ? ATTENTION : GREEN} stroke="white" strokeWidth={1.2} />
+          <circle r={IFACE} fill={f.down ? RED : f.attention ? ATTENTION : GREEN} stroke="white" strokeWidth={1.2} />
           {f.usb && (
             <g color="white">
               <Icon name={USB_ICON} fallback={USB_ICON} size={12} x={-6} y={-6} />
@@ -232,7 +232,7 @@ function QuietMark({ mark, y }: { mark: Mark; y: number }) {
 function Globe({ connection, attention }: { connection?: Marked; attention?: boolean }) {
   return (
     <>
-      <circle r={ICON} fill="#e0f2fe" stroke={attention ? ATTENTION : WIFI} strokeWidth={attention ? 2.5 : 1} />
+      <circle r={ICON} fill="#e0f2fe" stroke={connection?.broken && attention ? RED : attention ? ATTENTION : WIFI} strokeWidth={attention ? 2.5 : 1} />
       <text y={7} textAnchor="middle" fontSize={20}>
         🌐
       </text>

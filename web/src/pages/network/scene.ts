@@ -7,7 +7,7 @@
 //   ends at its interface, or, where the appliance can't tell the port (or on Wi-Fi), at the rim
 //   facing the line; at a device, at its centre.
 // - **Lines.** As thick as the speed the cable runs at, by the focus's size where it runs; orange where
-//   an open anomaly is, green for the internet connection in use and blue for one that isn't (#507), Wi-Fi light blue, a cable grey; faded to an offline device,
+//   an open anomaly is, green for the internet connection in use, red for one with no internet and blue for one that waits (#507), Wi-Fi light blue, a cable grey; faded to an offline device,
 //   and greyed to a switch or an access point that waits for trust (`greyed`, #175). A device on the
 //   network in several places at once has a line from each (#256), keyed by `elsewhereKey`.
 // - **Badges.** A Wi-Fi device's signal and a slow cable's speed go on a free stretch of their line:
@@ -20,7 +20,7 @@ import { IFACE, ICON, isHub, lineColour, lineWidth, shapeOf, slotOf, type Shape 
 import type { Attach, Node } from './tree'
 
 /** An interface circle: a port in use, or the router's USB with a phone on it, on a hub's rim, from its centre at full size. */
-export type Iface = { port: number; usb: boolean; x: number; y: number; attention: boolean }
+export type Iface = { port: number; usb: boolean; x: number; y: number; attention: boolean; down: boolean }
 
 /** A box, from an item's centre at full size, or on screen. */
 export type Box = { x0: number; x1: number; y0: number; y1: number }
@@ -221,9 +221,10 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
       const s = screen.get(p.node.key)!
       const shape = shapes.get(p.node.key)!
       const r = shape.round
-      const portAttention = (port: number) => p.node.ports.some((q) => q.port === port && q.attention) || p.node.children.some((c) => slotOf(c) === port && !!c.attention) || (!!p.node.internetDown && (p.node.internet?.usb === port || p.node.ports.some((q) => q.port === port && q.wan)))
+      const portAttention = (port: number) => p.node.ports.some((q) => q.port === port && q.attention) || p.node.children.some((c) => slotOf(c) === port && !!c.attention)
+      const down = (port: number) => p.node.children.some((c) => slotOf(c) === port && !!c.down) || (!!p.node.internetDown && (p.node.internet?.usb === port || p.node.ports.some((q) => q.port === port && q.wan)))
       const usb = new Set([p.node.internet?.usb, ...p.node.children.map((c) => c.usb)])
-      const ifaces = r === undefined ? [] : [...(angles.get(p.node.key) ?? [])].map(([port, a]) => ({ port, usb: usb.has(port), x: Math.cos(a) * r, y: Math.sin(a) * r, attention: portAttention(port) }))
+      const ifaces = r === undefined ? [] : [...(angles.get(p.node.key) ?? [])].map(([port, a]) => ({ port, usb: usb.has(port), x: Math.cos(a) * r, y: Math.sin(a) * r, attention: portAttention(port), down: down(port) }))
       const isSelected = p.node.key === selected
       return { placed: p, at: s, shape, ifaces, selected: isSelected, labels: isSelected || s.scale >= 0.42 }
     })

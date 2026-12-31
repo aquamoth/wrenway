@@ -38,7 +38,8 @@
 // The router itself and an inferred switch are items of infrastructure too, worked out by the
 // appliance rather than set up by anyone, so their sheet has only their name, the router's port panel
 // or an inferred switch's links, the anomalies, and their details; the router's has the speed test of the
-// internet, and a row that shows the Settings tab (`onSettings`).
+// internet, a row that opens the Internet's sheet, the way to it while the map draws no Internet (#507), and
+// one that shows the Settings tab (`onSettings`).
 //
 // On the Network tab a name at the other end of a cable follows it (`follow`, ./follow.ts), and the
 // panel opens on the port it arrived on (`port`).
@@ -76,6 +77,9 @@ import { Trust } from './Trust'
 import { Upgrade, useNewerFirmware } from './Upgrade'
 import { WifiClients } from './WifiClients'
 import { Address } from '../ui/CopyButton'
+import { cx } from '../ui/cx'
+import { internetState } from '../wan/internet'
+import { InternetSheet } from '../wan/InternetSheet'
 
 /** Changes what is set for it; resolves `false` when the appliance refused. */
 async function change(item: Infrastructure, spec: Schemas['InfrastructureSpecPatch']): Promise<boolean> {
@@ -202,6 +206,9 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
     onClose()
     if (onSettings) setTimeout(onSettings, SLIDE_AWAY)
   }
+  const openSheet = useOpenSheet()
+  const wan = useLive('wans')?.[0]
+  const internet = wan && internetState(wan)
   const inferred = item.spec.kind === 'inferred_switch'
   const unusable = useSystem()?.wifi_unusable && item.spec.kind === 'appliance'
   const rows: [string, ReactNode][] = []
@@ -215,6 +222,15 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
       </div>
       {hasPanel(item) && <PortPanel item={item} initial={port} follow={follow} />}
       <ItemAnomalies item={item} />
+      {onSettings && internet && (
+        <button type="button" onClick={() => openSheet((sheet) => <InternetSheet daily {...sheet} />)} className="mt-6 flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50">
+          <span className="min-w-0 flex-1 py-2">
+            <span className="block font-medium">Internet</span>
+            <span className={cx('block truncate text-sm', internet.color)}>{internet.text}</span>
+          </span>
+          <span className="text-xl text-slate-300" aria-hidden="true">›</span>
+        </button>
+      )}
       {!hasPanel(item) && <ItemLinks item={item} follow={follow} />}
       {rows.length > 0 && <DetailList rows={rows} />}
       {unusable && <p className="mt-4 px-1 text-sm text-slate-600">{UNUSABLE}</p>}
