@@ -60,10 +60,11 @@ use jiff::{SignedDuration, Zoned};
 use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Radius, RateLimits, Reachability};
 
 use crate::{
+    mobile,
     observations::{Ports, Readings, SeenDevice, SeenInfrastructure},
     open_door::Door,
     recovery,
-    state::{DeviceId, State},
+    state::{DeviceId, Internet, State},
     wan_pick::{self, Wan},
 };
 
@@ -150,7 +151,7 @@ pub fn desired(
         name_filters: std::sync::Arc::default(),
         // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
         reachability: Reachability {
-            sharing: ports.phone_in_use().and_then(|phone| phone.home_address.clone()).into_iter().collect(),
+            sharing: sharing(state, ports),
             ..admitting(
                 activating(
                     reachability(
@@ -173,6 +174,14 @@ pub fn desired(
     }
 }
 
+/// The hardware addresses at home of the phones the box has its internet from, or tries during an outage:
+/// such a phone gets none of the box's own, or it would share that, and is taken off the home's Wi-Fi.
+fn sharing(state: &State, ports: &Ports) -> Vec<String> {
+    let tried = mobile::checked(state, ports);
+    let shares = |number: u32| ports.line.phone == Some(number) || tried.contains(&number);
+    ports.phones.iter().filter(|phone| shares(phone.number)).filter_map(|phone| phone.home_address.clone()).collect()
+}
+
 /// The WAN port: the one the owner set by hand, whatever the ports see; until then, the one the WAN
 /// pick chose from the leases (`None` while nobody can tell what the ports see). `None`: no WAN.
 ///
@@ -187,7 +196,11 @@ pub fn wan_port(state: &State, ports: Option<&Ports>) -> Option<u32> {
 
 /// The WAN, as [`wan_port`] tells the port, or mobile internet alone (#507).
 pub fn wan(state: &State, ports: Option<&Ports>) -> Option<Wan> {
-    let chosen = if state.wan_mobile { Some(Wan::Mobile) } else { state.wan_port.map(Wan::Port) };
+    let chosen = state.internet().map(|internet| match internet {
+        Internet::Port(port) => Wan::Port(port),
+        // Without internet the ports are the home's, and a phone is used, as with mobile internet.
+        Internet::Mobile | Internet::Offline => Wan::Mobile,
+    });
     if state.activated {
         return chosen;
     }
@@ -204,12 +217,16 @@ pub fn line(state: &State, ports: Option<&Ports>) -> Option<u32> {
 /// (#488). It then serves only the ports its owner is on ([`dhcp`]), until someone sets the WAN.
 /// Always `false` before Activate, when the appliance is still looking for it.
 pub fn internet_port_unknown(state: &State, ports: &Ports) -> bool {
-    state.activated && !state.wan_mobile && !state.wan_port.is_some_and(|wan| ports.all.contains(&wan))
+    let known = match state.internet() {
+        Some(Internet::Port(wan)) => ports.all.contains(&wan),
+        other => other.is_some(),
+    };
+    state.activated && !known
 }
 
 /// The port setup waits for the internet of, while it goes by a phone's ([`wan_pick::waiting`]).
 pub fn waiting(state: &State, ports: &Ports) -> Option<u32> {
-    let picks = !state.activated && !state.wan_mobile && state.wan_port.is_none();
+    let picks = !state.activated && state.internet().is_none();
     picks.then(|| wan_pick::waiting(ports)).flatten()
 }
 

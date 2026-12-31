@@ -5,7 +5,7 @@
 use std::time::{Duration, Instant};
 
 use wrenway_behaviour::{Core, Flow, INTERNET, PHONE, PHONE_LEASES, Testbed, everyone_at_home};
-use wrenway_hal::{Dhcp, Hal, MOBILE_FROM, MobileConnection, Networks, Reachability};
+use wrenway_hal::{Dhcp, GroupRateLimit, Hal, MOBILE_FROM, MobileConnection, Networks, RateLimits, Reachability};
 
 use crate::networks::{LAN, lease_on, networks, no_lease_on};
 
@@ -100,6 +100,41 @@ async fn the_home_goes_over_to_the_phone_and_back_and_what_it_leaves_behind_is_e
     no_lease_on(&core, MOBILE_FROM, since).await;
 }
 
+/// A limit on uploads holds on what is still open on the phone while the home is back on the wire.
+#[tokio::test]
+async fn an_upload_limit_holds_on_the_phone_the_home_is_leaving_too() {
+    // At 200 kbit/s, some 25 kB a second, it takes four.
+    let video = "x".repeat(100_000);
+    let limits = |upload_kbps| RateLimits {
+        groups: vec![GroupRateLimit {
+            id: "home".into(),
+            devices: vec![TABLET.into()],
+            download_kbps: None,
+            upload_kbps,
+        }],
+    };
+    let bed = Testbed::start().await;
+    bed.plug_isp(1).await;
+    let tablet = bed.plug_client(2, "tablet", TABLET, "192.168.37.10/24", LAN).await;
+    let core = the_box(&bed).await;
+    lease_on(&core, 1, 0).await;
+    bed.plug_phone().await;
+    let mobile = lease_on(&core, MOBILE_FROM, 0).await;
+    core.apply_networks(on(MOBILE_FROM, None)).await.unwrap();
+    let mut camera = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
+    let answer = Ok(format!("{video} from {}", mobile.address));
+    assert!(camera.exchange(&video).await == answer, "without a limit it is there at once");
+
+    core.apply_networks(on(1, Some(MOBILE_FROM))).await.unwrap();
+    assert!(camera.exchange(&video).await == answer, "and it goes on over the phone");
+    core.apply_rate_limits(limits(Some(200))).await.expect("the rate limits area converges");
+
+    assert_eq!(camera.exchange(&video).await.err().as_deref(), Some("no answer within 2 s"));
+    tokio::time::sleep(Duration::from_secs(4)).await;
+    assert!(camera.exchange("more").await == answer, "it got there in its own time, over the phone");
+    core.apply_networks(on(1, None)).await.expect("the phone is left, with no limits of its own");
+}
+
 #[tokio::test]
 async fn a_phone_that_shares_the_homes_own_wifi_is_told_and_then_gets_no_internet_from_the_box() {
     let bed = Testbed::start().await;
@@ -111,11 +146,12 @@ async fn a_phone_that_shares_the_homes_own_wifi_is_told_and_then_gets_no_interne
     bed.plug_phone_that_is_at_home(&phone).await;
     lease_on(&core, MOBILE_FROM, 0).await;
 
-    core.apply_networks(on(MOBILE_FROM, None)).await.unwrap();
+    // It is tried, as another phone during an outage is.
+    core.apply_networks(Networks { checked: vec![MOBILE_FROM], ..on(1, None) }).await.unwrap();
     let told = phone_that(&core, 0, |phone| phone.home_address.is_some()).await;
     assert_eq!(told.home_address.as_deref(), Some(PHONE_AT_HOME));
 
-    // Back on the wire, to tell what the phone gets from what the box has.
+    // Tried no more, to tell what the phone gets from what the box has.
     core.apply_networks(on(1, None)).await.unwrap();
     let internet = format!("{INTERNET}:7");
     assert!(bed.connect(&phone, &internet).await.exchange("before").await.is_ok());

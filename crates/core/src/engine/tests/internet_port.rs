@@ -59,6 +59,22 @@ async fn once_the_owner_sets_the_wan_every_other_port_is_served() {
 }
 
 #[tokio::test]
+async fn without_internet_on_purpose_every_port_is_the_homes_before_activate_and_after() {
+    let (engine, mock) = engine_with_password().await;
+    engine.observed(upstream(1, 5, None, false)).await.unwrap();
+    let offline = WanSpecPatch { offline: Some(true), ..WanSpecPatch::default() };
+    engine.update_wan(&WanId::first(), &offline, None, None).await.unwrap();
+    assert_eq!(wan_port(&mock), None, "the lease on port 1 makes it no internet port any more");
+
+    engine.observed(quiet(1)).await.unwrap();
+    engine.activate(root_on_the_web()).await.unwrap();
+
+    let state = engine.store().state().unwrap();
+    assert_eq!((state.internet(), state.wan_mobile), (Some(crate::state::Internet::Offline), false));
+    assert_eq!((wan_port(&mock), dhcp_ports(&mock)), (None, vec![1, 2, 3, 4]));
+}
+
+#[tokio::test]
 async fn the_port_of_a_box_with_one_port_and_a_radio_is_the_wan_from_activate_on_though_nothing_answers_there() {
     let engine = Engine::new(SqliteStore::open_in_memory().unwrap());
     let mock = MockHal::new();

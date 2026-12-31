@@ -242,11 +242,6 @@ impl Ports {
         heard_over(&self.heard_before, now)
     }
 
-    /// The phone the home's internet goes over now, when it does.
-    pub fn phone_in_use(&self) -> Option<&MobileConnection> {
-        self.phones.iter().find(|phone| Some(phone.number) == self.line.phone)
-    }
-
     /// What the ports and the phones see upstream together: the subnets that are taken there.
     pub fn all_leases(&self) -> PortLeases {
         self.leases.iter().chain(&self.phone_leases).map(|(number, lease)| (*number, lease.clone())).collect()

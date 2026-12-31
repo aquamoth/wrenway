@@ -1,4 +1,5 @@
-//! Whether the phone whose mobile internet the box uses is on the home's own network too (#507).
+//! Whether a phone whose mobile internet the box uses, or tries during an outage, is on the home's own
+//! network too (#507).
 //!
 //! A phone on Wi-Fi shares that, not its mobile data. When the Wi-Fi is the home's own, the box would get
 //! its internet from itself. The box can't ask the phone, so it sends a small packet out through it, to an
@@ -19,7 +20,7 @@ pub const TO: (Ipv4Addr, u16) = (Ipv4Addr::new(192, 0, 2, 1), 9);
 /// phone once more.
 pub const HOPS: u32 = 4;
 
-/// What the packet starts with; a number of this run follows.
+/// What the packet starts with; a number of this run and the phone's line follow.
 const MAGIC: &[u8] = b"wrenway:at-home:";
 
 /// Lets in the packets to [`TO`]: IPv4 UDP, no fragment but the first.
@@ -39,17 +40,18 @@ pub const FILTER: [Instruction; 13] = [
     (RET, 0, 0, 0),
 ];
 
-/// The packet's payload, for the run's number `run`.
-pub fn payload(run: u64) -> Vec<u8> {
-    [MAGIC, &run.to_be_bytes()].concat()
+/// The packet's payload, for the run's number `run`, sent through the phone of `line`.
+pub fn payload(run: u64, line: u32) -> Vec<u8> {
+    [MAGIC, &run.to_be_bytes(), &line.to_be_bytes()].concat()
 }
 
-/// Who sent `frame`, when it is the packet of the run `run`.
-pub fn sender(frame: &[u8], run: u64) -> Option<HardwareAddress> {
+/// Who sent `frame`, and the line it went out through, when it is a packet of the run `run`.
+pub fn sender(frame: &[u8], run: u64) -> Option<(HardwareAddress, u32)> {
     let header = usize::from(frame.get(14)? & 0x0f) * 4;
     let sent = frame.get(14 + header + 8..)?;
     let from = HardwareAddress(frame.get(6..12)?.try_into().ok()?);
-    sent.starts_with(&payload(run)).then_some(from)
+    let line = sent.get(MAGIC.len() + 8..)?.first_chunk().copied().map(u32::from_be_bytes)?;
+    sent.starts_with(&payload(run, line)).then_some((from, line))
 }
 
 #[cfg(test)]
@@ -74,9 +76,9 @@ mod tests {
 
     #[test]
     fn the_packet_that_comes_back_names_the_phone() {
-        let back = frame(TO.0, TO.1, &payload(7));
+        let back = frame(TO.0, TO.1, &payload(7, 102));
 
-        assert_eq!(sender(&back, 7), Some("02:00:00:00:00:09".parse().unwrap()));
+        assert_eq!(sender(&back, 7), Some(("02:00:00:00:00:09".parse().unwrap(), 102)));
         assert_eq!(sender(&back, 8), None, "another run's");
         assert_eq!(sender(&frame(TO.0, TO.1, b"hello"), 7), None);
         assert_eq!(sender(&back[..20], 7), None);
@@ -84,8 +86,8 @@ mod tests {
 
     #[test]
     fn only_packets_to_where_it_goes_wake_the_hal() {
-        assert!(passes(frame(TO.0, TO.1, &payload(7))));
-        assert!(!passes(frame(TO.0, 53, &payload(7))));
-        assert!(!passes(frame(Ipv4Addr::new(192, 0, 2, 2), TO.1, &payload(7))));
+        assert!(passes(frame(TO.0, TO.1, &payload(7, 101))));
+        assert!(!passes(frame(TO.0, 53, &payload(7, 101))));
+        assert!(!passes(frame(Ipv4Addr::new(192, 0, 2, 2), TO.1, &payload(7, 101))));
     }
 }

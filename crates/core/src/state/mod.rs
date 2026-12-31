@@ -44,7 +44,7 @@ pub use schedules::{
 };
 pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open, steps};
 pub use time_zone::{TimeZoneSpec, TimeZoneSpecPatch, check_time_zone, time_zones};
-pub use wans::{EndMobileAfter, WanSpecPatch};
+pub use wans::{EndMobileAfter, Internet, WanSpecPatch};
 pub use wifi::{MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, WifiSpec, WifiSpecPatch};
 
 use std::collections::BTreeMap;
@@ -77,6 +77,10 @@ pub struct State {
     /// to the home: `wan_port` is then `None`. Left out of the document while it isn't.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub wan_mobile: bool,
+    /// Whether the home goes without internet on purpose: every port belongs to the home then too, and
+    /// `wan_port` and `wan_mobile` name nothing. Left out of the document while it doesn't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wan_offline: bool,
     /// When what is open on a phone's mobile internet is ended once the internet cable works again.
     #[serde(default, skip_serializing_if = "EndMobileAfter::is_default")]
     pub end_mobile_after: EndMobileAfter,

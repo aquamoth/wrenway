@@ -12,7 +12,8 @@
 //!   Neither the `inet` table's forward nor postrouting hook can: the hardware address isn't known
 //!   there yet. Only what the bridge itself sends passes there, so traffic between served ports is
 //!   never shaped.
-//! - **Upload** is shaped on the WAN port: the `inet` table's `throttle_up` chain marks each packet
+//! - **Upload** is shaped on the WAN port, and on the line the box is leaving for as long as anything is
+//!   still open there (#507), a class on each: the `inet` table's `throttle_up` chain marks each packet
 //!   from the LAN with the device's mark by its source hardware address (`meta mark set ether saddr
 //!   map @throttled_up`), and an `fw` filter per device sends that mark to its class. The mark
 //!   survives NAT.
@@ -77,7 +78,7 @@ pub struct Throttle {
 /// The HTB on each interface the HAL shapes, and the HAL's other interfaces, which carry none.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Shaping {
-    /// Each shaped interface, by name: the LAN bridge, and the WAN port when there is one.
+    /// Each shaped interface, by name: the LAN bridge, and the lines out when there are any.
     pub shapers: BTreeMap<String, Shaper>,
     /// The ports' other interfaces: an HTB the HAL left there (on a WAN port since moved) goes.
     pub unshaped: BTreeSet<String>,
@@ -133,18 +134,19 @@ pub fn class_id(class: u16) -> String {
     format!("{MAJOR:x}:{class:x}")
 }
 
-/// The HTB on the LAN bridge (download) and on `wan`, the WAN port's interface now (upload), for
-/// `throttled`; every other interface in `ports` (the ports' interfaces now) carries none.
-pub fn shaping(throttled: &Throttled, wan: Option<&str>, ports: &[&str]) -> Shaping {
+/// The HTB on the LAN bridge (download) and on each of `out`, the interfaces now of the WAN port and the
+/// line the box is leaving (upload), for `throttled`; every other interface in `ports` (the ports'
+/// interfaces now) carries none.
+pub fn shaping(throttled: &Throttled, out: &[&str], ports: &[&str]) -> Shaping {
     let classes = |limit: fn(&Throttle) -> Option<u32>| {
         throttled.devices.values().filter_map(|t| Some((t.class, limit(t)?))).collect()
     };
     let mut shapers =
         BTreeMap::from([(BRIDGE.to_string(), Shaper { classes: classes(|t| t.download_kbps), marked: false })]);
-    if let Some(wan) = wan {
-        shapers.insert(wan.to_string(), Shaper { classes: classes(|t| t.upload_kbps), marked: true });
+    for line in out {
+        shapers.insert(line.to_string(), Shaper { classes: classes(|t| t.upload_kbps), marked: true });
     }
-    let unshaped = ports.iter().filter(|p| Some(**p) != wan).map(|p| p.to_string()).collect();
+    let unshaped = ports.iter().filter(|p| !out.contains(p)).map(|p| p.to_string()).collect();
     Shaping { shapers, unshaped }
 }
 
@@ -342,15 +344,16 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_bridge_shapes_the_download_and_the_wan_the_upload_by_mark_and_no_other_port_anything() {
+    fn the_bridge_shapes_the_download_and_each_line_out_the_upload_by_mark_and_no_other_port_anything() {
         let throttled = throttled(&rate_limits()).unwrap();
         let class = |address: &str| throttled.devices[address].class;
 
-        let shaping = shaping(&throttled, Some("wp1"), &["wp1", "wp2", "wp3"]);
+        let shaping = shaping(&throttled, &["wp1", "usb0"], &["wp1", "wp2", "wp3", "usb0"]);
 
         let both = |rate| BTreeMap::from([(class("02:00:00:00:00:21"), rate), (class("02:00:00:00:00:22"), rate)]);
         assert_eq!(shaping.shapers["lan"], Shaper { classes: both(2000), marked: false });
         assert_eq!(shaping.shapers["wp1"], Shaper { classes: both(1000), marked: true });
+        assert_eq!(shaping.shapers["usb0"], shaping.shapers["wp1"], "the line being left, as the one in use");
         assert_eq!(shaping.unshaped, ["wp2".to_string(), "wp3".to_string()].into());
     }
 
@@ -363,7 +366,7 @@ pub(crate) mod tests {
         let class = |address: &str| throttled.devices[address].class;
         let (both, up_alone) = (class("02:00:00:00:00:21"), class("02:00:00:00:00:31"));
 
-        let shaping = shaping(&throttled, Some("wp1"), &["wp1"]);
+        let shaping = shaping(&throttled, &["wp1"], &["wp1"]);
         let mut rules = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
         firewall(&mut rules, &throttled, &LanSide::default());
 
@@ -379,7 +382,7 @@ pub(crate) mod tests {
 
     #[test]
     fn with_no_wan_only_the_download_is_shaped_and_with_nobody_throttled_no_class_is_left() {
-        let shaping = shaping(&Throttled::default(), None, &["wp1", "wp2"]);
+        let shaping = shaping(&Throttled::default(), &[], &["wp1", "wp2"]);
 
         assert_eq!(shaping.shapers.keys().collect::<Vec<_>>(), ["lan"]);
         assert!(shaping.shapers["lan"].classes.is_empty());

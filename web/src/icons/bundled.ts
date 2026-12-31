@@ -5,7 +5,7 @@
 // (web/tabler.ts). Its imports name their files whole, since the build reads it too.
 import { DEVICE_ICON, KIND_ICONS, LIKELY_DEVICE_ICONS, OS_ICONS } from '../devices/icon.ts'
 import { CONNECTION_ICONS, LIKELY_GROUP_ICONS, LOOK_ICONS } from '../groups/look.ts'
-import { INTERNET_ICON, MOBILE_ICON, PHONE_ICON, USB_ICON } from '../wan/internet.ts'
+import { INTERNET_ICON, MOBILE_ICON, OFFLINE_ICON, PHONE_ICON, USB_ICON } from '../wan/internet.ts'
 import { tablerIcon, UPLOAD_ICON } from './name.ts'
 
-export const BUNDLED = [...new Set([DEVICE_ICON, ...Object.values(OS_ICONS), ...Object.values(KIND_ICONS), ...LOOK_ICONS, ...Object.values(CONNECTION_ICONS), ...LIKELY_DEVICE_ICONS, ...LIKELY_GROUP_ICONS, PHONE_ICON, MOBILE_ICON, INTERNET_ICON, USB_ICON, UPLOAD_ICON].map((name) => tablerIcon(name) ?? name))]
+export const BUNDLED = [...new Set([DEVICE_ICON, ...Object.values(OS_ICONS), ...Object.values(KIND_ICONS), ...LOOK_ICONS, ...Object.values(CONNECTION_ICONS), ...LIKELY_DEVICE_ICONS, ...LIKELY_GROUP_ICONS, PHONE_ICON, MOBILE_ICON, INTERNET_ICON, OFFLINE_ICON, USB_ICON, UPLOAD_ICON].map((name) => tablerIcon(name) ?? name))]

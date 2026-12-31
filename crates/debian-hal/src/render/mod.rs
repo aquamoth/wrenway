@@ -170,7 +170,7 @@ pub struct Bridge {
 
 /// A routing rule: from any source, at `priority`, look up `table`, ignoring routes whose prefix
 /// is no longer than `suppress_prefixlength` when it is set. With `oif`, it matches only the box's
-/// own sockets bound to that interface; with `mark`, only packets with that mark.
+/// own sockets bound to that interface; with `mark`, only packets with that bit among their marks.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rule {
     pub priority: u32,
@@ -195,7 +195,7 @@ impl std::fmt::Display for Rule {
             write!(f, "oif {oif} ")?;
         }
         if let Some(mark) = self.mark {
-            write!(f, "fwmark {mark:#x} ")?;
+            write!(f, "fwmark {mark:#x}/{mark:#x} ")?;
         }
         write!(f, "lookup {}", self.table)?;
         match self.suppress_prefixlength {
@@ -355,11 +355,11 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         rules.insert(Rule::lookup(WAN_PICK, TABLES + wan));
     }
     let leaving = networks.leaving.filter(|line| Some(*line) != networks.wan).and_then(|line| {
-        let name = ports.iter().find(|p| p.number == line)?.name.clone()?;
-        Some((line, name, *desired.leased.get(&line)?))
+        let port = ports.iter().find(|p| p.number == line)?;
+        Some((port, port.name.clone()?, *desired.leased.get(&line)?))
     });
-    if let Some((line, ..)) = &leaving {
-        rules.insert(Rule { mark: Some(nftables::LEAVING_MARK), ..Rule::lookup(LEAVING, TABLES + line) });
+    if let Some((port, ..)) = &leaving {
+        rules.insert(Rule { mark: Some(nftables::LEAVING_MARK), ..Rule::lookup(LEAVING, TABLES + port.number) });
     }
     // By name, so a rule stays while its port's NIC is gone, and holds for the NIC when it is back.
     for port in ports.iter().filter(|p| !served(p)) {
@@ -371,15 +371,16 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         }
     }
 
-    // The WAN's interface by name, for the rules that match it by name; and the one there now, which
-    // shaping needs.
+    // The WAN's interface by name, for the rules that match it by name; and the ones there now, of it and
+    // of the line being left, which shaping needs.
     let lines = nftables::Lines {
         wan: wan.and_then(|p| p.name.clone()),
-        leaving: leaving.map(|(_, name, address)| (name, address)),
+        leaving: leaving.as_ref().map(|(_, name, address)| (name.clone(), *address)),
         left: desired.left.clone(),
         changes: ports.iter().any(|p| p.number >= wrenway_hal::MOBILE_FROM),
     };
-    let wan_interface = wan.and_then(|p| p.interface.as_deref());
+    let lines_out: Vec<&str> =
+        wan.into_iter().chain(leaving.map(|(port, ..)| port)).filter_map(|p| p.interface.as_deref()).collect();
     let throttled = desired.rate_limits.as_ref().map(rate_limits::throttled).transpose()?;
     let firewall = match &desired.reachability {
         Some(reachability) => {
@@ -431,7 +432,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         },
         rules,
         firewall,
-        shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
+        shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, &lines_out, &interfaces)),
         dnsmasq: dnsmasq::config(&lan, &groups, &vlans, newcomers, leases, dnsmasq::Quiet::of(&desired.dhcp)),
         dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
         sysctls: sysctls(ports, &lan_side, reachable_for_ms),
@@ -623,8 +624,21 @@ pub(crate) mod tests {
 
         let os = render(&desired, &ports_and_a_phone()).unwrap();
 
-        assert_eq!(rules(&os)[0], "priority 999: fwmark 0x40000 lookup 201");
+        assert_eq!(rules(&os)[0], "priority 999: fwmark 0x40000/0x40000 lookup 201");
         assert!(!rules(&unknown).iter().any(|r| r.contains("fwmark")));
+    }
+
+    #[test]
+    fn an_upload_limit_holds_on_the_line_being_left_as_on_the_one_in_use() {
+        let mut desired = Desired { rate_limits: Some(Default::default()), ..desired(Some(1), &[2, 3]) };
+        let shaped = |desired: &Desired| {
+            let shaping = render(desired, &ports_and_a_phone()).unwrap().shaping.unwrap();
+            shaping.shapers.into_iter().filter(|(_, shaper)| shaper.marked).map(|(line, _)| line).collect::<Vec<_>>()
+        };
+        assert_eq!(shaped(&desired), ["wp1"]);
+        desired.networks.leaving = Some(101);
+        desired.leased = [(101, "192.0.2.150".parse().unwrap())].into();
+        assert_eq!(shaped(&desired), ["usb0", "wp1"]);
     }
 
     #[test]

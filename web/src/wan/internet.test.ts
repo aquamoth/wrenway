@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Wan } from '../api/client'
-import { down, GREY, internetState, markOf, online, phoneState, trouble, type Phone } from './internet'
+import { down, GREY, internetState, markOf, online, phoneState, reached, trouble, type Phone } from './internet'
 
 const phone = (more: Partial<Phone> = {}): Phone => ({ id: 'EXAMPLE0001', name: 'Pixel 7a', sharing: false, in_use: false, internet: false, lease: null, ...more })
 const used = phone({ sharing: true, in_use: true, internet: true })
@@ -9,7 +9,7 @@ const used = phone({ sharing: true, in_use: true, internet: true })
 function wan(cable: 'works' | 'fails' | 'none', mobile: Phone[] = [], spec: Partial<Wan['spec']> = {}): Wan {
   return {
     id: '1',
-    spec: { port: 1, mobile: false, end_mobile_after: 'one_minute', ...spec },
+    spec: { port: 1, mobile: false, offline: false, end_mobile_after: 'one_minute', ...spec },
     status: { checking: false, lease: cable === 'none' ? null : { address: '198.51.100.102', gateway: null }, internet: cable === 'works', ports: [1, 2], other_routers: [], held_addresses: [], vlan_servers: [], mobile },
   }
 }
@@ -39,6 +39,18 @@ describe('the internet, over the cable or a phone', () => {
     expect(down(wan('none', [used], modem))).toBe(false)
     expect(trouble(wan('none', [], modem))).toBe('Plug in the mobile modem')
     expect(trouble(wan('none', [phone()], modem))).toBe('Turn on USB tethering on Pixel 7a')
+  })
+
+  it('is no trouble in a home that goes without, and a phone is used there all the same', () => {
+    const offline = { port: null, offline: true }
+    for (const w of [wan('none', [], offline), wan('none', [phone()], offline)]) {
+      expect([online(w), down(w), reached(w), trouble(w)]).toEqual([false, false, undefined, undefined])
+      expect(internetState(w)).toEqual({ text: 'No internet, as you chose', color: GREY })
+    }
+    expect(phoneState(wan('none', [phone()], offline), phone())).toEqual({ text: 'Not sharing', color: GREY })
+    const shared = wan('none', [used], offline)
+    expect([reached(shared), internetState(shared).text]).toEqual([true, 'Pixel 7a · Connected'])
+    expect(markOf(shared, used)).toEqual({ inUse: true, number: undefined })
   })
 
   it('isn’t known to be down while the router checks, or knows no internet port', () => {

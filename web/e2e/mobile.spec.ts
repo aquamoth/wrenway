@@ -103,6 +103,48 @@ test('while the internet is down the home goes over a phone, which the map shows
   await expect(map(page).getByRole('button', { name: /^Pixel 7a/ })).toHaveCount(0)
 })
 
+test('a home can go without internet, which is asked about first and is no trouble from then on', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await tab(page, 'Network').click()
+  await onMap(page, 'Internet').click()
+  const internet = page.getByRole('dialog', { name: 'Internet' })
+  const none = internet.getByRole('radio', { name: 'No internet' })
+  const asked = page.getByRole('alertdialog', { name: 'Go without internet?' })
+
+  await none.click()
+  await expect(asked).toContainText('Nothing at home reaches the internet until you choose a port or Mobile again.')
+  await page.screenshot({ path: test.info().outputPath('asked.png'), animations: 'disabled' })
+  await asked.getByRole('button', { name: 'Cancel' }).click()
+  await expect(internet.getByRole('radio', { name: 'Port 1' })).toBeChecked()
+
+  await none.click()
+  await asked.getByRole('button', { name: 'Go without' }).click()
+  await expect(none).toBeChecked()
+  await expect(internet).toContainText('No internet, as you chose')
+  await expect(internet.getByRole('alert')).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('offline.png'), animations: 'disabled' })
+  await expect.poll(() => served(testbed)).toEqual({ ports: [1, 2, 3, 4], internet: null })
+  await page.keyboard.press('Escape')
+  await expect(onMap(page, 'Internet').getByLabel('Unknown')).toBeVisible()
+  await expect(lines(page, ORANGE)).toHaveCount(0)
+  await page.screenshot({ path: test.info().outputPath('offline-map.png') })
+  await tab(page, 'Home').click()
+  await expect(card(page)).toHaveCount(0)
+
+  // Plugged in, a phone's internet is used all the same.
+  await testbed.sim('phone', 'Pixel 7a', '--shares')
+  await expect.poll(async () => (await served(testbed)).internet).toBe(101)
+  await tab(page, 'Network').click()
+  await onMap(page, 'Internet Pixel 7a').click()
+  await expect(internet).toContainText('Pixel 7a · Connected')
+  await internet.getByRole('radio', { name: 'Port 1' }).click()
+  await expect.poll(() => served(testbed)).toEqual({ ports: [2, 3, 4], internet: 1 })
+})
+
 test('a home with no internet cable is set up on a phone, and every port is its own', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('lease', TABLET, '--hostname', 'tablet', '--port', '2')

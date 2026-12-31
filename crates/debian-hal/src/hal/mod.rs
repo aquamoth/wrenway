@@ -188,18 +188,16 @@ pub struct DebianHal {
     factory: Arc<factory::Factory>,
 }
 
-/// What the networks area says of the phones: which one is the line in use, and which get the internet
-/// check, that one among them.
+/// What the networks area says of the phones: which get the internet check, the one in use among them.
 #[derive(Debug, Default)]
 struct AskedOfPhones {
-    in_use: Option<u32>,
     checked: BTreeSet<u32>,
 }
 
 impl From<&Networks> for AskedOfPhones {
     fn from(networks: &Networks) -> Self {
         let in_use = networks.wan.filter(|line| *line >= wrenway_hal::MOBILE_FROM);
-        AskedOfPhones { in_use, checked: networks.checked.iter().copied().chain(in_use).collect() }
+        AskedOfPhones { checked: networks.checked.iter().copied().chain(in_use).collect() }
     }
 }
 

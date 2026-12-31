@@ -144,6 +144,31 @@ async fn a_phone_in_use_on_the_homes_own_wifi_gets_no_internet_there_and_is_take
 }
 
 #[tokio::test]
+async fn a_phone_tried_during_an_outage_is_taken_off_the_homes_wifi_too() {
+    let (engine, mock) = home_with_a_phone().await;
+    engine.observed(upstream(1, 0, Some(0), false)).await.unwrap();
+    engine.observed(upstream(PIXEL, 0, None, false)).await.unwrap();
+    assert_eq!(lines(&mock), (Some(PIXEL), None, vec![]));
+    let mut phones = plugged_in(true, None);
+    let other = MobileConnection {
+        number: PIXEL + 1,
+        serial: "EXAMPLE0002".into(),
+        home_address: Some(AT_HOME.into()),
+        ..phones.mobile.as_ref().unwrap().connections[0].clone()
+    };
+    phones.mobile.as_mut().unwrap().connections.push(other);
+    engine.observed(phones).await.unwrap();
+    assert_eq!(mock.reachability().unwrap().sharing, Vec::<String>::new(), "it has no address to be tried at");
+
+    engine.observed(upstream(PIXEL + 1, 0, None, false)).await.unwrap();
+    assert_eq!(lines(&mock), (Some(PIXEL), None, vec![PIXEL + 1]));
+    assert_eq!(mock.reachability().unwrap().sharing, [AT_HOME]);
+
+    engine.observed(upstream(PIXEL, 0, Some(1), true)).await.unwrap();
+    assert_eq!(mock.reachability().unwrap().sharing, Vec::<String>::new(), "it only waits again");
+}
+
+#[tokio::test]
 async fn setup_picks_mobile_internet_where_no_port_has_any_and_activate_keeps_it() {
     let (engine, mock) = engine_with_password().await;
     engine.observed(plugged_in(true, None)).await.unwrap();

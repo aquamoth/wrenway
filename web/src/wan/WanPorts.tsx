@@ -1,6 +1,7 @@
 // What the home's internet comes over: the box's ports, where the owner makes any port the WAN by
-// hand, with a cable in it or not, and mobile internet beside them (#507), for a home with no internet
-// cable, whose every port is its own. A tap on one applies at once; one the appliance refused is
+// hand, with a cable in it or not, and beside them (#507) mobile internet, for a home with no internet
+// cable, whose every port is its own, and none at all, which is asked about first: the home loses its
+// internet. A tap on any other applies at once; one the appliance refused is
 // outlined red, with its one line under them, such as the port the device driving setup is on (#355).
 // While the page can't reach the router they are grayed out and do nothing; a tapped one shows a
 // spinner in place of its name until the appliance has answered (ui/send.ts). On the Internet's sheet,
@@ -13,24 +14,30 @@ import { useState, type ReactNode } from 'react'
 import { api, isUnreachable, type Wan } from '../api/client'
 import { IN_PLACE, write } from '../api/write'
 import { Icon } from '../icons/Icon'
+import { ConfirmDialog } from '../ui/ConfirmDialog'
 import { cx } from '../ui/cx'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
-import { INTERNET_ICON, markOf, MOBILE_ICON, mobilePhone, type Marked } from './internet'
+import { INTERNET_ICON, markOf, MOBILE_ICON, mobilePhone, noPort, OFFLINE_ICON, type Marked } from './internet'
 
 /** What asks for the internet port, wherever the appliance knows none of its ports as that one. */
 export const CHOOSE_PORT = 'Choose the port for the internet cable.'
 
 /** Whether the appliance knows none of its ports as the internet's: none was found or chosen, or a restored file named one this box doesn't have. */
-export const portUnknown = (wan: Wan) => !wan.status.checking && !wan.spec.mobile && !wan.status.ports.includes(wan.spec.port ?? -1)
+export const portUnknown = (wan: Wan) => !wan.status.checking && !noPort(wan) && !wan.status.ports.includes(wan.spec.port ?? -1)
 
 const MOBILE = 'mobile'
+const OFFLINE = 'offline'
 
-/** The ports and mobile internet, named by the element with the id `labelledBy`. */
+/** What a choice sets. */
+type Spec = { port: number } | { mobile: true } | { offline: true }
+
+/** The ports, mobile internet and no internet, named by the element with the id `labelledBy`. */
 export function WanPorts({ wan, labelledBy }: { wan: Wan; labelledBy: string }) {
   const [refused, setRefused] = useState<{ choice: string; message: string } | null>(null)
+  const [asking, setAsking] = useState(false)
   const { hint, pending, send } = useSend()
-  const choose = async (choice: string, spec: { port: number } | { mobile: true }) => {
+  const choose = async (choice: string, spec: Spec) => {
     setRefused(null)
     // The choice outlined red says the appliance refused it; the client's words for a request that
     // didn't get through go over the screen, since it is not the port's fault.
@@ -38,7 +45,8 @@ export function WanPorts({ wan, labelledBy }: { wan: Wan; labelledBy: string }) 
     if (refusal && !isUnreachable(refusal)) setRefused({ choice, message: refusal.message })
   }
   const phone = mobilePhone(wan)
-  const of = (choice: string, spec: { port: number } | { mobile: true }) => ({ why: hint, pending: pending === choice, refused: refused?.choice === choice, onChoose: () => send(choice, () => choose(choice, spec)) })
+  const of = (choice: string, spec: Spec) => ({ why: hint, pending: pending === choice, refused: refused?.choice === choice, onChoose: () => send(choice, () => choose(choice, spec)) })
+  const none = of(OFFLINE, { offline: true })
   return (
     <>
       <div role="radiogroup" aria-labelledby={labelledBy} className="grid grid-cols-4 gap-x-2 gap-y-3">
@@ -53,13 +61,28 @@ export function WanPorts({ wan, labelledBy }: { wan: Wan; labelledBy: string }) 
         <Choice label="Mobile internet" name="Mobile" chosen={wan.spec.mobile} mark={phone && markOf(wan, phone)} {...of(MOBILE, { mobile: true })}>
           <Icon name={MOBILE_ICON} fallback={MOBILE_ICON} size={28} />
         </Choice>
+        <Choice label="No internet" name="None" chosen={wan.spec.offline} mark={undefined} {...none} onChoose={() => !wan.spec.offline && setAsking(true)}>
+          <Icon name={OFFLINE_ICON} fallback={OFFLINE_ICON} size={26} />
+        </Choice>
       </div>
+      <ConfirmDialog
+        open={asking}
+        title="Go without internet?"
+        action="Go without"
+        onConfirm={() => {
+          setAsking(false)
+          none.onChoose()
+        }}
+        onCancel={() => setAsking(false)}
+      >
+        Nothing at home reaches the internet until you choose a port or Mobile again.
+      </ConfirmDialog>
       {refused && <p role="alert" className="mt-2 px-1 text-sm text-red-600">{refused.message}</p>}
     </>
   )
 }
 
-/** One of them: a port, drawn as its socket, or mobile internet as its signal, with its name under it. */
+/** One of them: a port, drawn as its socket, mobile internet as its signal or none as a globe crossed out, with its name under it. */
 function Choice({ label, name, chosen, mark, refused, why, pending, onChoose, children }: {
   label: string
   name: ReactNode

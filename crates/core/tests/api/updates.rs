@@ -406,7 +406,7 @@ async fn a_release_just_out_one_that_failed_here_and_one_the_owner_didnt_ask_for
 }
 
 #[tokio::test]
-async fn an_update_waits_while_the_home_is_on_a_phones_mobile_internet_and_comes_once_the_cable_works() {
+async fn an_update_comes_over_a_phones_mobile_internet_too() {
     let router = Router::new().await;
     router.core.patch("/api/v1/wans/1", json!({ "spec": { "port": 1 } })).await;
     let (_, window) = router.core.get("/api/v1/changesets/pending").await;
@@ -417,9 +417,6 @@ async fn an_update_waits_while_the_home_is_on_a_phones_mobile_internet_and_comes
     router.core.get_until("/api/v1/wans/1", in_use).await;
     router.releases.publishes("1.2.0", LONG_AGO).unwrap();
     router.falls(NIGHT);
-    router.does_nothing().await;
-
-    router.core.report_upstream(1, true);
     router.upgrade(|job| job["version"] == "1.2.0").await;
 }
 

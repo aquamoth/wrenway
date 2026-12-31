@@ -1,6 +1,6 @@
 // The internet in a bottom sheet, opened from the check page's row, from the map and from Home's card
 // while it is down: whether there is any, what the owner has it come over, a
-// port or mobile internet (wan/WanPorts.tsx), and the address and upstream gateway on the line in use. The
+// port, mobile internet or none (wan/WanPorts.tsx), and the address and upstream gateway on the line in use. The
 // details stay, as "—" with no lease, so the sheet keeps its height and the ports never move under the
 // owner's finger.
 //
@@ -18,7 +18,7 @@ import { cx } from '../ui/cx'
 import { usePending } from '../ui/pending'
 import { blocked, useSend } from '../ui/send'
 import type { SheetProps } from '../ui/sheets'
-import { down, internetState, phoneInUse, trouble } from './internet'
+import { down, internetState, noPort, phoneInUse, trouble } from './internet'
 import { Warning } from './Warning'
 import { WanPorts } from './WanPorts'
 
@@ -40,7 +40,7 @@ export function InternetSheet({ open, onClose, daily = false }: SheetProps & { d
       <h3 id="wan-port" className={heading}>Internet connection</h3>
       <WanPorts wan={wan} labelledBy="wan-port" />
       {daily && <TrafficRow of={HOME} />}
-      {daily && !wan.spec.mobile && (
+      {daily && !noPort(wan) && (
         <>
           <h3 className={heading}>When the internet is back</h3>
           <MoveBack value={wan.spec.end_mobile_after} id={wan.id} />

@@ -23,7 +23,7 @@ pub struct SeenRule {
 
 impl SeenRule {
     /// The rule, when it is one of the shape the HAL writes: from anywhere, perhaps only for sockets
-    /// bound to one interface or packets with one mark, to a table.
+    /// bound to one interface or packets with one bit among their marks, to a table.
     /// A rule for an interface that is gone (`"oif_detached": null`, a NIC unplugged) is the same
     /// rule: it holds again for the interface by that name when it is back.
     pub fn plain(&self) -> Option<Rule> {
@@ -34,8 +34,12 @@ impl SeenRule {
             Some(Value::String(oif)) => Some(oif),
             Some(_) => return None,
         };
-        // In hexadecimal: `0x40000`.
-        let mark = match more.remove("fwmark") {
+        // In hexadecimal, each: `0x40000`.
+        let mark = more.remove("fwmark");
+        if mark != more.remove("fwmask") {
+            return None;
+        }
+        let mark = match mark {
             None => None,
             Some(Value::String(mark)) => Some(u32::from_str_radix(mark.trim_start_matches("0x"), 16).ok()?),
             Some(_) => return None,

@@ -35,7 +35,7 @@ pub async fn converge(ours: &BTreeSet<Rule>) -> Result<(), String> {
         tracing::info!("adding rule {rule}");
         let mut args = args("add", rule.priority, rule.oif.as_deref(), Some(rule.table), rule.suppress_prefixlength);
         if let Some(mark) = rule.mark {
-            args.extend(["fwmark".into(), format!("{mark:#x}")]);
+            args.extend(["fwmark".into(), format!("{mark:#x}/{mark:#x}")]);
         }
         tools::run("ip", &args).await?;
     }
@@ -115,7 +115,9 @@ mod tests {
     fn the_rule_for_a_line_being_left_is_told_by_its_mark() {
         let leaving = Rule { mark: Some(0x4_0000), ..rule(999, 201) };
         let mut seen = ip::rules(RECORDED).unwrap();
-        seen.extend(ip::rules(r#"[{"priority":999,"src":"all","fwmark":"0x40000","table":"201"}]"#).unwrap());
+        seen.extend(
+            ip::rules(r#"[{"priority":999,"src":"all","fwmark":"0x40000","fwmask":"0x40000","table":"201"}]"#).unwrap(),
+        );
         let others = [main_first(), rule(1001, 101), bound(1), bound(3)];
 
         let kept = plan(&seen, &others.iter().cloned().chain([leaving]).collect());

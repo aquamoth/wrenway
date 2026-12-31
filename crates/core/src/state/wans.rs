@@ -49,6 +49,36 @@ impl EndMobileAfter {
     }
 }
 
+/// What the owner has the home's internet come over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Internet {
+    Port(u32),
+    /// A phone on USB alone.
+    Mobile,
+    /// Nothing: the home goes without, on purpose. A phone that shares its internet is used all the same.
+    Offline,
+}
+
+impl State {
+    /// What the internet comes over, as it was set or fixed at Activate; `None` while nothing is.
+    pub fn internet(&self) -> Option<Internet> {
+        match self.wan_port {
+            _ if self.wan_offline => Some(Internet::Offline),
+            _ if self.wan_mobile => Some(Internet::Mobile),
+            port => port.map(Internet::Port),
+        }
+    }
+
+    pub fn set_internet(&mut self, internet: Option<Internet>) {
+        self.wan_offline = internet == Some(Internet::Offline);
+        self.wan_mobile = internet == Some(Internet::Mobile);
+        self.wan_port = match internet {
+            Some(Internet::Port(port)) => Some(port),
+            _ => None,
+        };
+    }
+}
+
 /// A change to the WAN's spec, as a client writes it. A field left out stays as it is.
 // Serialized too, since a changeset's preview hands its operations back: a field left out is left
 // out there as well, so the operation reads back as it was sent.
@@ -61,9 +91,13 @@ pub struct WanSpecPatch {
     #[schema(example = 4)]
     pub port: Option<u32>,
     /// Whether mobile internet over USB is the home's only internet, so that every port belongs to the
-    /// home. Not together with a `port`, which ends it.
+    /// home. Not together with a `port` or `offline`, either of which ends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mobile: Option<bool>,
+    /// Whether the home goes without internet on purpose, so that every port belongs to the home and
+    /// nothing is reported as down. Not together with a `port` or `mobile`, either of which ends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline: Option<bool>,
     /// How long the internet cable must have worked again before what is still open on mobile internet
     /// is ended.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -78,10 +112,11 @@ impl WanSpecPatch {
     pub fn apply_to(&self, state: &State, ports: Option<&[u32]>) -> Result<Option<(State, String)>, Refusal> {
         let mut after = state.clone();
         let mut did = Vec::new();
+        let chosen = [self.port.is_some(), self.mobile == Some(true), self.offline == Some(true)];
+        if chosen.into_iter().filter(|chosen| *chosen).count() > 1 {
+            return Err(Refusal::invalid("one_internet", "Choose one of a port, mobile internet and no internet."));
+        }
         if let Some(port) = self.port {
-            if self.mobile == Some(true) {
-                return Err(Refusal::invalid("port_or_mobile", "Choose a port or mobile internet, not both."));
-            }
             let Some(ports) = ports else {
                 return Err(Refusal::invalid(
                     "ports_unknown",
@@ -91,16 +126,20 @@ impl WanSpecPatch {
             if !ports.contains(&port) {
                 return Err(Refusal::invalid("no_such_port", format!("The box has no port {port}.")));
             }
-            (after.wan_port, after.wan_mobile) = (Some(port), false);
-        } else if let Some(mobile) = self.mobile
-            && mobile != state.wan_mobile
+            after.set_internet(Some(Internet::Port(port)));
+        } else if self.mobile == Some(true) {
+            after.set_internet(Some(Internet::Mobile));
+        } else if self.offline == Some(true) {
+            after.set_internet(Some(Internet::Offline));
+        } else if (self.mobile == Some(false) && state.wan_mobile) || (self.offline == Some(false) && state.wan_offline)
         {
-            (after.wan_port, after.wan_mobile) = (None, mobile);
+            after.set_internet(None);
         }
-        if (after.wan_port, after.wan_mobile) != (state.wan_port, state.wan_mobile) {
-            did.push(match after.wan_port {
-                Some(port) => format!("Set the WAN to port {port}"),
-                None if after.wan_mobile => "Set the WAN to mobile internet".into(),
+        if after.internet() != state.internet() {
+            did.push(match after.internet() {
+                Some(Internet::Port(port)) => format!("Set the WAN to port {port}"),
+                Some(Internet::Mobile) => "Set the WAN to mobile internet".into(),
+                Some(Internet::Offline) => "Set the home to go without internet".into(),
                 None => "Set no WAN".into(),
             });
         }
@@ -153,7 +192,27 @@ mod tests {
         assert_eq!(made(&mobile(false), &on(None, true)), set(None, false, "Set no WAN"));
         assert_eq!(made(&mobile(false), &on(Some(2), false)), None);
         let both = WanSpecPatch { port: Some(1), ..mobile(true) };
-        assert_eq!(both.apply_to(&on(None, false), Some(BOX)).unwrap_err().code(), "port_or_mobile");
+        assert_eq!(both.apply_to(&on(None, false), Some(BOX)).unwrap_err().code(), "one_internet");
+    }
+
+    #[test]
+    fn a_home_can_go_without_internet_until_a_connection_is_chosen() {
+        let offline = |offline| WanSpecPatch { offline: Some(offline), ..WanSpecPatch::default() };
+        let (without, did) = offline(true).apply_to(&on(Some(4), false), None).unwrap().unwrap();
+        assert_eq!((without.internet(), without.wan_port), (Some(Internet::Offline), None));
+        assert_eq!(did, "Set the home to go without internet");
+        assert_eq!(offline(true).apply_to(&without, None).unwrap(), None);
+        for (patch, after) in
+            [(by_hand(2), on(Some(2), false)), (mobile(true), on(None, true)), (offline(false), on(None, false))]
+        {
+            assert_eq!(patch.apply_to(&without, Some(BOX)).unwrap().unwrap().0, after);
+        }
+        assert_eq!(mobile(false).apply_to(&without, None).unwrap(), None, "it isn't mobile");
+        for both in
+            [WanSpecPatch { port: Some(1), ..offline(true) }, WanSpecPatch { mobile: Some(true), ..offline(true) }]
+        {
+            assert_eq!(both.apply_to(&without, Some(BOX)).unwrap_err().code(), "one_internet");
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ async fn with_no_lease_on_any_port_the_one_wan_is_on_no_port() {
             200,
             json!({ "items": [{
                 "id": "1",
-                "spec": { "port": null, "mobile": false, "end_mobile_after": "one_minute" },
+                "spec": { "port": null, "mobile": false, "offline": false, "end_mobile_after": "one_minute" },
                 "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [], "vlan_servers": [], "mobile": [] },
             }]})
         )
@@ -34,7 +34,7 @@ async fn the_port_with_a_lease_is_the_wan_with_its_lease_and_internet_in_status(
         wans,
         json!({ "items": [{
             "id": "1",
-            "spec": { "port": 2, "mobile": false, "end_mobile_after": "one_minute" },
+            "spec": { "port": 2, "mobile": false, "offline": false, "end_mobile_after": "one_minute" },
             "status": {
                 "checking": false,
                 "lease": { "address": "198.51.100.102", "gateway": "198.51.100.1" },
@@ -91,7 +91,7 @@ async fn the_owner_sets_the_wan_by_hand_on_a_port_with_no_lease_and_a_later_leas
         wan,
         json!({
             "id": "1",
-            "spec": { "port": 4, "mobile": false, "end_mobile_after": "one_minute" },
+            "spec": { "port": 4, "mobile": false, "offline": false, "end_mobile_after": "one_minute" },
             "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [], "vlan_servers": [], "mobile": [] },
         })
     );
@@ -169,7 +169,10 @@ async fn once_activated_the_signed_in_owner_still_sets_the_wan_by_hand() {
 
     let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await;
 
-    assert_eq!((status, &wan["spec"]), (200, &json!({ "port": 3, "mobile": false, "end_mobile_after": "one_minute" })));
+    assert_eq!(
+        (status, &wan["spec"]),
+        (200, &json!({ "port": 3, "mobile": false, "offline": false, "end_mobile_after": "one_minute" }))
+    );
 }
 
 /// A box with one port (#271), such as a bare Raspberry Pi: with the modem on it, it is the WAN, and
@@ -181,7 +184,10 @@ async fn on_a_one_port_box_the_port_with_the_modem_is_the_wan_and_no_port_is_ser
     core.report_upstream(1, true);
 
     let wans = core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["internet"] == true).await;
-    assert_eq!(wans["items"][0]["spec"], json!({ "port": 1, "mobile": false, "end_mobile_after": "one_minute" }));
+    assert_eq!(
+        wans["items"][0]["spec"],
+        json!({ "port": 1, "mobile": false, "offline": false, "end_mobile_after": "one_minute" })
+    );
     assert_eq!(wans["items"][0]["status"]["ports"], json!([1]));
     eventually("the core to hand the WAN", || core.mock.networks().is_some_and(|n| n.wan == Some(1))).await;
     let (networks, dhcp) = (core.mock.networks().unwrap(), core.mock.dhcp().unwrap());
@@ -395,9 +401,12 @@ async fn a_phone_is_listed_by_its_name_and_used_alone_once_the_owner_chooses_mob
     let spec = json!({ "spec": { "mobile": true, "end_mobile_after": "never" } });
     let (status, wan) = core.patch("/api/v1/wans/1", spec).await;
 
-    assert_eq!((status, &wan["spec"]), (200, &json!({ "port": null, "mobile": true, "end_mobile_after": "never" })));
+    assert_eq!(
+        (status, &wan["spec"]),
+        (200, &json!({ "port": null, "mobile": true, "offline": false, "end_mobile_after": "never" }))
+    );
     assert_eq!(core.get("/api/v1/wans/1").await.1["status"]["mobile"], phone(true));
     let both = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 1, "mobile": true } })).await;
-    assert_eq!((both.0, &both.1["code"]), (422, &json!("port_or_mobile")));
+    assert_eq!((both.0, &both.1["code"]), (422, &json!("one_internet")));
     assert_eq!(core.get("/api/v1/wans/2/usage?period=day").await.0, 404);
 }

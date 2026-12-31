@@ -39,7 +39,7 @@
 import type { Likely } from '../../devices/icon'
 import type { Anomaly, Device, Infrastructure, Schemas, Wan } from '../../api/client'
 import { isShown } from '../../devices/shown'
-import { down, markOf, mobilePhone, PHONE_ICON, phoneState, type Marked, type Phone } from '../../wan/internet'
+import { down, markOf, mobilePhone, noPort, PHONE_ICON, phoneState, type Marked, type Phone } from '../../wan/internet'
 
 export type Link = Schemas['Link']
 /** What an item is; `internet` is the map's own, on the router's WAN port; `phone` one on the router's USB (#507), which may be a device on its Wi-Fi too. */
@@ -241,7 +241,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
 
   if (wan) {
     root.internetDown = down(wan) || undefined
-    const own = wan.spec.mobile ? mobilePhone(wan) : undefined
+    const own = noPort(wan) ? mobilePhone(wan) : undefined
     root.internet = own ? { connection: markOf(wan, own), via: own.name, usb: usbOf(wan, own) } : { connection: markOf(wan) }
     for (const phone of wan.status.mobile) {
       if (phone === own) continue

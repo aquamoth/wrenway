@@ -170,8 +170,8 @@ impl DebianHal {
         }
     }
 
-    /// Tells whether the phone in use is on the home's own network too, for as long as the HAL runs
-    /// ([`at_home`]).
+    /// Tells whether the phone in use, and each other one that is tried during an outage, is on the home's
+    /// own network too, for as long as the HAL runs ([`at_home`]).
     #[cfg(target_os = "linux")]
     pub async fn find_the_phone_at_home(&self) {
         use std::hash::BuildHasher;
@@ -185,12 +185,12 @@ impl DebianHal {
 
         let run = std::hash::RandomState::new().hash_one(Instant::now());
         let mut heard: Option<PacketSocket> = None;
-        let mut asked: Option<Instant> = None;
-        // The phone's own interface, by index: what comes back in there was never at home.
-        let mut outside: Option<String> = None;
+        // When each was asked last, by its line, and the interface it is on by index: what comes back in
+        // on one of those was never at home.
+        let mut asked: BTreeMap<u32, (Instant, Option<String>)> = BTreeMap::new();
         let mut every = tokio::time::interval(EVERY);
         loop {
-            // The socket is there only while a phone is in use.
+            // The socket is there only while a phone is in use or tried.
             let received = async {
                 match &heard {
                     Some(socket) => socket.receive().await,
@@ -201,47 +201,51 @@ impl DebianHal {
                 _ = every.tick() => {}
                 received = received => {
                     match received {
-                        Ok((received, frame)) if !received.outgoing && outside != Some(received.index.to_string()) => {
-                            let from = at_home::sender(&frame, run);
-                            if let (Some(from), Some(line)) = (from, self.asked_of_phones().in_use) {
+                        Ok((received, frame)) if !received.outgoing => {
+                            let on = Some(received.index.to_string());
+                            let outside = asked.values().any(|(_, interface)| *interface == on);
+                            if let Some((from, line)) = at_home::sender(&frame, run).filter(|_| !outside) {
                                 let mut phones = self.phones();
                                 if phones.is_at_home(line, from.to_string()) {
-                                    tracing::info!("the phone in use is on the home's own network, as {from}");
+                                    tracing::info!("the phone of line {line} is on the home's own network, as {from}");
                                     self.observations.mobile(phones.report());
                                 }
                             }
                         }
                         Ok(_) => {}
                         Err(e) => {
-                            tracing::warn!("the packet socket the phone in use is looked for on: {e}");
+                            tracing::warn!("the packet socket the phones are looked for on: {e}");
                             heard = None;
                         }
                     }
                     continue;
                 }
             }
-            let phone = self.asked_of_phones().in_use.and_then(|line| {
+            let checked = self.asked_of_phones().checked.clone();
+            let tried: Vec<(u32, String, bool)> = {
                 let phones = self.phones();
-                let interface = phones.lines().into_iter().find(|p| p.number == line)?.interface?;
-                Some((interface, phones.known_at_home(line)))
-            });
-            let Some((interface, known)) = phone else {
-                (heard, asked) = (None, None);
-                continue;
+                let lines = phones.lines().into_iter().filter(|phone| checked.contains(&phone.number));
+                lines.filter_map(|p| Some((p.number, p.interface?, phones.known_at_home(p.number)))).collect()
             };
-            outside = interfaces::index(&self.sysfs, &interface);
-            if known && asked.is_some_and(|at| at.elapsed() < KNOWN_EVERY) {
+            asked.retain(|line, _| tried.iter().any(|(tried, ..)| tried == line));
+            if tried.is_empty() {
+                heard = None;
                 continue;
             }
             if heard.is_none() {
                 match PacketSocket::open(&at_home::FILTER) {
                     Ok(socket) => heard = Some(socket),
-                    Err(e) => tracing::warn!("can't open the packet socket to look for the phone in use on: {e}"),
+                    Err(e) => tracing::warn!("can't open the packet socket to look for the phones on: {e}"),
                 }
             }
-            asked = Some(Instant::now());
-            if let Err(e) = ask_through(&interface, &at_home::payload(run)).await {
-                tracing::debug!("can't send through {interface}: {e}");
+            for (line, interface, known) in tried {
+                if known && asked.get(&line).is_some_and(|(at, _)| at.elapsed() < KNOWN_EVERY) {
+                    continue;
+                }
+                asked.insert(line, (Instant::now(), interfaces::index(&self.sysfs, &interface)));
+                if let Err(e) = ask_through(&interface, &at_home::payload(run, line)).await {
+                    tracing::debug!("can't send through {interface}: {e}");
+                }
             }
         }
     }

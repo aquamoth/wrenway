@@ -14,7 +14,7 @@ use crate::{
     observations::SeenDevice,
     refusal::Refusal,
     resources::{Group, Lockout, Warning},
-    state::{DeviceSpec, GroupId, GroupSpec, State, WifiSpec},
+    state::{DeviceSpec, GroupId, GroupSpec, Internet, State, WifiSpec},
 };
 
 /// A change someone asks for: the whole state before it and after it.
@@ -276,18 +276,20 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
             ));
         }
     }
-    let wan = match (before.wan_port, after.wan_port) {
-        (Some(from), Some(to)) if from != to => Some(format!(
+    let wan = match (before.internet(), after.internet()) {
+        (was, is) if was == is => None,
+        (_, Some(Internet::Offline)) => {
+            Some("Leaves the home without internet until you choose a connection for it.".to_string())
+        }
+        (Some(Internet::Port(from)), Some(Internet::Port(to))) => Some(format!(
             "Moves the WAN from port {from} to port {to}: the appliance may lose its way to the internet."
         )),
-        (Some(from), None) if after.wan_mobile => Some(format!(
+        (Some(Internet::Port(from)), Some(Internet::Mobile)) => Some(format!(
             "Moves the WAN from port {from} to mobile internet: the appliance may lose its way to the internet."
         )),
-        (Some(_), None) => Some("Leaves the appliance with no WAN: it loses its way to the internet.".into()),
-        (None, Some(to)) => Some(format!("Sets the WAN to port {to}.")),
-        (None, None) if after.wan_mobile && !before.wan_mobile => Some("Sets the WAN to mobile internet.".into()),
-        // The same port as before, or no WAN before and after.
-        _ => None,
+        (_, None) => Some("Leaves the appliance with no WAN: it loses its way to the internet.".into()),
+        (_, Some(Internet::Port(to))) => Some(format!("Sets the WAN to port {to}.")),
+        (_, Some(Internet::Mobile)) => Some("Sets the WAN to mobile internet.".into()),
     };
     warnings.extend(wan.map(|message| warning("wan", &message)));
     let (groups_before, groups_after) = (derive::groups(before, None), derive::groups(after, None));

@@ -84,17 +84,12 @@ pub fn checked(state: &State, ports: &Ports) -> Vec<u32> {
     ports.phone_leases.keys().copied().filter(|phone| Some(*phone) != ports.line.phone).collect()
 }
 
-/// Whether the home goes over a phone only because its cable has no internet: then the router keeps its
-/// own downloads for later. A home that has no cable at all uses mobile internet for them too.
-pub fn is_a_fallback(state: &State, ports: Option<&Ports>) -> bool {
-    ports.is_some_and(|ports| ports.line.phone.is_some()) && derive::wan_port(state, ports).is_some()
-}
-
 #[cfg(test)]
 mod tests {
     use wrenway_hal::{Time, UpstreamLease};
 
     use super::*;
+    use crate::state::Internet;
 
     const PIXEL: u32 = 101;
     const OTHER: u32 = 102;
@@ -199,12 +194,12 @@ mod tests {
     }
 
     #[test]
-    fn a_home_with_only_mobile_internet_has_no_fallback() {
-        let on_the_phone = ports(None, &[(PIXEL, true)], on(PIXEL));
-        assert!(is_a_fallback(&home(), Some(&on_the_phone)));
-        let only_mobile = State { wan_port: None, wan_mobile: true, ..home() };
-        assert!(!is_a_fallback(&only_mobile, Some(&on_the_phone)));
-        assert!(!is_a_fallback(&home(), Some(&ports(Some(true), &[(PIXEL, true)], cable()))));
-        assert_eq!(next(&only_mobile, &ports(Some(true), &[(PIXEL, true)], cable()), Some(at(0))), on(PIXEL));
+    fn a_home_with_no_internet_port_uses_a_phone_whatever_the_ports_see() {
+        let ports = ports(Some(true), &[(PIXEL, true)], cable());
+        for internet in [Internet::Mobile, Internet::Offline] {
+            let mut state = home();
+            state.set_internet(Some(internet));
+            assert_eq!(next(&state, &ports, Some(at(0))), on(PIXEL), "{internet:?}");
+        }
     }
 }

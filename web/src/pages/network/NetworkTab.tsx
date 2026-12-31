@@ -50,7 +50,7 @@ import { cx } from '../../ui/cx'
 import { blocked, useSend } from '../../ui/send'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
 import { Spinner } from '../../ui/Spinner'
-import { down, online } from '../../wan/internet'
+import { reached as internetThere } from '../../wan/internet'
 import { InternetSheet } from '../../wan/InternetSheet'
 import { PhoneSheet } from '../../wan/PhoneSheet'
 import { ArrangeMap } from './ArrangeMap'
@@ -216,6 +216,9 @@ function HeadButton({ onClick, primary, why, busy, children }: { onClick: () => 
 }
 
 /** Whether the internet is reachable, over the cable or a phone. */
-const internet = (wan: Wan): Reach => (wan.status.checking ? 'unknown' : state(online(wan) && !down(wan)))
+const internet = (wan: Wan): Reach => {
+  const there = internetThere(wan)
+  return there === undefined ? 'unknown' : state(there)
+}
 
 const state = (reachable: boolean): Reach => (reachable ? 'reachable' : 'unreachable')

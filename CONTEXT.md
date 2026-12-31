@@ -181,7 +181,7 @@ A way the home's internet can go: the internet port, or a phone on the box's USB
 _Avoid_: uplink (a switch's port toward the router), connection (what a device has open to a server)
 
 **Mobile internet**:
-The internet a phone on the box's USB shares (USB tethering). The home uses it while its internet port has none, and alone where the owner chose Mobile. The phone is no port: it never joins the LAN, and it may be a device on the home's Wi-Fi at the same time.
+The internet a phone on the box's USB shares (USB tethering). The home uses it while its internet port has none, and alone where the owner chose Mobile or None. The phone is no port: it never joins the LAN, and it may be a device on the home's Wi-Fi at the same time.
 _Avoid_: fallback (kept for the system version an upgrade goes back to), 4G, failover, backup WAN
 
 **Heard**:

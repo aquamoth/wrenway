@@ -906,9 +906,7 @@ impl Touched {
             Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
             Touched::GroupIds => a.next_own_group(0) == b.next_own_group(0),
             Touched::ReservedAddress(id) => a.reserved_addresses.get(id) == b.reserved_addresses.get(id),
-            Touched::Wan => {
-                (a.wan_port, a.wan_mobile, a.end_mobile_after) == (b.wan_port, b.wan_mobile, b.end_mobile_after)
-            }
+            Touched::Wan => (a.internet(), a.end_mobile_after) == (b.internet(), b.end_mobile_after),
             Touched::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
             Touched::Infrastructure(id) => {

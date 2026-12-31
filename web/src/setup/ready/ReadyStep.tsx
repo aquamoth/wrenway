@@ -68,7 +68,7 @@ export function ReadyStep({ setup, refresh }: StepProps) {
       {heldBack && <HeldBack>{heldBack}</HeldBack>}
       {wan && <InternetPort wan={wan} asks={needsPort} />}
       <ul className="divide-y divide-slate-200">
-        <Line done={online}>{online ? 'Internet' : 'No internet yet'}</Line>
+        <Line done={online}>{online ? 'Internet' : wan?.spec.offline ? 'No internet' : 'No internet yet'}</Line>
         <Line done={canActivate}>Admin password</Line>
         {wifi && <Line done>{`Wi-Fi ${wifi.spec.name}`}</Line>}
       </ul>

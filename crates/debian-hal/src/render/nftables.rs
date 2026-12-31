@@ -33,7 +33,8 @@
 //!     the image's ([`crate::plugins::GROUP`]) and may not leave it, and nothing else runs in it.
 //!   - `postrouting`: NAT out of the WAN port.
 //!   - `leaving`, only while the box leaves a line for another (#507): marks what is open on the old
-//!     one, by the box's address its connections go out as, to be routed there still.
+//!     one, by the box's address its connections go out as, to be routed there still; and `left`, which
+//!     takes that mark off again on the way out, where the rate limits go by theirs.
 //!   - `captive`, only while a group is captive (before Activate): a captive group's DNS, to any
 //!     address, is redirected to Unbound's captive listener ([`CAPTIVE_PORT`]), which answers every
 //!     name with the appliance, and its plain HTTP to any address to the doorway ([`DOORWAY`]).
@@ -137,7 +138,8 @@ pub const TUNNEL: u16 = 41641;
 pub const SSH: u16 = 22;
 
 /// The mark of a packet of a connection that stays on the line the box is leaving, which its routing rule
-/// matches ([`super::LEAVING`]): apart from the rate limits' marks and the counters'.
+/// matches ([`super::LEAVING`]): a bit of its own beside the rate limits' marks, which such a packet has
+/// too, and apart from the counters'.
 pub const LEAVING_MARK: u32 = 0x4_0000;
 
 /// The priority of the chains that mark each connection with its group: after connection tracking.
@@ -717,11 +719,12 @@ pub fn ruleset(lines: impl Into<Lines>, lan: &LanSide, reachability: &Reachabili
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
     // What is open on the line the box is leaving is routed there still, by its mark ([`super::LEAVING`]):
-    // after the rate limits' mark, which holds on the line in use alone.
-    if let Some((_, address)) = &lines.leaving {
-        let mark = json!({"mangle": {"key": meta("mark"), "value": LEAVING_MARK}});
-        let open = vec![from_the_lan(), original(), is(out_as(), json!(address)), mark];
+    // beside the rate limits' mark, which stands by then, and alone is what sorts it on the way out.
+    if let Some((interface, address)) = &lines.leaving {
+        let open = vec![from_the_lan(), original(), is(out_as(), json!(address)), marked("|", LEAVING_MARK)];
         inet_chains.push(base("leaving", hook("filter", "prerouting", 1, "accept"), vec![open]));
+        let routed = vec![is(meta("oifname"), json!(interface)), marked("&", !LEAVING_MARK)];
+        inet_chains.push(base("left", hook("filter", "postrouting", 0, "accept"), vec![routed]));
     }
     if !redirects.is_empty() {
         inet_chains.push(base("captive", hook("nat", "prerouting", REDIRECTING, "accept"), redirects));
@@ -972,6 +975,11 @@ pub(super) fn set<T: Into<Value> + Copy>(values: &[T]) -> Value {
 fn vlan_id(id: u16) -> Value {
     is(payload("vlan", "id"), json!(id))
 }
+/// Changes the packet's mark by `bits`: adds them (`|`), or keeps no others (`&`).
+fn marked(op: &str, bits: u32) -> Value {
+    json!({"mangle": {"key": meta("mark"), "value": {op: [meta("mark"), bits]}}})
+}
+
 fn from_the_lan() -> Value {
     is(meta("iifname"), json!(BRIDGE))
 }
@@ -1332,8 +1340,13 @@ pub(crate) mod tests {
         let ruleset = ruleset(lines, &Default::default(), &reachability()).unwrap();
         let inet = table(&ruleset, Family::Inet);
 
-        let mark = json!({"mangle": {"key": meta("mark"), "value": LEAVING_MARK}});
-        assert_eq!(chain(inet, "leaving").rules, [vec![from_the_lan(), original(), is(out_as(), json!(phone)), mark]]);
+        let mark = |op: &str, bits: u32| json!({"mangle": {"key": meta("mark"), "value": {op: [meta("mark"), bits]}}});
+        assert_eq!(
+            chain(inet, "leaving").rules,
+            [vec![from_the_lan(), original(), is(out_as(), json!(phone)), mark("|", 0x4_0000)]],
+            "beside the rate limit's mark"
+        );
+        assert_eq!(chain(inet, "left").rules, [[is(meta("oifname"), json!("usb0")), mark("&", 0xfffb_ffff)]]);
         assert_eq!(
             chain(inet, "postrouting").rules,
             [[is(meta("oifname"), json!({"set": ["wp1", "usb0"]})), json!({"masquerade": null})]]

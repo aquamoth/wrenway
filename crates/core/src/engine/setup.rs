@@ -101,7 +101,7 @@ impl Engine {
                 _ => None,
             };
             match derive::wan(&state, Some(&ports)) {
-                Some(Wan::Mobile) => state.wan_mobile = true,
+                Some(Wan::Mobile) => state.wan_mobile = !state.wan_offline,
                 Some(Wan::Port(port)) => state.wan_port = Some(port),
                 None => state.wan_port = only,
             }

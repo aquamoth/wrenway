@@ -6121,10 +6121,16 @@ export interface components {
              */
             mobile: boolean;
             /**
+             * @description Whether the home goes without internet on purpose (`port` is then null and `mobile` false): every
+             *     port belongs to the home, and nothing is reported as down. A phone that shares its internet is
+             *     used all the same.
+             */
+            offline: boolean;
+            /**
              * Format: int32
-             * @description The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set
-             *     one by hand, and no port had a lease until Activate. An activated appliance then serves only
-             *     the ports its owner's devices are on.
+             * @description The port, by the number printed on the box, from 1. Null with mobile internet and with none, and
+             *     while there is no WAN: nobody set one by hand, and no port had a lease until Activate. An
+             *     activated appliance then serves only the ports its owner's devices are on.
              * @example 2
              */
             port?: number | null;
@@ -6134,9 +6140,14 @@ export interface components {
             end_mobile_after?: components["schemas"]["EndMobileAfter"] | null;
             /**
              * @description Whether mobile internet over USB is the home's only internet, so that every port belongs to the
-             *     home. Not together with a `port`, which ends it.
+             *     home. Not together with a `port` or `offline`, either of which ends it.
              */
             mobile?: boolean | null;
+            /**
+             * @description Whether the home goes without internet on purpose, so that every port belongs to the home and
+             *     nothing is reported as down. Not together with a `port` or `mobile`, either of which ends it.
+             */
+            offline?: boolean | null;
             /**
              * Format: int32
              * @description Makes this port the WAN by hand, by the number printed on the box: any port the box has,
