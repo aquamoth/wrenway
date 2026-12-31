@@ -237,8 +237,9 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
   for (const d of devices) for (const b of deviceBoxes(d.placed.node, d.labels, mark(d.placed.node))) keepOff.push(boxAt(d.at, b))
   if (internet) {
     keepOff.push({ cx: internet.at.x, cy: internet.at.y, r: ICON * internet.at.scale })
-    if (internet.labels) keepOff.push(boxAt(internet.at, { x0: -36, x1: 36, y0: -38, y1: -22 }))
-    if (internet.labels && internetPlaced!.node.via) keepOff.push(boxAt(internet.at, { x0: -36, x1: 36, y0: 22, y1: DEVICE_LABEL.name }))
+    const via = internetPlaced!.node.via
+    const w = Math.max(72, via ? markWidth({ text: via }) + 4 : 0)
+    if (internet.labels) keepOff.push(boxAt(internet.at, { x0: -w / 2, x1: w / 2, y0: 23, y1: via ? 50 : 38 }))
   }
   for (const h of hubs) {
     keepOff.push({ cx: h.at.x, cy: h.at.y, r: ((h.shape.round ?? h.shape.w / 2) + IFACE + 2) * h.at.scale })

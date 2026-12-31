@@ -48,7 +48,7 @@ export function MapDrawing({ scene: s, size, mark, reach, internet, ticks, onHub
         {s.internet && (
           <g role="listitem">
             <Control label={name(s.internet.placed.node)} current={picked === s.internet.placed.node.key} onActivate={() => onDevice(s.internet!.placed)} onGrab={grab(s.internet.placed.node)} transform={at(s.internet.at)}>
-              <rect x={-36} y={-40} width={72} height={62} fill="transparent" />
+              <rect x={-40} y={-22} width={80} height={s.internet.labels ? 78 : 44} fill="transparent" />
               {ring(s.internet.placed.node)}
               {internetArt}
             </Control>

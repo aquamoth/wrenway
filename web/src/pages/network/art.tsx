@@ -248,7 +248,7 @@ function Globe({ connection, attention }: { connection?: Marked; attention?: boo
   )
 }
 
-/** The Internet: a globe, with its name above it and the dot before it, and under it the phone it comes over, where there is no internet cable. */
+/** The Internet: a globe, its name under it like everything else's, the dot before it, and then the phone it comes over, where there is no internet cable. */
 export function InternetArt({ node, labels, reach }: { node: Node; labels: boolean; reach: Reach }) {
   const w = textWidth('Internet', HUB_LABEL.size, true)
   return (
@@ -256,11 +256,11 @@ export function InternetArt({ node, labels, reach }: { node: Node; labels: boole
       <Globe connection={node.connection} />
       {labels && (
         <>
-          <ReachDot reach={reach} x={-w / 2 - HUB_LABEL.dot / 2 - 2} y={-30} />
-          <text y={-26} textAnchor="middle" fontSize={HUB_LABEL.size} fontWeight={700} fill={INK} style={HALO}>
+          <ReachDot reach={reach} x={-w / 2 - HUB_LABEL.dot / 2 - 2} y={DEVICE_LABEL.name - 4} />
+          <text y={DEVICE_LABEL.name} textAnchor="middle" fontSize={HUB_LABEL.size} fontWeight={700} fill={INK} style={HALO}>
             Internet
           </text>
-          {node.via && <QuietMark mark={{ text: node.via }} y={DEVICE_LABEL.name - 3} />}
+          {node.via && <QuietMark mark={{ text: node.via }} y={DEVICE_LABEL.mark} />}
         </>
       )}
     </>
