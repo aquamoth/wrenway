@@ -19,16 +19,17 @@ pub const CABLE: &str = "cable";
 /// WAN says it is being checked rather than that there is no cable.
 pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
     let leases = ports.map(|p| &p.leases);
-    let (port, mobile) = match wan(state, ports) {
-        Some(Pick::Port(port)) => (Some(port), false),
-        Some(Pick::Mobile) => (None, !state.wan_offline),
-        None => (None, false),
-    };
+    let picked = wan(state, ports);
+    let port = picked.and_then(|wan| match wan {
+        Pick::Port(port) => Some(port),
+        Pick::Mobile => None,
+    });
+    let mobile = state.internet().map(|internet| internet.mobile).or(picked.map(|_| true));
     let told = |l: &wrenway_hal::UpstreamLease| WanLease { address: l.address.clone(), gateway: l.gateway.clone() };
     let wan_lease = port.and_then(|p| leases?.get(&p));
     vec![Wan {
         id: WanId::first(),
-        spec: WanSpec { port, mobile, offline: state.wan_offline, end_mobile_after: state.end_mobile_after },
+        spec: WanSpec { port, mobile, end_mobile_after: state.end_mobile_after },
         status: WanStatus {
             checking: ports.is_none(),
             lease: wan_lease.map(told),
@@ -146,7 +147,7 @@ mod tests {
     }
 
     fn spec(port: Option<u32>) -> WanSpec {
-        WanSpec { port, mobile: false, offline: false, end_mobile_after: Default::default() }
+        WanSpec { port, mobile: port.map(|_| true), end_mobile_after: Default::default() }
     }
 
     #[test]

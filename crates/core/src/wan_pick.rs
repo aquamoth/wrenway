@@ -2,10 +2,7 @@
 //! input (when each port got its lease, and when it first reached the internet, both by the HAL's
 //! clock), so every rule is a plain unit test. The rules are The WAN in `docs/design/first-boot.md`.
 
-use crate::{
-    observations::Ports,
-    state::{Internet, State},
-};
+use crate::{observations::Ports, state::State};
 
 /// Where the internet comes in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,12 +48,9 @@ pub fn waiting(ports: &Ports) -> Option<u32> {
 /// box had, never leaves an activated appliance without the port it knows (#488).
 pub fn kept_from(mut state: State, current: &State, ports: Option<&Ports>) -> State {
     let names_one = |wan: u32| ports.is_none_or(|ports| ports.all.contains(&wan));
-    let known = match state.internet() {
-        Some(Internet::Port(port)) => names_one(port),
-        other => other.is_some(),
-    };
-    if !known {
-        state.set_internet(current.internet().or(state.internet()));
+    let known = state.internet().is_some_and(|internet| internet.port.is_none_or(names_one));
+    if !known && let Some(internet) = current.internet() {
+        state.set_internet(internet);
     }
     state
 }
@@ -144,11 +138,11 @@ mod tests {
 
     #[test]
     fn a_rollback_or_a_restore_keeps_mobile_internet_and_none_at_all_as_it_keeps_a_port() {
-        let mobile = State { activated: true, wan_mobile: true, ..State::default() };
+        let mobile = State { activated: true, wan_mobile: Some(true), ..State::default() };
         let port = State { activated: true, wan_port: Some(2), ..State::default() };
         let none = State { activated: true, ..State::default() };
         let ports = Ports { all: vec![1, 2], ..Ports::default() };
-        let offline = State { activated: true, wan_offline: true, ..State::default() };
+        let offline = State { activated: true, wan_mobile: Some(false), ..State::default() };
         assert_eq!(kept_from(none.clone(), &offline, Some(&ports)), offline);
         assert_eq!(kept_from(offline.clone(), &port, Some(&ports)), offline);
         assert_eq!(kept_from(none, &mobile, Some(&ports)), mobile);

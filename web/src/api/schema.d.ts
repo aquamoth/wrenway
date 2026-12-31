@@ -6115,22 +6115,18 @@ export interface components {
              */
             end_mobile_after: components["schemas"]["EndMobileAfter"];
             /**
-             * @description Whether mobile internet over USB is the home's only internet (`port` is then null): every port
-             *     belongs to the home. Before Activate the appliance picks it by itself while a phone shares its
-             *     internet and no port has any.
+             * @description Whether the home uses the mobile internet of a phone on USB: while the internet port has none, or
+             *     alone where `port` is null. With neither, the home goes without internet on purpose, and nothing is
+             *     reported as down. Without a port every port belongs to the home. Null while there is no WAN: nobody
+             *     chose anything, and no port had a lease until Activate. An activated appliance then serves only
+             *     the ports its owner's devices are on. Before Activate the appliance picks mobile internet by itself
+             *     while a phone shares its own and no port has any.
              */
-            mobile: boolean;
-            /**
-             * @description Whether the home goes without internet on purpose (`port` is then null and `mobile` false): every
-             *     port belongs to the home, and nothing is reported as down. A phone that shares its internet is
-             *     used all the same.
-             */
-            offline: boolean;
+            mobile?: boolean | null;
             /**
              * Format: int32
-             * @description The port, by the number printed on the box, from 1. Null with mobile internet and with none, and
-             *     while there is no WAN: nobody set one by hand, and no port had a lease until Activate. An
-             *     activated appliance then serves only the ports its owner's devices are on.
+             * @description The port, by the number printed on the box, from 1. Null without one: `mobile` then says whether
+             *     that was chosen.
              * @example 2
              */
             port?: number | null;
@@ -6139,19 +6135,17 @@ export interface components {
         WanSpecPatch: {
             end_mobile_after?: components["schemas"]["EndMobileAfter"] | null;
             /**
-             * @description Whether mobile internet over USB is the home's only internet, so that every port belongs to the
-             *     home. Not together with a `port` or `offline`, either of which ends it.
+             * @description Whether the home uses the mobile internet of a phone on USB: while the internet port has none, or
+             *     alone where there is no internet port. With neither, the home goes without internet, and nothing
+             *     is reported as down.
              */
             mobile?: boolean | null;
             /**
-             * @description Whether the home goes without internet on purpose, so that every port belongs to the home and
-             *     nothing is reported as down. Not together with a `port` or `mobile`, either of which ends it.
-             */
-            offline?: boolean | null;
-            /**
              * Format: int32
              * @description Makes this port the WAN by hand, by the number printed on the box: any port the box has,
-             *     with a lease or not. From then on the appliance no longer picks the WAN by itself.
+             *     with a lease or not. From then on the appliance no longer picks the WAN by itself. `null` has the
+             *     home go without an internet port, so that every port belongs to the home. Chosen while there was
+             *     neither a port nor `mobile`, a port has a phone stand in for it too, unless `mobile` says otherwise.
              * @example 4
              */
             port?: number | null;

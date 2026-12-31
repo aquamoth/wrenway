@@ -11,7 +11,7 @@
 // Activate needs only the admin password and the internet port: internet itself is not required, since
 // a router may run in a lab without it, or its modem come up later. While the router has found no
 // internet port, the page has the owner choose one, so that port is never part of the home network
-// from Activate on (#488). And while another router hands out addresses on the LAN, the
+// from Activate on (#488); without one, Activate asks first whether to go without internet (#507). And while another router hands out addresses on the LAN, the
 // appliance refuses it (#318): the button is disabled, and an orange warning card at the top of the
 // page names that router, in one line, by the name the map gives it, or by its port while the
 // appliance knows it by nothing else. So it does while a DHCP server answers on one of the router's
@@ -28,8 +28,9 @@ import { AutomaticUpdates } from '../../system/AutomaticUpdates'
 import { useFirmware } from '../../system/firmware'
 import { useTimeZone } from '../../system/timeZone'
 import { TimeZoneField } from '../../system/TimeZoneField'
-import { online as isOnline } from '../../wan/internet'
-import { CHOOSE_PORT, portUnknown, WanPorts } from '../../wan/WanPorts'
+import { offline, online as isOnline } from '../../wan/internet'
+import { ConfirmDialog } from '../../ui/ConfirmDialog'
+import { CHOOSE_PORT, NOTHING_REACHES_IT, portUnknown, WanPorts } from '../../wan/WanPorts'
 import { useOnePort } from '../onePort'
 import { StepActions, type StepProps } from '../step'
 
@@ -42,16 +43,22 @@ export function ReadyStep({ setup, refresh }: StepProps) {
   const { firmware, spec, save } = useFirmware()
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState(false)
+  const [asking, setAsking] = useState(false)
   const canActivate = setup.status.password_saved
   const heldBack = useHeldBack()
   // On a box with one port, that port is the internet's.
   const needsPort = !!wan && !onePort && portUnknown(wan)
 
-  const activate = async () => {
+  const activate = async (without = false) => {
     if (busy) return
+    setAsking(false)
     setBusy(true)
     setFailed(false)
     try {
+      if (wan && without) {
+        const { refusal } = await write(api.PATCH('/api/v1/wans/{id}', { params: { path: { id: wan.id } }, body: { spec: { port: null, mobile: false } } }), IN_PLACE)
+        if (refusal) return setFailed(!isUnreachable(refusal))
+      }
       const { refusal, response } = await write(api.POST('/api/v1/setup/activate'), IN_PLACE)
       // 409: another browser activated it meanwhile, which is just as done.
       if (!refusal || response.status === 409) return await refresh()
@@ -68,7 +75,7 @@ export function ReadyStep({ setup, refresh }: StepProps) {
       {heldBack && <HeldBack>{heldBack}</HeldBack>}
       {wan && <InternetPort wan={wan} asks={needsPort} />}
       <ul className="divide-y divide-slate-200">
-        <Line done={online}>{online ? 'Internet' : wan?.spec.offline ? 'No internet' : 'No internet yet'}</Line>
+        <Line done={online}>{online ? 'Internet' : wan && offline(wan) ? 'No internet' : 'No internet yet'}</Line>
         <Line done={canActivate}>Admin password</Line>
         {wifi && <Line done>{`Wi-Fi ${wifi.spec.name}`}</Line>}
       </ul>
@@ -81,7 +88,10 @@ export function ReadyStep({ setup, refresh }: StepProps) {
       {wifi && onePort && <p className="my-3 text-sm text-slate-600">After Activate, join the Wi-Fi {wifi.spec.name}, then come back to this page.</p>}
       {wifi && !onePort && <p className="my-3 text-sm text-slate-600">After activation, you can change your Wi-Fi in <strong>Home → Wi-Fi</strong>.</p>}
       {wifi?.status.access_points.includes(ROUTER) && !onePort && <p className="my-3 text-sm text-slate-600">If you joined the router’s setup Wi-Fi, switch to {wifi.spec.name} after Activate and reopen Wrenway. Unless a signed-in device reaches Wrenway within 6½ minutes, setup Wi-Fi returns. A wired device can stay connected.</p>}
-      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || !!heldBack || needsPort, pending: busy, onClick: activate }]} />
+      <StepActions actions={[{ label, primary: true, leaves: true, tone: 'go', disabled: !canActivate || !!heldBack, pending: busy, onClick: () => (needsPort ? setAsking(true) : activate()) }]} />
+      <ConfirmDialog open={asking} title="Activate without internet?" action="Activate" onConfirm={() => activate(true)} onCancel={() => setAsking(false)}>
+        {NOTHING_REACHES_IT}
+      </ConfirmDialog>
     </>
   )
 }

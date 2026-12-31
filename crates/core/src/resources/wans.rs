@@ -30,19 +30,17 @@ pub struct Wan {
 /// no internet anywhere, the first port that got a lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct WanSpec {
-    /// The port, by the number printed on the box, from 1. Null with mobile internet and with none, and
-    /// while there is no WAN: nobody set one by hand, and no port had a lease until Activate. An
-    /// activated appliance then serves only the ports its owner's devices are on.
+    /// The port, by the number printed on the box, from 1. Null without one: `mobile` then says whether
+    /// that was chosen.
     #[schema(example = 2)]
     pub port: Option<u32>,
-    /// Whether mobile internet over USB is the home's only internet (`port` is then null): every port
-    /// belongs to the home. Before Activate the appliance picks it by itself while a phone shares its
-    /// internet and no port has any.
-    pub mobile: bool,
-    /// Whether the home goes without internet on purpose (`port` is then null and `mobile` false): every
-    /// port belongs to the home, and nothing is reported as down. A phone that shares its internet is
-    /// used all the same.
-    pub offline: bool,
+    /// Whether the home uses the mobile internet of a phone on USB: while the internet port has none, or
+    /// alone where `port` is null. With neither, the home goes without internet on purpose, and nothing is
+    /// reported as down. Without a port every port belongs to the home. Null while there is no WAN: nobody
+    /// chose anything, and no port had a lease until Activate. An activated appliance then serves only
+    /// the ports its owner's devices are on. Before Activate the appliance picks mobile internet by itself
+    /// while a phone shares its own and no port has any.
+    pub mobile: Option<bool>,
     /// How long the internet cable must have worked again before what is still open on mobile internet
     /// is ended, so that it opens again on the cable.
     pub end_mobile_after: EndMobileAfter,

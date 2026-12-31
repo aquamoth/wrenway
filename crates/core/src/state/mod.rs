@@ -73,14 +73,11 @@ pub struct State {
     /// restart, and no lease on another port moves it.
     #[serde(default)]
     pub wan_port: Option<u32>,
-    /// Whether mobile internet over USB is the home's only internet (#507), so that every port belongs
-    /// to the home: `wan_port` is then `None`. Left out of the document while it isn't.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub wan_mobile: bool,
-    /// Whether the home goes without internet on purpose: every port belongs to the home then too, and
-    /// `wan_port` and `wan_mobile` name nothing. Left out of the document while it doesn't.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub wan_offline: bool,
+    /// Whether the home uses a phone's mobile internet (#507): while the internet port has none, or
+    /// alone, with every port the home's, where `wan_port` is `None`. `None` while nobody has said:
+    /// a phone then stands in for the port all the same ([`State::internet`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wan_mobile: Option<bool>,
     /// When what is open on a phone's mobile internet is ended once the internet cable works again.
     #[serde(default, skip_serializing_if = "EndMobileAfter::is_default")]
     pub end_mobile_after: EndMobileAfter,

@@ -414,7 +414,7 @@ impl Operation {
             }
             Operation::UpdateWan { id, spec: patch } => {
                 find_wan(derive::wans(state, context.ports), id)?;
-                let Some((changed, summary)) = patch.apply_to(state, context.ports.map(|p| p.all.as_slice()))? else {
+                let Some((changed, summary)) = patch.apply_to(state, context.ports)? else {
                     return Ok(None);
                 };
                 after = changed;

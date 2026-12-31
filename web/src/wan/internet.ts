@@ -10,7 +10,6 @@ export const PHONE_ICON = 'tabler:device-mobile'
 export const MOBILE_ICON = 'tabler:antenna-bars-5'
 export const INTERNET_ICON = 'tabler:world'
 export const USB_ICON = 'tabler:usb'
-export const OFFLINE_ICON = 'tabler:world-off'
 
 /** What a row or a sheet shows: its state in a few words, in the colour of that state, and what the
  *  owner can do about it when something is wrong. */
@@ -29,16 +28,15 @@ const cableWorks = ({ status }: Wan) => !!status.lease && status.internet
 /** Whether the home has internet, over the cable or a phone. */
 export const online = (wan: Wan): boolean => !wan.status.checking && (cableWorks(wan) || !!phoneInUse(wan)?.internet)
 
-/** Whether the owner chose to have no internet port: mobile internet alone, or none at all. */
-export const noPort = ({ spec }: Wan): boolean => spec.mobile || spec.offline
+/** Whether the home goes without internet on purpose: neither a port nor mobile internet is on. */
+export const offline = ({ spec }: Wan): boolean => spec.port == null && spec.mobile === false
 
 /** One of the home's internet connections: the cable in the internet port, or a phone that shares its internet. */
 export type Connection = { phone?: Phone; inUse: boolean }
 
 /** The home's internet connections, in the order it uses them: the one the owner chose, then those that stand in for it. */
 export function connections(wan: Wan): Connection[] {
-  const phones = wan.status.mobile.filter((p) => p.sharing).map((phone) => ({ phone, inUse: phone.in_use && phone.internet }))
-  if (noPort(wan)) return phones
+  const phones = wan.status.mobile.filter((p) => p.sharing && wan.spec.mobile !== false).map((phone) => ({ phone, inUse: phone.in_use && phone.internet }))
   const cable = wan.spec.port != null ? [{ inUse: cableWorks(wan) && !phoneInUse(wan) }] : []
   return [...cable, ...phones]
 }
@@ -53,23 +51,26 @@ export function markOf(wan: Wan, phone?: Phone): Marked | undefined {
   return i < 0 ? undefined : { inUse: all[i].inUse, number: all.length > 1 ? i + 1 : undefined }
 }
 
-/** The phone the choice of mobile internet stands for: the one in use, else the first that shares its internet. */
-export const mobilePhone = (wan: Wan): Phone | undefined => phoneInUse(wan) ?? wan.status.mobile.find((p) => p.sharing)
+/** The phone that is the Internet itself in a home on mobile internet alone: the one in use, else the first that shares its internet. */
+export const onlyPhone = (wan: Wan): Phone | undefined => (wan.spec.port == null && wan.spec.mobile ? (phoneInUse(wan) ?? wan.status.mobile.find((p) => p.sharing)) : undefined)
 
 /** Whether the internet port, or mobile internet in its place, has no internet: with a port, the home may be online over a phone meanwhile. Not while no port is known, or the home goes without on purpose: there is none to be down. */
 export function down(wan: Wan): boolean {
   if (wan.status.checking) return false
-  return wan.spec.mobile ? !online(wan) : wan.spec.port != null && !cableWorks(wan)
+  return wan.spec.port != null ? !cableWorks(wan) : !!wan.spec.mobile && !online(wan)
 }
 
 /** Whether the internet the owner chose is there; `undefined` while nobody can tell, or the home goes without on purpose. */
 export function reached(wan: Wan): boolean | undefined {
-  if (wan.status.checking || (wan.spec.offline && !online(wan))) return undefined
+  if (wan.status.checking || offline(wan)) return undefined
   return online(wan) && !down(wan)
 }
 
 /** What to do on a phone that is plugged in but doesn't share its internet. */
 const turnOn = (phone: Phone) => `Turn on USB tethering on ${phone.name}`
+
+/** What to do on one that does, while mobile internet is off. */
+const choose = (phone: Phone) => `Choose Mobile to use ${phone.name}`
 
 /** The internet in one line, as setup's check and the Internet's sheet have it. */
 export function internetState(wan: Wan): InternetState {
@@ -78,13 +79,14 @@ export function internetState(wan: Wan): InternetState {
   if (used) return phoneState(wan, used, `${used.name} · Connected`, `${used.name} · No internet`)
   const { port, mobile } = wan.spec
   if (cableWorks(wan)) return { text: `Port ${port} · Connected`, color: GREEN }
-  if (wan.spec.offline) return { text: 'No internet, as you chose', color: GREY }
-  const idle = wan.status.mobile.find((p) => !p.sharing)
-  if (mobile) {
+  if (offline(wan)) return { text: 'No internet connection chosen', color: GREY }
+  const idle = mobile === false ? undefined : wan.status.mobile.find((p) => !p.sharing)
+  if (port == null && mobile) {
     if (idle) return { text: `${idle.name} · Not sharing`, color: AMBER, hint: turnOn(idle) }
     return wan.status.mobile.length ? { text: 'Checking…', color: GREY } : { text: 'No mobile modem', color: AMBER, hint: 'Plug in the mobile modem' }
   }
-  const tether = idle && turnOn(idle)
+  const unused = mobile === false && wan.status.mobile.find((p) => p.sharing)
+  const tether = unused ? choose(unused) : idle && turnOn(idle)
   if (port == null) {
     // A box with one port has no free port to choose from: the cable goes into that one (#278).
     const [only, ...more] = wan.status.ports
@@ -99,8 +101,10 @@ export function internetState(wan: Wan): InternetState {
 /** A phone in one line, as its sheet has it. One that doesn't share its internet is a problem only while the home has none and wants it. */
 export function phoneState(wan: Wan, phone: Phone, works = 'In use', fails = 'No internet'): InternetState {
   if (phone.in_use) return phone.internet ? { text: works, color: GREEN } : { text: fails, color: AMBER, hint: `Check the mobile data on ${phone.name}` }
-  if (phone.sharing) return { text: 'Waiting', color: GREY }
-  return online(wan) || wan.status.checking || wan.spec.offline ? { text: 'Not sharing', color: GREY } : { text: 'Not sharing', color: AMBER, hint: turnOn(phone) }
+  const wanted = down(wan) && !online(wan)
+  if (phone.sharing && wan.spec.mobile !== false) return { text: 'Waiting', color: GREY }
+  if (phone.sharing) return wanted ? { text: 'Not used', color: AMBER, hint: choose(phone) } : { text: 'Not used', color: GREY }
+  return online(wan) || wan.status.checking || wan.spec.mobile === false ? { text: 'Not sharing', color: GREY } : { text: 'Not sharing', color: AMBER, hint: turnOn(phone) }
 }
 
 /** What to say while the internet is down: what is used until it is back, or what to do; nothing while it isn't. */

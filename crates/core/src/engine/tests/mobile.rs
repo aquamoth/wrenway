@@ -175,18 +175,18 @@ async fn setup_picks_mobile_internet_where_no_port_has_any_and_activate_keeps_it
     engine.observed(upstream(PIXEL, 0, Some(0), true)).await.unwrap();
     listened_on_every_port(&engine).await;
     let spec = || engine.wans().unwrap().remove(0).spec;
-    assert_eq!((spec().port, spec().mobile), (None, true));
+    assert_eq!((spec().port, spec().mobile), (None, Some(true)));
 
     // A modem that is still starting: checked on, outside the home, and in nobody's way.
     engine.observed(upstream(3, 1, None, false)).await.unwrap();
-    assert_eq!((spec().port, spec().mobile), (None, true));
+    assert_eq!((spec().port, spec().mobile), (None, Some(true)));
     assert!(!mock.dhcp().unwrap().ports.contains(&3) && !mock.dhcp().unwrap().quiet_untagged);
     engine.observed(upstream(3, 1, Some(1), true)).await.unwrap();
-    assert_eq!((spec().port, spec().mobile), (Some(3), false), "a port with internet goes first");
+    assert_eq!((spec().port, spec().mobile), (Some(3), Some(true)), "a port with internet goes first");
     engine.observed(quiet(3)).await.unwrap();
 
     engine.activate(root_on_the_web()).await.unwrap();
-    assert_eq!((spec().port, spec().mobile), (None, true));
+    assert_eq!((spec().port, spec().mobile), (None, Some(true)));
     assert_eq!(mock.dhcp().unwrap().ports, BOX, "every port belongs to the home");
     engine.observed(upstream(3, 1, Some(1), true)).await.unwrap();
     assert_eq!(lines(&mock).0, Some(PIXEL), "nothing on a port moves it from then on");

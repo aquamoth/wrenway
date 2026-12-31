@@ -352,7 +352,7 @@ describe('a phone on the router’s USB', () => {
   const drawn = (mobile: boolean, cable: boolean, ...phones: Wan['status']['mobile']) => {
     const wan: Wan = {
       id: '1',
-      spec: { port: mobile ? null : 1, mobile, offline: false, end_mobile_after: 'one_minute' },
+      spec: { port: mobile ? null : 1, mobile: true, end_mobile_after: 'one_minute' },
       status: { checking: false, lease: cable ? { address: '198.51.100.102', gateway: null } : null, internet: cable, ports: [1, 2, 3, 4, 5], other_routers: [], held_addresses: [], vlan_servers: [], mobile: phones },
     }
     const root = tree(infrastructure, links, [], ONLINE_ONLY, [], wan)!

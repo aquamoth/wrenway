@@ -9,7 +9,7 @@ const used = phone({ sharing: true, in_use: true, internet: true })
 function wan(cable: 'works' | 'fails' | 'none', mobile: Phone[] = [], spec: Partial<Wan['spec']> = {}): Wan {
   return {
     id: '1',
-    spec: { port: 1, mobile: false, offline: false, end_mobile_after: 'one_minute', ...spec },
+    spec: { port: 1, mobile: true, end_mobile_after: 'one_minute', ...spec },
     status: { checking: false, lease: cable === 'none' ? null : { address: '198.51.100.102', gateway: null }, internet: cable === 'works', ports: [1, 2], other_routers: [], held_addresses: [], vlan_servers: [], mobile },
   }
 }
@@ -41,22 +41,19 @@ describe('the internet, over the cable or a phone', () => {
     expect(trouble(wan('none', [phone()], modem))).toBe('Turn on USB tethering on Pixel 7a')
   })
 
-  it('is no trouble in a home that goes without, and a phone is used there all the same', () => {
-    const offline = { port: null, offline: true }
-    for (const w of [wan('none', [], offline), wan('none', [phone()], offline)]) {
+  it('is no trouble in a home that goes without', () => {
+    const offline = { port: null, mobile: false }
+    for (const w of [wan('none', [], offline), wan('none', [phone({ sharing: true })], offline)]) {
       expect([online(w), down(w), reached(w), trouble(w)]).toEqual([false, false, undefined, undefined])
-      expect(internetState(w)).toEqual({ text: 'No internet, as you chose', color: GREY })
+      expect(internetState(w)).toEqual({ text: 'No internet connection chosen', color: GREY })
     }
     expect(phoneState(wan('none', [phone()], offline), phone())).toEqual({ text: 'Not sharing', color: GREY })
-    const shared = wan('none', [used], offline)
-    expect([reached(shared), internetState(shared).text]).toEqual([true, 'Pixel 7a · Connected'])
-    expect(markOf(shared, used)).toEqual({ inUse: true, number: undefined })
   })
 
   it('isn’t known to be down while the router checks, or knows no internet port', () => {
     const w = wan('none')
     expect(down({ ...w, status: { ...w.status, checking: true } })).toBe(false)
-    expect(down(wan('none', [], { port: null }))).toBe(false)
+    expect(down(wan('none', [], { port: null, mobile: null }))).toBe(false)
   })
 })
 
@@ -86,6 +83,15 @@ describe('a phone', () => {
     expect(phoneState(wan('works', [phone()]), phone())).not.toHaveProperty('hint')
     expect(phoneState(wan('fails', [phone()]), phone())).toMatchObject({ text: 'Not sharing', hint: 'Turn on USB tethering on Pixel 7a' })
     expect(phoneState(wan('fails', [used, phone({ id: 'EXAMPLE0002' })]), phone({ id: 'EXAMPLE0002' })).hint, 'another is in use').toBeUndefined()
+  })
+
+  it('isn’t used while mobile internet is off, and the way to use it is told once there is no internet', () => {
+    const [sharing, off] = [phone({ sharing: true }), { mobile: false }]
+    expect(phoneState(wan('works', [sharing], off), sharing)).toEqual({ text: 'Not used', color: GREY })
+    expect(markOf(wan('works', [sharing], off), sharing)).toBeUndefined()
+    expect(phoneState(wan('fails', [sharing], off), sharing)).toMatchObject({ text: 'Not used', hint: 'Choose Mobile to use Pixel 7a' })
+    expect(trouble(wan('fails', [sharing], off))).toBe('Choose Mobile to use Pixel 7a')
+    expect(trouble(wan('none', [phone()], off))).toBe('Plug the internet cable into port 1')
   })
 
   it('waits while the cable works, and is in use otherwise', () => {

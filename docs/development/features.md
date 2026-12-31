@@ -200,10 +200,10 @@ Tests: `crates/core/src/usage/tests.rs` (made-up time: borders, clocks that jump
 
 ## Mobile internet
 
-(issue #507; `crates/core/src/mobile.rs`, `engine/hal.rs`; the HAL's side in [`docs/design/hal.md`](../design/hal.md), "A phone on the box's USB"; the rules in [`docs/design/first-boot.md`](../design/first-boot.md), "Mobile internet from a phone"). `mobile::next` (pure) says from the state and what the ports and phones see which line the home's internet goes over and which it is leaving, and `Engine::settle_line` keeps it in `Ports::line` after each observation, change and clock reading, before clients or the HAL hear of any of it. It is live state: a core that starts again works it out afresh. `State::internet` (a port, "Mobile" or "None") and `State.end_mobile_after` are what the owner set.
+(issue #507; `crates/core/src/mobile.rs`, `engine/hal.rs`; the HAL's side in [`docs/design/hal.md`](../design/hal.md), "A phone on the box's USB"; the rules in [`docs/design/first-boot.md`](../design/first-boot.md), "Mobile internet from a phone"). `mobile::next` (pure) says from the state and what the ports and phones see which line the home's internet goes over and which it is leaving, and `Engine::settle_line` keeps it in `Ports::line` after each observation, change and clock reading, before clients or the HAL hear of any of it. It is live state: a core that starts again works it out afresh. `State::internet` (a port or none, and "Mobile" on or off) and `State.end_mobile_after` are what the owner set.
 
 - **What the areas are derived from** is `derive::line`, the line in use; `derive::wan_port` stays the internet port, which serves nobody whichever line is in use. The alarm wakes the core when the line being left has had its time.
-- **"None" is `Wan::Mobile` to all that is derived**: every port the home's, and a phone used if there is one. Only `WanSpec` and the web UI tell them apart, so that nothing says the internet is down.
+- **Without an internet port every port is the home's** (`Wan::Mobile` to all that is derived), whether Mobile is on or off. `State::internet` is `None` only while nobody chose either: then the port isn't known (#488), and an activated router serves its owner's ports alone.
 - **The web UI's words** for all of it are in `web/src/wan/internet.ts`.
 
 ## Time per site

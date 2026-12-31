@@ -44,8 +44,16 @@ impl Leaving {
     }
 }
 
+/// Whether the home uses the mobile internet of a phone: unless the owner turned it off.
+fn uses_phones(state: &State) -> bool {
+    state.internet().is_none_or(|internet| internet.mobile)
+}
+
 /// The line from now on, by what the ports and the phones see `now`.
 pub fn next(state: &State, ports: &Ports, now: Option<Timestamp>) -> Line {
+    if !uses_phones(state) {
+        return Line::default();
+    }
     let Line { phone, leaving } = ports.line;
     let shares = |phone: &u32| ports.phone_leases.contains_key(phone);
     let cable = derive::wan_port(state, Some(ports)).and_then(|port| ports.leases.get(&port));
@@ -78,7 +86,7 @@ pub fn checked(state: &State, ports: &Ports) -> Vec<u32> {
         Some(phone) => ports.phone_leases.get(&phone),
         None => derive::wan_port(state, Some(ports)).and_then(|port| ports.leases.get(&port)),
     };
-    if internet.is_some_and(|lease| lease.internet) {
+    if !uses_phones(state) || internet.is_some_and(|lease| lease.internet) {
         return Vec::new();
     }
     ports.phone_leases.keys().copied().filter(|phone| Some(*phone) != ports.line.phone).collect()
@@ -194,12 +202,15 @@ mod tests {
     }
 
     #[test]
-    fn a_home_with_no_internet_port_uses_a_phone_whatever_the_ports_see() {
-        let ports = ports(Some(true), &[(PIXEL, true)], cable());
-        for internet in [Internet::Mobile, Internet::Offline] {
-            let mut state = home();
-            state.set_internet(Some(internet));
-            assert_eq!(next(&state, &ports, Some(at(0))), on(PIXEL), "{internet:?}");
+    fn mobile_internet_alone_goes_over_a_phone_whatever_the_ports_see_and_turned_off_over_none() {
+        let seen = ports(Some(true), &[(PIXEL, true)], cable());
+        let mut state = home();
+        state.set_internet(Internet { port: None, mobile: true });
+        assert_eq!(next(&state, &seen, Some(at(0))), on(PIXEL));
+        for port in [None, Some(1)] {
+            state.set_internet(Internet { port, mobile: false });
+            let seen = ports(Some(false), &[(PIXEL, true), (OTHER, false)], on(PIXEL));
+            assert_eq!((next(&state, &seen, Some(at(0))), checked(&state, &seen)), (cable(), vec![]));
         }
     }
 }

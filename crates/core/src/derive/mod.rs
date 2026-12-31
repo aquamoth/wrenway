@@ -196,11 +196,8 @@ pub fn wan_port(state: &State, ports: Option<&Ports>) -> Option<u32> {
 
 /// The WAN, as [`wan_port`] tells the port, or mobile internet alone (#507).
 pub fn wan(state: &State, ports: Option<&Ports>) -> Option<Wan> {
-    let chosen = state.internet().map(|internet| match internet {
-        Internet::Port(port) => Wan::Port(port),
-        // Without internet the ports are the home's, and a phone is used, as with mobile internet.
-        Internet::Mobile | Internet::Offline => Wan::Mobile,
-    });
+    // With no internet port the ports are the home's, whether a phone is used or nothing.
+    let chosen = state.internet().map(|internet| internet.port.map_or(Wan::Mobile, Wan::Port));
     if state.activated {
         return chosen;
     }
@@ -217,11 +214,8 @@ pub fn line(state: &State, ports: Option<&Ports>) -> Option<u32> {
 /// (#488). It then serves only the ports its owner is on ([`dhcp`]), until someone sets the WAN.
 /// Always `false` before Activate, when the appliance is still looking for it.
 pub fn internet_port_unknown(state: &State, ports: &Ports) -> bool {
-    let known = match state.internet() {
-        Some(Internet::Port(wan)) => ports.all.contains(&wan),
-        other => other.is_some(),
-    };
-    state.activated && !known
+    let known = |internet: Internet| internet.port.is_none_or(|wan| ports.all.contains(&wan));
+    state.activated && !state.internet().is_some_and(known)
 }
 
 /// The port setup waits for the internet of, while it goes by a phone's ([`wan_pick::waiting`]).

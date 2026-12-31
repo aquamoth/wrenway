@@ -14818,8 +14818,6 @@
         "type": "object",
         "description": "Which port the WAN is on, or mobile internet over USB: the one the owner set by hand, on any port of the box. Until the owner\ndoes, the appliance picks it by itself: the first port whose lease reaches the internet, or, with\nno internet anywhere, the first port that got a lease.",
         "required": [
-          "mobile",
-          "offline",
           "end_mobile_after"
         ],
         "properties": {
@@ -14828,12 +14826,11 @@
             "description": "How long the internet cable must have worked again before what is still open on mobile internet\nis ended, so that it opens again on the cable."
           },
           "mobile": {
-            "type": "boolean",
-            "description": "Whether mobile internet over USB is the home's only internet (`port` is then null): every port\nbelongs to the home. Before Activate the appliance picks it by itself while a phone shares its\ninternet and no port has any."
-          },
-          "offline": {
-            "type": "boolean",
-            "description": "Whether the home goes without internet on purpose (`port` is then null and `mobile` false): every\nport belongs to the home, and nothing is reported as down. A phone that shares its internet is\nused all the same."
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the home uses the mobile internet of a phone on USB: while the internet port has none, or\nalone where `port` is null. With neither, the home goes without internet on purpose, and nothing is\nreported as down. Without a port every port belongs to the home. Null while there is no WAN: nobody\nchose anything, and no port had a lease until Activate. An activated appliance then serves only\nthe ports its owner's devices are on. Before Activate the appliance picks mobile internet by itself\nwhile a phone shares its own and no port has any."
           },
           "port": {
             "type": [
@@ -14841,7 +14838,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The port, by the number printed on the box, from 1. Null with mobile internet and with none, and\nwhile there is no WAN: nobody set one by hand, and no port had a lease until Activate. An\nactivated appliance then serves only the ports its owner's devices are on.",
+            "description": "The port, by the number printed on the box, from 1. Null without one: `mobile` then says whether\nthat was chosen.",
             "example": 2,
             "minimum": 0
           }
@@ -14867,14 +14864,7 @@
               "boolean",
               "null"
             ],
-            "description": "Whether mobile internet over USB is the home's only internet, so that every port belongs to the\nhome. Not together with a `port` or `offline`, either of which ends it."
-          },
-          "offline": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "description": "Whether the home goes without internet on purpose, so that every port belongs to the home and\nnothing is reported as down. Not together with a `port` or `mobile`, either of which ends it."
+            "description": "Whether the home uses the mobile internet of a phone on USB: while the internet port has none, or\nalone where there is no internet port. With neither, the home goes without internet, and nothing\nis reported as down."
           },
           "port": {
             "type": [
@@ -14882,7 +14872,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Makes this port the WAN by hand, by the number printed on the box: any port the box has,\nwith a lease or not. From then on the appliance no longer picks the WAN by itself.",
+            "description": "Makes this port the WAN by hand, by the number printed on the box: any port the box has,\nwith a lease or not. From then on the appliance no longer picks the WAN by itself. `null` has the\nhome go without an internet port, so that every port belongs to the home. Chosen while there was\nneither a port nor `mobile`, a port has a phone stand in for it too, unless `mobile` says otherwise.",
             "example": 4,
             "minimum": 0
           }
