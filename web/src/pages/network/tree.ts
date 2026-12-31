@@ -19,6 +19,9 @@
 // port of one, and the cable that leaves that port (to a device too). A slow cable's is marked so as
 // well, to show its speed on the wire.
 //
+// **Phones** on the router's USB (#507) hang off the router with no port, whether the home's internet
+// goes over them or not.
+//
 // The infrastructure drawn is the router, every inferred switch, and every switch and access point the
 // router found. One nobody trusted yet (#164), and one in the Black hole (#166), is `apart`, in its
 // group. One nobody trusted yet hangs where the router placed it, from what it and its neighbours tell
@@ -34,12 +37,13 @@
 // online devices only at first) takes out devices, and with an access group a switch or an access
 // point apart in it: a trusted one always stays. Hiding the Black hole hides what it cuts off too.
 import type { Likely } from '../../devices/icon'
-import type { Anomaly, Device, Infrastructure, Schemas } from '../../api/client'
+import type { Anomaly, Device, Infrastructure, Schemas, Wan } from '../../api/client'
 import { isShown } from '../../devices/shown'
+import { down, PHONE_ICON, phoneState } from '../../wan/internet'
 
 export type Link = Schemas['Link']
-/** What an item is; `internet` is the map's own, on the router's WAN port. */
-export type Kind = Infrastructure['spec']['kind'] | 'device' | 'internet'
+/** What an item is; `internet` is the map's own, on the router's WAN port; `phone` one on the router's USB (#507), which may be a device on its Wi-Fi too. */
+export type Kind = Infrastructure['spec']['kind'] | 'device' | 'phone' | 'internet'
 
 /** One item of the map: an item of infrastructure, the router included, or a device. */
 export type Node = {
@@ -55,6 +59,12 @@ export type Node = {
   online: boolean
   /** A device's access group, by id. */
   group?: string
+  /** On the router: its internet port has no internet, so the Internet's line is orange, though the home may be online over a phone (#507). */
+  internetDown?: boolean
+  /** A phone the home's internet goes over (#507). */
+  inUse?: boolean
+  /** Whether a phone is in use, waits or doesn't share its internet: what its mark says. */
+  state?: string
   /** A device's own icon (`spec.icon`, #223), if it has one. */
   icon?: string | null
   /** What a device likely is and the system it likely runs (its `status`), whose icon is its default. */
@@ -163,8 +173,8 @@ export function itemNode(item: Infrastructure, anomalies: Anomaly[] = []): Node 
   }
 }
 
-/** The map's tree, its root the router; `undefined` while the appliance hasn't listed itself. */
-export function tree(infrastructure: Infrastructure[], links: Link[], devices: Device[], filter: Filter, anomalies: Anomaly[] = []): Node | undefined {
+/** The map's tree, its root the router; `undefined` while the appliance hasn't listed itself. The phones on the router's USB, and whether its internet is down, are `wan`'s. */
+export function tree(infrastructure: Infrastructure[], links: Link[], devices: Device[], filter: Filter, anomalies: Anomaly[] = [], wan?: Wan): Node | undefined {
   const open = anomalies.filter((a) => !a.spec.accepted)
   const onPort = (id: string, port?: number | null, kind?: Anomaly['status']['kind']) =>
     port != null && open.some(({ status }) => status.on.item === id && status.on.port === port && (!kind || status.kind === kind))
@@ -223,6 +233,14 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     }
   }
 
+  if (wan) {
+    root.internetDown = down(wan) || undefined
+    for (const phone of wan.status.mobile) {
+      const { text, hint } = phoneState(wan, phone)
+      const attention = !!hint || undefined
+      root.children.push({ wifi: false, attention, item: { key: `phone:${phone.id}`, id: phone.id, kind: 'phone', name: phone.name, icon: PHONE_ICON, online: true, inUse: phone.in_use || undefined, state: text, attention, ports: [], children: [] } })
+    }
+  }
   for (const node of nodes.values()) node.children = ordered(node.children)
   if (filter.hidden.has('black_hole')) pruneHoled(root)
   const cut = new Set<Node>()
@@ -244,6 +262,7 @@ function pruneHoled(node: Node) {
  */
 function greyFrom(node: Node, waiting: boolean, cut: boolean, cutOff: Set<Node>) {
   for (const { item } of node.children) {
+    if (item.kind === 'phone') continue
     if (item.kind === 'device') {
       item.dim = cut || undefined
       continue
@@ -258,7 +277,7 @@ function greyFrom(node: Node, waiting: boolean, cut: boolean, cutOff: Set<Node>)
 
 /** Port order, then what is on no port: infrastructure first, each in the order it came. */
 function ordered(children: Attach[]): Attach[] {
-  const rank = (a: Attach) => (a.port !== undefined ? 0 : a.item.kind === 'device' ? 2 : 1)
+  const rank = (a: Attach) => (a.port !== undefined ? 0 : a.item.kind === 'device' ? 2 : a.item.kind === 'phone' ? 3 : 1)
   return children
     .map((a, i) => ({ a, i }))
     .sort((x, y) => rank(x.a) - rank(y.a) || (x.a.port ?? 0) - (y.a.port ?? 0) || x.i - y.i)

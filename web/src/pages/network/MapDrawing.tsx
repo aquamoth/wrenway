@@ -19,8 +19,9 @@ export type MapDrawingProps = {
   /** A green tick on each switch or access point the owner trusted. */
   ticks?: boolean
   onHub: (placed: Placed) => void
+  /** A tap on a device, a phone on the router's USB, or the Internet. */
   onDevice: (placed: Placed) => void
-  /** While the owner arranges the map: a pointer went down on an item. The Internet is a control then too. */
+  /** While the owner arranges the map: a pointer went down on an item. */
   onGrab?: (node: Node) => void
   /** The item picked while arranging, by key: ringed. A hub's ring is its selected one. */
   picked?: string
@@ -31,7 +32,7 @@ export type MapDrawingProps = {
 const at = (d: Drawn) => `translate(${d.x},${d.y}) scale(${d.scale})`
 
 export function MapDrawing({ scene: s, size, mark, reach, internet, ticks, onHub, onDevice, onGrab, picked, under }: MapDrawingProps) {
-  const name = (node: Node) => [node.name, node.kind === 'device' || node.apart ? mark(node)?.text : undefined].filter(Boolean).join(' ')
+  const name = (node: Node) => [node.name, node.kind === 'device' || node.kind === 'phone' || node.apart ? mark(node)?.text : undefined].filter(Boolean).join(' ')
   const grab = (node: Node) => onGrab && (() => onGrab(node))
   const ring = (node: Node) => picked === node.key && <circle r={ICON + 4} fill="none" stroke={SELECTED} strokeWidth={2.5} />
   const internetArt = s.internet && <InternetArt labels={s.internet.labels} reach={internet} />
@@ -46,15 +47,11 @@ export function MapDrawing({ scene: s, size, mark, reach, internet, ticks, onHub
       <g role="list" aria-label="Network">
         {s.internet && (
           <g role="listitem">
-            {onGrab ? (
-              <Control label="Internet" current={picked === s.internet.placed.node.key} onActivate={() => onDevice(s.internet!.placed)} onGrab={grab(s.internet.placed.node)} transform={at(s.internet.at)}>
-                <rect x={-36} y={-40} width={72} height={62} fill="transparent" />
-                {ring(s.internet.placed.node)}
-                {internetArt}
-              </Control>
-            ) : (
-              <g transform={at(s.internet.at)}>{internetArt}</g>
-            )}
+            <Control label="Internet" current={picked === s.internet.placed.node.key} onActivate={() => onDevice(s.internet!.placed)} onGrab={grab(s.internet.placed.node)} transform={at(s.internet.at)}>
+              <rect x={-36} y={-40} width={72} height={62} fill="transparent" />
+              {ring(s.internet.placed.node)}
+              {internetArt}
+            </Control>
           </g>
         )}
         {s.devices.map(({ placed: p, at: d, labels }) => (

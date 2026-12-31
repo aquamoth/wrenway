@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// The DHCP server serves from the rest of the LAN subnet, and from the rest of each group subnet
 /// (see [`crate::Dhcp`]).
 ///
-/// **A phone as a line** (contract version 62, #507): a phone plugged into the box that shares its
+/// **A phone as a line** (contract version 63, #507): a phone plugged into the box that shares its
 /// mobile internet over USB gets a DHCP client like a port with no WAN, and never joins the LAN. The
 /// core names it as `wan` while the internet port has no internet, and the box routes, masquerades,
 /// shapes and asks its DNS servers there as it did on the port.
@@ -58,13 +58,13 @@ pub struct Networks {
     // port carries the LAN untagged only.
     #[serde(default)]
     pub trunks: Vec<u32>,
-    // The line the appliance is leaving (contract version 62, #507), numbered as `wan`: what is
+    // The line the appliance is leaving (contract version 63, #507), numbered as `wan`: what is
     // open on it goes on there, and everything new goes out through `wan`. A line that is neither
     // of the two has its open connections ended, so that each device opens them again on `wan`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub leaving: Option<u32>,
     // The phones, besides the line in use, that the HAL runs the internet check over (contract
-    // version 62): a check uses mobile data, so no other phone gets one. Every port gets them.
+    // version 63): a check uses mobile data, so no other phone gets one. Every port gets them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub checked: Vec<u32>,
 }

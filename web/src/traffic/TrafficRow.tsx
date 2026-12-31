@@ -2,10 +2,10 @@
 // It opens its traffic in a sheet over this one.
 import { useOpenSheet } from '../ui/sheets'
 import { useSpeedNow } from './now'
-import type { UsageOf } from './sources'
+import type { SheetOf } from './sources'
 import { TrafficSheet } from './TrafficSheet'
 
-export function TrafficRow({ of }: { of: UsageOf }) {
+export function TrafficRow({ of }: { of: SheetOf }) {
   const openSheet = useOpenSheet()
   const now = useSpeedNow(of)
   return (

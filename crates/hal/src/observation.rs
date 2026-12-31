@@ -65,7 +65,7 @@ pub struct Observation {
     // report replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<PluginStates>,
-    // Every phone plugged into the box now (contract version 62, #507): a new report replaces the one
+    // Every phone plugged into the box now (contract version 63, #507): a new report replaces the one
     // before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mobile: Option<MobileConnections>,
@@ -259,7 +259,7 @@ pub struct UpstreamLease {
 /// The lowest number a phone gets ([`MobileConnection::number`]): above any port's.
 pub const MOBILE_FROM: u32 = 101;
 
-/// Every phone plugged into the box now, as it is now (contract version 62, #507). A new report
+/// Every phone plugged into the box now, as it is now (contract version 63, #507). A new report
 /// replaces the one before.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct MobileConnections {

@@ -2,7 +2,12 @@
 // before and the highest speed, the bars, and what a usual week is. The whole home's is by access group,
 // and a group picked shows that group's alone. The appliance counts; it is read for each period,
 // again about every minute while the period goes on, and the last figures stay until the new ones are here.
+//
+// Once the home's internet has gone over a phone on the router's USB (#507), the whole home's also has
+// how much went over the internet cable and over each phone. That is counted on each line itself, so it
+// has what the router uses too.
 import { useEffect, useState, type ReactNode } from 'react'
+import type { Schemas } from '../api/client'
 import { onLive, useLive } from '../api/live'
 import { useGroups } from '../groups/live'
 import { cx } from '../ui/cx'
@@ -12,7 +17,7 @@ import { bytesText, periodName } from './format'
 import { ALL, DOWNLOAD, INFRASTRUCTURE, partsOf, type Part } from './groups'
 import { DELETED } from './recording'
 import { PeriodSteps } from './PeriodSteps'
-import { HOME, readUsage, type UsageOf } from './sources'
+import { HOME, readLines, readUsage, type UsageOf } from './sources'
 import { Key } from './Tip'
 import { barsOf, bytesOf, comparison, highest, latestDay, PERIODS, steps, weekOf, WAYS, type Asked as AskedPeriod, type PeriodName, type Usage, type Way } from './usage'
 import { UsageBars } from './UsageBars'
@@ -49,6 +54,9 @@ export function UsageCards({ of, name = 'in all', colour = DOWNLOAD }: { of: Usa
   const others = usage && of.kind === 'home' && !picked ? all.filter((p, n) => !pickable.includes(p) && bars.some((b) => b.parts[n] > 0)) : []
   const compared = usage && comparison(usage, way)
   const week = usage ? weekOf(usage, way) : NO_WEEK
+
+  // A phone the home's internet never went over: nothing to draw yet.
+  if (of.kind === 'line' && !got) return <p className="min-h-14 rounded-2xl bg-white p-4 text-sm text-slate-500 shadow-sm">{failed}</p>
 
   return (
     <>
@@ -94,11 +102,35 @@ export function UsageCards({ of, name = 'in all', colour = DOWNLOAD }: { of: Usa
         <p className="mb-2 min-h-5 text-sm text-slate-500 tabular-nums">{!failed && compared}</p>
         <UsageBars period={usage?.period ?? asked.period} bars={bars} parts={parts} label={usage ? `Usage in ${periodName(usage.period, usage.from)}` : 'Usage'} onOpen={(date) => setAsked({ ...asked, period: usage?.period === 'year' ? 'month' : 'day', date })} />
       </div>
-      <div className="mt-3 rounded-2xl bg-white p-4 shadow-sm">
-        <h3 className="mb-2 font-semibold">{week.title}</h3>
-        <UsualWeek week={week} colour={parts.length === 1 ? parts[0].colour : ALL} name={parts.length === 1 ? parts[0].name : 'in all'} />
-      </div>
+      {of.kind === 'home' && got && !picked && <Lines got={got} way={way} />}
+      {of.kind !== 'line' && (
+        <div className="mt-3 rounded-2xl bg-white p-4 shadow-sm">
+          <h3 className="mb-2 font-semibold">{week.title}</h3>
+          <UsualWeek week={week} colour={parts.length === 1 ? parts[0].colour : ALL} name={parts.length === 1 ? parts[0].name : 'in all'} />
+        </div>
+      )}
     </>
+  )
+}
+
+/** How much went over the internet cable and over each phone, in the period the figures shown are of; nothing while no phone was ever used. */
+function Lines({ got, way }: { got: NonNullable<Answered['got']>; way: Way }) {
+  const [lines, setLines] = useState<Schemas['LineUsage'][]>([])
+  useEffect(() => {
+    let still = true
+    void readLines(got.asked.period, got.asked.date).then(({ lines }) => still && lines && setLines(lines))
+    return () => void (still = false)
+  }, [got])
+  if (!lines.some((l) => l.name)) return null
+  return (
+    <dl aria-label="Internet connections" className="mt-3 divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 shadow-sm">
+      {lines.map((l) => (
+        <div key={l.id} className="flex justify-between gap-4 py-2.5">
+          <dt className="truncate">{l.name ?? 'Internet cable'}</dt>
+          <dd className="font-semibold tabular-nums">{bytesText(bytesOf(way, l.usage.total))}</dd>
+        </div>
+      ))}
+    </dl>
   )
 }
 

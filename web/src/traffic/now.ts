@@ -2,10 +2,10 @@
 // reading (#386): for a card or a row that opens the traffic sheet.
 import { useLive } from '../api/live'
 import { speedIn, useTrafficUnit } from '../ui/trafficUnit'
-import type { UsageOf } from './sources'
+import type { SheetOf } from './sources'
 
 /** In words: "Download 104 · Upload 0.2 Mbit/s"; `undefined` until the router has told. */
-export function useSpeedNow(of: UsageOf): string | undefined {
+export function useSpeedNow(of: SheetOf): string | undefined {
   const reading = useLive('traffic')?.[0]
   const unit = useTrafficUnit()
   if (!reading) return undefined

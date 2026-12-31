@@ -45,7 +45,7 @@ pub struct Reachability {
     // a black-holed one.
     pub paused: Vec<String>,
     // The hardware addresses, on the home's own network, of the phones whose mobile internet the
-    // appliance uses (contract version 62, #507): what they send to the internet through the
+    // appliance uses (contract version 63, #507): what they send to the internet through the
     // appliance is silently dropped, so that they use their mobile internet and not the home's
     // Wi-Fi, which gets its internet from them. They reach everything else as before.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

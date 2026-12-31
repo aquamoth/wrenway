@@ -28,13 +28,14 @@ import { AutomaticUpdates } from '../../system/AutomaticUpdates'
 import { useFirmware } from '../../system/firmware'
 import { useTimeZone } from '../../system/timeZone'
 import { TimeZoneField } from '../../system/TimeZoneField'
+import { online as isOnline } from '../../wan/internet'
 import { CHOOSE_PORT, portUnknown, WanPorts } from '../../wan/WanPorts'
 import { useOnePort } from '../onePort'
 import { StepActions, type StepProps } from '../step'
 
 export function ReadyStep({ setup, refresh }: StepProps) {
   const wan = useLive('wans')?.[0]
-  const online = wan?.status.internet ?? false
+  const online = !!wan && isOnline(wan)
   // The Wi-Fi, once there is one to configure: the wizard then has its step too.
   const wifi = useLive('wifi')?.[0]
   const onePort = useOnePort()

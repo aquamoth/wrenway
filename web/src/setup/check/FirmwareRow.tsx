@@ -4,7 +4,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../../api/client'
 import { cx } from '../../ui/cx'
-import { GREY } from './internet'
+import { GREY } from '../../wan/internet'
 import { row, RowContent } from './RowContent'
 
 export function FirmwareRow() {

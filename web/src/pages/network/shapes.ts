@@ -11,7 +11,7 @@ export const IFACE = 7.5
 export const ICON = 19
 
 /** Whether an item is a hub, with what hangs off it fanned round it: the router, a switch, an access point, an inferred switch. */
-export const isHub = (node: Pick<Node, 'kind'>) => node.kind !== 'device' && node.kind !== 'internet'
+export const isHub = (node: Pick<Node, 'kind'>) => node.kind !== 'device' && node.kind !== 'phone' && node.kind !== 'internet'
 
 /** How many ports a hub has for a cable: all it lists but an access point's radio. */
 export const cablePorts = (node: Node) => node.ports.filter((p) => !p.wifi).length
@@ -46,10 +46,10 @@ export const WIFI = '#38bdf8'
 /** A cable. */
 export const CABLE = '#94a3b8'
 
-/** A line's colour: orange where an open anomaly is (a slow cable too), blue for the Internet's, light blue on Wi-Fi, grey on a cable. */
+/** A line's colour: orange where an open anomaly is (a slow cable too), blue for the Internet's and for a phone the home's internet goes over (#507), light blue on Wi-Fi, grey on a cable. */
 export function lineColour(attach: Attach): string {
   if (attach.attention) return ATTENTION
-  if (attach.item.kind === 'internet') return BLUE
+  if (attach.item.kind === 'internet' || attach.item.inUse) return BLUE
   return attach.wifi ? WIFI : CABLE
 }
 

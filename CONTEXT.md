@@ -173,8 +173,16 @@ The served ports joined into one network on the box, holding the appliance's add
 _Avoid_: LAN interface, LAN switch (a switch is the household's)
 
 **Internet check**:
-Whether the internet comes through a port's upstream lease: the check host's name resolves, and HTTPS opens to it with a certificate the appliance's trust store verifies. A captive upstream or a dead modem is no internet. The HAL checks every port with a lease, each over its own lease, never through the WAN's.
+Whether the internet comes through a line's upstream lease: the name of either of two check hosts resolves, and HTTPS opens to it with a certificate the appliance's trust store verifies. A captive upstream or a dead modem is no internet. The HAL checks every port with a lease, each over its own lease, never through the WAN's; a phone only while the internet port has no internet, since a check uses its data.
 _Avoid_: connectivity check, ping test
+
+**Line**:
+A way the home's internet can go: the internet port, or a phone on the box's USB. One is in use at a time. It is worked out from what the HAL observes, never set, so it is no change of the configuration.
+_Avoid_: uplink (a switch's port toward the router), connection (what a device has open to a server)
+
+**Mobile internet**:
+The internet a phone on the box's USB shares (USB tethering). The home uses it while its internet port has none, and alone where the owner chose "Use a 4G modem". The phone is no port: it never joins the LAN, and it may be a device on the home's Wi-Fi at the same time.
+_Avoid_: fallback (kept for the system version an upgrade goes back to), 4G, failover, backup WAN
 
 **Heard**:
 What the HAL has heard on the box's ports since it started: every hardware address a frame came in from, the box's own aside, with the port, a switch that only talks to other switches and a black-holed device included. Nothing is taken out until the HAL starts again. The recovery rests on it.

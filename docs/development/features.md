@@ -196,6 +196,16 @@ Tests: `crates/core/src/usage/tests.rs` (made-up time: borders, clocks that jump
 
 **In the web UI** (`web/src/traffic/`, [Charts](web-ui.md#charts)): the Home tab's Traffic card, with what the home downloads and uploads now, opens the traffic sheet (`TrafficSheet`): the live chart by access group, and the usage. The Traffic row on a device's and a group's sheet (`TrafficRow`, not on first boot) opens the same sheet for that device or group. A port panel has its selected port's live chart under the port's lines, where its item tells any traffic: In and Out, but Download and Upload for the Internet's port; the router's go back a year, a switch's or an access point's 10 minutes. The usage opens on this month: Day, Month and Year, Total, Download and Upload, a bar opens the day or month it is, and a group's chip shows that group's alone (`/groups/{id}/usage`), as does the switches' and access points' where the owner trusts any.
 
+**Each line's** (#507): the bytes of the internet port and of each phone on the box's USB are kept as such too (`Counted::Line`), read from the port counters by the line in use (`Tally::count`), a phone's by its serial number with its name beside it. `GET /wans/{id}/usage` tells them.
+
+## Mobile internet
+
+(issue #507; `crates/core/src/mobile.rs`, `engine/hal.rs`; the HAL's side in [`docs/design/hal.md`](../design/hal.md), "A phone on the box's USB"; the rules in [`docs/design/first-boot.md`](../design/first-boot.md), "Mobile internet from a phone"). `mobile::next` (pure) says from the state and what the ports and phones see which line the home's internet goes over and which it is leaving, and `Engine::settle_line` keeps it in `Ports::line` after each observation, change and clock reading, before clients or the HAL hear of any of it. It is live state: a core that starts again works it out afresh. `State.wan_mobile` ("Use a 4G modem") and `State.end_mobile_after` are what the owner set.
+
+- **What the areas are derived from** is `derive::line`, the line in use; `derive::wan_port` stays the internet port, which serves nobody whichever line is in use. The alarm wakes the core when the line being left has had its time.
+- **`mobile::is_a_fallback`** says the home is on a phone only because its cable has no internet: automatic updates wait (`engine/releases.rs`).
+- **The web UI's words** for all of it are in `web/src/wan/internet.ts`.
+
 ## Time per site
 
 (issue #390; `crates/core/src/sites/`, `engine/sites.rs`, `api/sites.rs`, `resources/sites.rs`; [ADR 0025](../adr/0025-sites-are-named-by-the-router-and-counted-by-the-kernel.md).) A group's `count_sites` turns it on (`GroupSpec`, a revision like any other change, off at first and in every group from before). It goes to the HAL as the group's `sites` in the reachability area, from Activate on.

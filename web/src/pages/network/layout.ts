@@ -56,7 +56,7 @@ function wedge(sub: Plan, d: number): number {
 
 /** What hangs off a hub, the router's Internet among it, in port order; what is on no port after, as it came. */
 export function spokes(node: Node, root: boolean): Attach[] {
-  const internet: Attach[] = root ? [{ port: wanOf(node), wifi: false, item: INTERNET }] : []
+  const internet: Attach[] = root ? [{ port: wanOf(node), wifi: false, attention: node.internetDown, item: INTERNET }] : []
   return [...node.children, ...internet].map((a, i) => ({ a, i })).sort((x, y) => (x.a.port ?? Infinity) - (y.a.port ?? Infinity) || x.i - y.i).map(({ a }) => a)
 }
 

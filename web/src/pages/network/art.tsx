@@ -182,7 +182,7 @@ export function HubLabel({ node, shape, reach, mark }: { node: Node; shape: Shap
 export function DeviceArt({ node, labels, mark }: { node: Node; labels: boolean; mark?: Mark }) {
   return (
     <g opacity={node.online ? 1 : 0.45}>
-      <circle r={ICON} fill="white" stroke="#e2e8f0" />
+      <circle r={ICON} fill="white" stroke={node.attention ? ATTENTION : '#e2e8f0'} strokeWidth={node.attention ? 2.5 : 1} />
       <g color="#475569">
         <DeviceIcon icon={node.icon} likely={node.likely} size={22} x={-11} y={-11} />
       </g>
@@ -202,11 +202,16 @@ export function DeviceArt({ node, labels, mark }: { node: Node; labels: boolean;
 function QuietMark({ mark, y }: { mark: Mark; y: number }) {
   const x = -markWidth(mark) / 2
   const top = y - MARK * 0.85
+  const after = mark.group ? MARK + 2 : 0
   return (
     <g color={QUIET}>
-      <rect x={x - 1} y={top - 1} width={MARK + 2} height={MARK + 2} rx={3} fill={HALO.stroke} />
-      <GroupIcon id={mark.group} size={MARK} x={x} y={top} />
-      <text x={x + MARK + 2} y={y} fontSize={MARK} fill={mark.warn ? WARN : QUIET} fontWeight={mark.warn ? 600 : undefined} style={HALO}>
+      {mark.group && (
+        <>
+          <rect x={x - 1} y={top - 1} width={MARK + 2} height={MARK + 2} rx={3} fill={HALO.stroke} />
+          <GroupIcon id={mark.group} size={MARK} x={x} y={top} />
+        </>
+      )}
+      <text x={x + after} y={y} fontSize={MARK} fill={mark.warn ? WARN : QUIET} fontWeight={mark.warn ? 600 : undefined} style={HALO}>
         {mark.text}
       </text>
     </g>

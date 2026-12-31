@@ -1,0 +1,63 @@
+import { describe, expect, it } from 'vitest'
+import type { Wan } from '../api/client'
+import { down, GREY, internetState, online, phoneState, trouble, type Phone } from './internet'
+
+const phone = (more: Partial<Phone> = {}): Phone => ({ id: 'EXAMPLE0001', name: 'Pixel 7a', sharing: false, in_use: false, internet: false, lease: null, ...more })
+const used = phone({ sharing: true, in_use: true, internet: true })
+
+/** The internet on port 1: with a cable that has internet or none, or no cable, and these phones. */
+function wan(cable: 'works' | 'fails' | 'none', mobile: Phone[] = [], spec: Partial<Wan['spec']> = {}): Wan {
+  return {
+    id: '1',
+    spec: { port: 1, mobile: false, end_mobile_after: 'one_minute', ...spec },
+    status: { checking: false, lease: cable === 'none' ? null : { address: '198.51.100.102', gateway: null }, internet: cable === 'works', ports: [1, 2], other_routers: [], held_addresses: [], vlan_servers: [], mobile },
+  }
+}
+const modem = { port: null, mobile: true }
+
+describe('the internet, over the cable or a phone', () => {
+  it('is no trouble while the cable has it, whatever a phone does', () => {
+    for (const w of [wan('works'), wan('works', [phone()]), wan('works', [phone({ sharing: true })])]) {
+      expect([online(w), down(w), trouble(w)]).toEqual([true, false, undefined])
+      expect(internetState(w).text).toBe('Port 1 · Connected')
+    }
+  })
+
+  it('is down but there while a phone has it instead', () => {
+    const w = wan('fails', [used])
+    expect([online(w), down(w), trouble(w)]).toEqual([true, true, 'Using Pixel 7a until it is back'])
+    expect(internetState(w).text).toBe('Pixel 7a · Connected')
+  })
+
+  it('says what to do while there is none', () => {
+    expect(trouble(wan('none'))).toBe('Plug the internet cable into port 1')
+    expect(trouble(wan('fails', [phone()]))).toBe('Turn on USB tethering on Pixel 7a')
+    expect(trouble(wan('fails', [phone({ sharing: true, in_use: true })]))).toBe('Check the mobile data on Pixel 7a')
+  })
+
+  it('with a 4G modem alone is down only while that has none', () => {
+    expect(down(wan('none', [used], modem))).toBe(false)
+    expect(trouble(wan('none', [], modem))).toBe('Plug in the 4G modem')
+    expect(trouble(wan('none', [phone()], modem))).toBe('Turn on USB tethering on Pixel 7a')
+  })
+
+  it('isn’t known to be down while the router checks, or knows no internet port', () => {
+    const w = wan('none')
+    expect(down({ ...w, status: { ...w.status, checking: true } })).toBe(false)
+    expect(down(wan('none', [], { port: null }))).toBe(false)
+  })
+})
+
+describe('a phone', () => {
+  it('that doesn’t share its internet is a problem only while the home has none', () => {
+    expect(phoneState(wan('works', [phone()]), phone())).not.toHaveProperty('hint')
+    expect(phoneState(wan('fails', [phone()]), phone())).toMatchObject({ text: 'Not sharing', hint: 'Turn on USB tethering on Pixel 7a' })
+    expect(phoneState(wan('fails', [used, phone({ id: 'EXAMPLE0002' })]), phone({ id: 'EXAMPLE0002' })).hint, 'another is in use').toBeUndefined()
+  })
+
+  it('waits while the cable works, and is in use otherwise', () => {
+    const waiting = phone({ sharing: true })
+    expect(phoneState(wan('works', [waiting]), waiting)).toEqual({ text: 'Waiting', color: GREY })
+    expect(phoneState(wan('fails', [used]), used)).not.toHaveProperty('hint')
+  })
+})

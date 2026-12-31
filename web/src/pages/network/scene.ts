@@ -38,11 +38,11 @@ export const DEVICE_LABEL = { size: 11.5, name: 35, mark: 47 }
 /** A quiet mark's type size: a device's access group, or the group of a switch or an access point apart. */
 export const MARK = 9.5
 
-/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves; orange (`warn`) for a device still on an old IP (#321), and that it is. */
-export type Mark = { group: string; text: string; warn?: boolean }
+/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves; orange (`warn`) for a device still on an old IP (#321), and that it is; of a phone on the router's USB no icon, and whether its internet is used (#507). */
+export type Mark = { group?: string; text: string; warn?: boolean }
 
 /** A quiet mark's width: its icon, a gap, its words. */
-export const markWidth = (mark: Mark) => MARK + 2 + textWidth(mark.text, MARK)
+export const markWidth = (mark: Mark) => (mark.group ? MARK + 2 : 0) + textWidth(mark.text, MARK)
 
 /**
  * What a hub's label says on the map: its name; an inferred switch's how many devices are behind it
@@ -221,12 +221,12 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
       const s = screen.get(p.node.key)!
       const shape = shapes.get(p.node.key)!
       const r = shape.round
-      const portAttention = (port: number) => p.node.ports.some((q) => q.port === port && q.attention) || p.node.children.some((c) => c.port === port && !!c.attention)
+      const portAttention = (port: number) => p.node.ports.some((q) => q.port === port && q.attention) || p.node.children.some((c) => c.port === port && !!c.attention) || (!!p.node.internetDown && p.node.ports.some((q) => q.port === port && q.wan))
       const ifaces = r === undefined ? [] : [...(angles.get(p.node.key) ?? [])].map(([port, a]) => ({ port, x: Math.cos(a) * r, y: Math.sin(a) * r, attention: portAttention(port) }))
       const isSelected = p.node.key === selected
       return { placed: p, at: s, shape, ifaces, selected: isSelected, labels: isSelected || s.scale >= 0.42 }
     })
-  const devices: DeviceDrawn[] = list.filter((p) => p.node.kind === 'device').map((p) => ({ placed: p, at: screen.get(p.node.key)!, labels: screen.get(p.node.key)!.scale >= 0.5 }))
+  const devices: DeviceDrawn[] = list.filter((p) => p.node.kind === 'device' || p.node.kind === 'phone').map((p) => ({ placed: p, at: screen.get(p.node.key)!, labels: screen.get(p.node.key)!.scale >= 0.5 }))
   const internetPlaced = list.find((p) => p.node.kind === 'internet')
   const internet = internetPlaced && { placed: internetPlaced, at: screen.get(internetPlaced.node.key)!, labels: screen.get(internetPlaced.node.key)!.scale > 0.45 }
 

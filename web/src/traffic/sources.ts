@@ -8,10 +8,13 @@ import { DELETED, ONLY, Recording, type Reading } from './recording'
 /** What traffic a chart is of. */
 export type Of = { kind: 'home' } | { kind: 'device' | 'group'; id: string } | { kind: 'port'; item: string; port: number }
 
-/** What usage there is of: all but a port. */
-export type UsageOf = Exclude<Of, { kind: 'port' }>
+/** What a traffic sheet is of: all but a port. */
+export type SheetOf = Exclude<Of, { kind: 'port' }>
 
-export const HOME: UsageOf = { kind: 'home' }
+/** What usage there is of: a line too, a phone on the router's USB (#507), by its id. */
+export type UsageOf = SheetOf | { kind: 'line'; id: string }
+
+export const HOME: SheetOf = { kind: 'home' }
 
 /** `of` as one word, to tell one from another. */
 export const keyOf = (of: Of): string => (of.kind === 'home' ? 'home' : of.kind === 'port' ? `port ${of.item} ${of.port}` : `${of.kind} ${of.id}`)
@@ -55,9 +58,20 @@ function history(of: Of) {
   return api.GET('/api/v1/groups/{id}/traffic', { params: { path: { id: of.id } } })
 }
 
+/** The usage of each way to the internet, the cable and each phone (#507), in the `period` that `date` is in; or why it can't be read. */
+export async function readLines(period: Schemas['UsagePeriod'], date?: string): Promise<{ lines?: Schemas['LineUsage'][]; failed?: string }> {
+  const { data, error } = await api.GET('/api/v1/wans/{id}/usage', { params: { path: { id: '1' }, query: { period, date } } })
+  return data ? { lines: data.lines } : { failed: why(error) }
+}
+
 /** The usage of `of` in the `period` that `date` is in, today's without one; or why it can't be read. */
 export async function readUsage(of: UsageOf, period: Schemas['UsagePeriod'], date?: string): Promise<{ usage: Schemas['Usage'] } | { failed: string }> {
   const query = { period, date }
+  if (of.kind === 'line') {
+    const { lines, failed } = await readLines(period, date)
+    const line = lines?.find((l) => l.id === of.id)
+    return line ? { usage: line.usage } : { failed: failed ?? 'No traffic yet' }
+  }
   const { data, error } = await (of.kind === 'home'
     ? api.GET('/api/v1/usage', { params: { query } })
     : of.kind === 'device'

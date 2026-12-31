@@ -1,0 +1,71 @@
+// What the web UI says of the home's internet (plain logic, no React): over the internet cable, or
+// over a phone on the router's USB (#507), and what the owner can do about it when something is wrong.
+import type { Wan } from '../api/client'
+
+/** A phone plugged into the router's USB, whose mobile internet the home can use. */
+export type Phone = Wan['status']['mobile'][number]
+
+export const PHONE_ICON = 'tabler:device-mobile'
+
+/** What a row or a sheet shows: its state in a few words, in the colour of that state, and what the
+ *  owner can do about it when something is wrong. */
+export type InternetState = { text: string; color: string; hint?: string }
+
+/** The neutral colour of a row that claims nothing: still checking, or nothing to check. */
+export const GREY = 'text-slate-500'
+const AMBER = 'text-amber-700'
+const GREEN = 'text-emerald-700'
+
+/** The phone the home's internet goes over now, if it does. */
+export const phoneInUse = (wan: Wan): Phone | undefined => wan.status.mobile.find((p) => p.in_use)
+
+const cableWorks = ({ status }: Wan) => !!status.lease && status.internet
+
+/** Whether the home has internet, over the cable or a phone. */
+export const online = (wan: Wan): boolean => !wan.status.checking && (cableWorks(wan) || !!phoneInUse(wan)?.internet)
+
+/** Whether the internet port, or the 4G modem in its place, has no internet: with a port, the home may be online over a phone meanwhile. Not while no port is known: there is none to be down. */
+export function down(wan: Wan): boolean {
+  if (wan.status.checking) return false
+  return wan.spec.mobile ? !online(wan) : wan.spec.port != null && !cableWorks(wan)
+}
+
+/** What to do on a phone that is plugged in but doesn't share its internet. */
+const turnOn = (phone: Phone) => `Turn on USB tethering on ${phone.name}`
+
+/** The internet in one line, as setup's check and the Internet's sheet have it. */
+export function internetState(wan: Wan): InternetState {
+  if (wan.status.checking) return { text: 'Checking…', color: GREY }
+  const used = phoneInUse(wan)
+  if (used) return phoneState(wan, used, `${used.name} · Connected`, `${used.name} · No internet`)
+  const { port, mobile } = wan.spec
+  if (cableWorks(wan)) return { text: `Port ${port} · Connected`, color: GREEN }
+  const idle = wan.status.mobile.find((p) => !p.sharing)
+  if (mobile) {
+    if (idle) return { text: `${idle.name} · Not sharing`, color: AMBER, hint: turnOn(idle) }
+    return wan.status.mobile.length ? { text: 'Checking…', color: GREY } : { text: 'No 4G modem', color: AMBER, hint: 'Plug in the 4G modem' }
+  }
+  const tether = idle && turnOn(idle)
+  if (port == null) {
+    // A box with one port has no free port to choose from: the cable goes into that one (#278).
+    const [only, ...more] = wan.status.ports
+    const into = only !== undefined && more.length === 0 ? `port ${only}` : 'a free port'
+    return { text: 'No internet cable', color: AMBER, hint: tether ?? `Plug the internet cable into ${into}` }
+  }
+  // Only a WAN set by hand is on a port with no lease: the cable goes there.
+  if (!wan.status.lease) return { text: `Port ${port} · No internet cable`, color: AMBER, hint: tether ?? `Plug the internet cable into port ${port}` }
+  return { text: `Port ${port} · No internet`, color: AMBER, hint: tether ?? 'The internet cable is in, but no internet comes through' }
+}
+
+/** A phone in one line, as its sheet has it. One that doesn't share its internet is a problem only while the home has none. */
+export function phoneState(wan: Wan, phone: Phone, works = 'In use', fails = 'No internet'): InternetState {
+  if (phone.in_use) return phone.internet ? { text: works, color: GREEN } : { text: fails, color: AMBER, hint: `Check the mobile data on ${phone.name}` }
+  if (phone.sharing) return { text: 'Waiting', color: GREY }
+  return online(wan) || wan.status.checking ? { text: 'Not sharing', color: GREY } : { text: 'Not sharing', color: AMBER, hint: turnOn(phone) }
+}
+
+/** What to say while the internet is down: what is used until it is back, or what to do; nothing while it isn't. */
+export function trouble(wan: Wan): string | undefined {
+  if (!down(wan)) return undefined
+  return online(wan) ? `Using ${phoneInUse(wan)!.name} until it is back` : internetState(wan).hint
+}

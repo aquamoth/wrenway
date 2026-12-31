@@ -178,7 +178,7 @@ The lab ([#102](https://github.com/aquamoth/wrenway/issues/102)), as [`developme
 
 - **No root:** pasta's namespace, the bridges and taps in it, the ISP's NAT and dnsmasq, and both QEMUs with KVM run as the developer's user.
 - **The ports:** the HAL finds `1 = enp1s0, 2 = enp2s0`, port 1 on the ISP's bridge, as one PCIe root port per NIC gives.
-- **The WAN:** the box takes its lease on port 1 from the ISP, and its internet check (DNS and HTTPS to `github.com`) passes within a second of it.
+- **The WAN:** the box takes its lease on port 1 from the ISP, and its internet check (DNS and HTTPS) passes within a second of it.
 - **pasta's stray packet:** passt 2024-02 sends a window update without the ACK flag on a new connection. Connection tracking in the namespace takes it for invalid, so it isn't translated back, and the namespace answers it with a reset that kills the box's connection: the internet check never passed. The lab drops invalid packets from pasta.
 - **The client:** Xfce logs in by itself, and Firefox opens the doorway at `http://router.local/` (mDNS). HTTP and HTTPS reach the core, `ssh router.local` (debug profile) logs in as root with the lab's key through the HAL's `--ssh` rule, and the window closes and opens again with the client running on.
 - **Persistence:** a file in the client's home, the box's store, certificate and journal (with the same machine ID) survive `lab down` and `lab up`; a new build of the image starts the box's disk again.
