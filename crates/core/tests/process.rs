@@ -8,7 +8,10 @@ use std::{
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU16, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -171,9 +174,14 @@ impl Drop for Running<'_> {
     }
 }
 
-/// A port of the loopback that was free a moment ago.
+/// A free port of the loopback, for a core to bind: another one each time, and below those the kernel
+/// hands out by itself (32768 and up on Linux), so nothing takes it before the core does.
 fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port()
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    let first = 20_000 + (std::process::id() % 12_000) as u16;
+    std::iter::repeat_with(|| first + NEXT.fetch_add(1, Ordering::Relaxed))
+        .find(|port| TcpListener::bind(("127.0.0.1", *port)).is_ok())
+        .unwrap()
 }
 
 fn free_address() -> SocketAddr {

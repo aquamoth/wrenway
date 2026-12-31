@@ -128,9 +128,6 @@ jobs:
     needs: openwrt-images
     if: always() && !cancelled()
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -154,11 +151,6 @@ jobs:
       - name: Load cached container images
         if: steps.behaviour-images.outputs.cache-hit == 'true'
         run: zstd -dc ~/.cache/wrenway-behaviour/images.tar.zst | podman load -q
-      - name: Sign in to the registry
-        continue-on-error: true
-        env:
-          TOKEN: ${{ github.token }}
-        run: podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
       - run: cargo xtask test behaviour --shard ${{ matrix.shard }}/7
       - name: Export behaviour container images for cache
         if: ${{ !cancelled() && matrix.shard == 1 && steps.behaviour-images.outputs.cache-hit != 'true' }}
