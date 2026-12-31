@@ -101,7 +101,11 @@ impl Engine {
                 _ => None,
             };
             match derive::wan(&state, Some(&ports)) {
-                Some(Wan::Mobile) => state.wan_mobile = state.wan_mobile.or(Some(true)),
+                // A port that was still waiting for its internet is the cable's, which goes first once it has any.
+                Some(Wan::Mobile) => {
+                    state.wan_port = state.wan_port.or(derive::waiting(&state, &ports));
+                    state.wan_mobile = state.wan_mobile.or(Some(true));
+                }
                 Some(Wan::Port(port)) => state.wan_port = Some(port),
                 None => state.wan_port = only,
             }

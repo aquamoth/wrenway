@@ -16,7 +16,8 @@
 //!   still open there (#507), a class on each: the `inet` table's `throttle_up` chain marks each packet
 //!   from the LAN with the device's mark by its source hardware address (`meta mark set ether saddr
 //!   map @throttled_up`), and an `fw` filter per device sends that mark to its class. The mark
-//!   survives NAT.
+//!   survives NAT. While there are two lines, the chain `throttle_lines` drops what a device sends over
+//!   its limit on both together ([`on_both_lines`]).
 //!
 //! The bare acknowledgements of a TCP download pass the upload's limit by, and an upload's the download's
 //! ([`bare_ack`]): held to a low limit, they would slow the other direction too.
@@ -53,6 +54,9 @@ const CLASSES: u16 = 0xfe00;
 /// The `inet` chain and map that mark each throttled device's upload.
 pub const UP_CHAIN: &str = "throttle_up";
 pub const UP_MAP: &str = "throttled_up";
+
+/// The `inet` chain that holds each device's upload to its limit over two lines together.
+pub const LINES_CHAIN: &str = "throttle_lines";
 
 /// The `netdev` chain and map that sort each throttled device's download into its class.
 pub const DOWN_CHAIN: &str = "throttle_down";
@@ -190,6 +194,34 @@ pub fn firewall(ruleset: &mut Ruleset, throttled: &Throttled, lan: &LanSide) {
         rules: down_rules(),
     });
 }
+
+/// Adds to `ruleset` the chain that holds what each of `throttled` sends out of `lines` together to its
+/// limit, for as long as the box is leaving one of them for the other (#507): a class on each line lets it send as
+/// much on both. It sorts by the mark alone, after the chain that takes the leaving's bit off it.
+pub fn on_both_lines(ruleset: &mut Ruleset, throttled: &Throttled, lines: &[String]) {
+    let limited = throttled.devices.values().filter_map(|t| Some((t.class, t.upload_kbps?)));
+    let rules = limited.map(|(class, kbps)| {
+        let rate = u64::from(kbps) * 125;
+        vec![
+            is(json!({"meta": {"key": "oifname"}}), json!({"set": lines})),
+            is(json!({"meta": {"key": "mark"}}), json!(class_mark(class))),
+            json!({"limit": {
+                "rate": rate, "rate_unit": "bytes", "per": "second", "inv": true,
+                "burst": rate.max(LARGEST_PACKET), "burst_unit": "bytes",
+            }}),
+            json!({"drop": null}),
+        ]
+    });
+    let rules = rules.collect();
+    table(ruleset, Family::Inet).chains.push(Chain {
+        name: LINES_CHAIN.into(),
+        hook: Some(Hook { kind: "filter", hook: "postrouting", priority: 1, policy: "accept", device: None }),
+        rules,
+    });
+}
+
+/// The most the kernel handles as one packet, some 64 kB, which a limit has to have room for.
+const LARGEST_PACKET: u64 = 65_536;
 
 /// The largest IP packet that is taken for a bare acknowledgement: 40 bytes of headers, and as many of
 /// TCP options.
@@ -378,6 +410,30 @@ pub(crate) mod tests {
         };
         assert_eq!(addresses(UP_MAP), ["02:00:00:00:00:21", "02:00:00:00:00:31"]);
         assert_eq!(addresses(DOWN_MAP), ["02:00:00:00:00:21"]);
+    }
+
+    #[test]
+    fn over_two_lines_a_devices_uploads_share_one_limit() {
+        let throttled = throttled(&RateLimits { groups: vec![untrusted(&["02:00:00:00:00:21"], 2000, 1000)] }).unwrap();
+        let mut rules = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
+
+        on_both_lines(&mut rules, &throttled, &["wp1".into(), "usb0".into()]);
+
+        let inet = rules.tables.iter().find(|t| t.family == Family::Inet).unwrap();
+        let chain = inet.chains.iter().find(|c| c.name == LINES_CHAIN).unwrap();
+        let mark = class_mark(throttled.devices["02:00:00:00:00:21"].class);
+        assert_eq!(
+            chain.rules,
+            [vec![
+                is(json!({"meta": {"key": "oifname"}}), json!({"set": ["wp1", "usb0"]})),
+                is(json!({"meta": {"key": "mark"}}), json!(mark)),
+                json!({"limit": {
+                    "rate": 125_000, "rate_unit": "bytes", "per": "second", "inv": true,
+                    "burst": 125_000, "burst_unit": "bytes",
+                }}),
+                json!({"drop": null}),
+            ]]
+        );
     }
 
     #[test]

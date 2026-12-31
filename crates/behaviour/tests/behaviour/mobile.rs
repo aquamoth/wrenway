@@ -100,6 +100,18 @@ async fn the_home_goes_over_to_the_phone_and_back_and_what_it_leaves_behind_is_e
     no_lease_on(&core, MOBILE_FROM, since).await;
 }
 
+/// `line` gets there within 30 seconds, however slowly, on a flow with nothing else on its way.
+async fn sent(flow: &mut Flow, line: &str) -> bool {
+    let mut answer = flow.exchange(line).await;
+    for _ in 0..15 {
+        match answer {
+            Err(why) if why == "no answer within 2 s" => answer = flow.exchange("").await,
+            _ => return answer.is_ok(),
+        }
+    }
+    false
+}
+
 /// A limit on uploads holds on what is still open on the phone while the home is back on the wire.
 #[tokio::test]
 async fn an_upload_limit_holds_on_the_phone_the_home_is_leaving_too() {
@@ -124,6 +136,8 @@ async fn an_upload_limit_holds_on_the_phone_the_home_is_leaving_too() {
     let mut camera = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
     let answer = Ok(format!("{video} from {}", mobile.address));
     assert!(camera.exchange(&video).await == answer, "without a limit it is there at once");
+    let mut on_the_phone = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
+    assert_eq!(on_the_phone.exchange("one").await, Ok(format!("one from {}", mobile.address)));
 
     core.apply_networks(on(1, Some(MOBILE_FROM))).await.unwrap();
     assert!(camera.exchange(&video).await == answer, "and it goes on over the phone");
@@ -132,6 +146,15 @@ async fn an_upload_limit_holds_on_the_phone_the_home_is_leaving_too() {
     assert_eq!(camera.exchange(&video).await.err().as_deref(), Some("no answer within 2 s"));
     tokio::time::sleep(Duration::from_secs(4)).await;
     assert!(camera.exchange("more").await == answer, "it got there in its own time, over the phone");
+
+    // At 2 Mbit/s, 250 kB a second, each megabyte takes four seconds by itself, and both together eight.
+    core.apply_rate_limits(limits(Some(2000))).await.expect("the rate limits area converges");
+    let megabyte = "x".repeat(1_000_000);
+    let mut on_the_wire = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
+    let began = Instant::now();
+    let both = tokio::join!(sent(&mut on_the_phone, &megabyte), sent(&mut on_the_wire, &megabyte));
+    assert_eq!(both, (true, true));
+    assert!(began.elapsed() > Duration::from_secs(6), "over the phone and the wire at once: {:?}", began.elapsed());
     core.apply_networks(on(1, None)).await.expect("the phone is left, with no limits of its own");
 }
 

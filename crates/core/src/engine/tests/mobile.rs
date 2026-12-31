@@ -193,6 +193,32 @@ async fn setup_picks_mobile_internet_where_no_port_has_any_and_activate_keeps_it
 }
 
 #[tokio::test]
+async fn a_modem_still_starting_at_activate_keeps_its_port_unless_the_owner_chose_mobile_internet_alone() {
+    for alone in [false, true] {
+        let (engine, mock) = engine_with_password().await;
+        engine.observed(plugged_in(true, None)).await.unwrap();
+        engine.observed(upstream(PIXEL, 0, Some(0), true)).await.unwrap();
+        listened_on_every_port(&engine).await;
+        if alone {
+            let spec = WanSpecPatch { port: Some(None), mobile: Some(true), ..WanSpecPatch::default() };
+            engine.update_wan(&WanId::first(), &spec, None, None).await.unwrap();
+        } else {
+            engine.observed(upstream(3, 1, None, false)).await.unwrap();
+        }
+        engine.activate(root_on_the_web()).await.unwrap();
+
+        let spec = engine.wans().unwrap().remove(0).spec;
+        assert_eq!((spec.port, spec.mobile), ((!alone).then_some(3), Some(true)));
+        assert_eq!(mock.dhcp().unwrap().ports.contains(&3), alone, "the modem never joins the home");
+        assert_eq!(lines(&mock).0, Some(PIXEL));
+        if !alone {
+            engine.observed(upstream(3, 1, Some(2), true)).await.unwrap();
+            assert_eq!(lines(&mock).0, Some(3), "the home goes over to it once its internet comes");
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_core_that_starts_while_the_home_is_on_a_phone_hands_the_hal_that_line_from_the_first() {
     let (engine, mock) = home_with_a_phone().await;
     for seen in [plugged_in(true, None), upstream(1, 0, Some(0), false), upstream(PIXEL, 0, Some(1), true)] {

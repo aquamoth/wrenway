@@ -381,6 +381,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     };
     let lines_out: Vec<&str> =
         wan.into_iter().chain(leaving.map(|(port, ..)| port)).filter_map(|p| p.interface.as_deref()).collect();
+    let two_lines = lines.leaving.is_some().then(|| lines.interfaces());
     let throttled = desired.rate_limits.as_ref().map(rate_limits::throttled).transpose()?;
     let firewall = match &desired.reachability {
         Some(reachability) => {
@@ -406,6 +407,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
             ruleset.tables.push(netdev);
             if let Some(throttled) = &throttled {
                 rate_limits::firewall(&mut ruleset, throttled, &lan_side);
+                if let Some(lines) = &two_lines {
+                    rate_limits::on_both_lines(&mut ruleset, throttled, lines);
+                }
             }
             if desired.ssh {
                 ruleset.admit_ssh();

@@ -516,7 +516,7 @@ impl From<Option<&str>> for Lines {
 
 impl Lines {
     /// The interfaces traffic goes out to the internet on, and comes back in.
-    fn interfaces(&self) -> Vec<String> {
+    pub fn interfaces(&self) -> Vec<String> {
         self.wan.iter().chain(self.leaving.iter().map(|(interface, _)| interface)).cloned().collect()
     }
 }
