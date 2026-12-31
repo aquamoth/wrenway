@@ -43,6 +43,8 @@ pub struct Observations {
     read_leases: watch::Sender<bool>,
     /// Whether the HAL has read the neighbour table once.
     read_neighbours: watch::Sender<bool>,
+    /// Ends every stream open when it is told ([`Observations::end`]).
+    ended: watch::Sender<()>,
 }
 
 #[derive(Default)]
@@ -99,6 +101,7 @@ impl Default for Observations {
             looked: watch::channel(false).0,
             read_leases: watch::channel(false).0,
             read_neighbours: watch::channel(false).0,
+            ended: watch::channel(()).0,
         }
     }
 }
@@ -443,9 +446,11 @@ impl Observations {
     /// lease, each hardware address on the LAN, the name each device announced, each port with a lease
     /// upstream or listened on, what it heard on the ports, once it listens, what each port runs at, the
     /// tagged frames it drops, the neighbours it hears by LLDP, and the plugins), then each new thing it
-    /// sees, and each reading of the clock from `clock` (subscribed by
-    /// the caller, so a reading is heard only by those observing then). It ends when the core falls behind either: it then observes again.
+    /// sees, and each reading of the clock from `clock` (subscribed by the caller, so a reading is heard
+    /// only by those observing then). It ends when the core falls behind either, or when the HAL ends it
+    /// ([`Observations::end`]): the core then observes again.
     pub async fn observe(&self, clock: broadcast::Receiver<ClockReading>) -> BoxStream<'static, Observation> {
+        let mut ended = self.ended.subscribe();
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
         let mut neighbours = self.read_neighbours.subscribe();
         let first_look = async {
@@ -488,7 +493,15 @@ impl Observations {
         futures_util::stream::select(known_then_live.map(Some).chain(end()), readings.map(Some).chain(end()))
             .take_while(|observation| std::future::ready(observation.is_some()))
             .filter_map(std::future::ready)
+            .take_until(async move {
+                let _ = ended.changed().await;
+            })
             .boxed()
+    }
+
+    /// Ends the stream of every core observing now, so that it connects again.
+    pub fn end(&self) {
+        self.ended.send_replace(());
     }
 
     fn lock(&self) -> MutexGuard<'_, Known> {
@@ -544,6 +557,19 @@ mod tests {
         }
 
         assert_eq!(stream.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn every_core_observing_sees_its_stream_end_when_the_hal_ends_them_and_may_observe_again() {
+        let observations = looked();
+        let mut stream = observations.observe(no_clock()).await;
+
+        observations.end();
+
+        assert_eq!(stream.next().await, None);
+        let mut again = observations.observe(no_clock()).await;
+        observations.presence(presence(1, true));
+        assert_eq!(again.next().await, Some(Observation::presence(presence(1, true))));
     }
 
     #[tokio::test]

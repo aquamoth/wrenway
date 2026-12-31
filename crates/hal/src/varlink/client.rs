@@ -27,11 +27,15 @@ pub const CALL_TIME_LIMIT: Duration = Duration::from_secs(10);
 /// than any other call takes.
 const FILTERS_TAKE: u32 = 6;
 
+/// How many times as long it has for the box's own Wi-Fi: a radio that doesn't start with everything it says
+/// it can do is tried again plainly, and each of several alone.
+const WIFI_TAKES: u32 = 6;
+
 /// A HAL on the far end of a socket, seen through the same [`Hal`] trait as the mock.
 ///
 /// Plain calls share one connection, opened on first use and opened again after the HAL went away.
 /// The observation stream gets a connection of its own, since a Varlink connection carries one
-/// streaming call at a time. Each call has [`CALL_TIME_LIMIT`], and the name filters longer: one the HAL doesn't answer in time
+/// streaming call at a time. Each call has [`CALL_TIME_LIMIT`], and the name filters and the Wi-Fi longer: one the HAL doesn't answer in time
 /// fails as [`HalError::Unreachable`], so the core takes the HAL for gone and connects again.
 pub struct VarlinkHal {
     endpoint: Endpoint,
@@ -185,9 +189,13 @@ impl Hal for VarlinkHal {
         password: Option<String>,
         country: Option<String>,
         on_screen: bool,
+        on_router: bool,
     ) -> Result<(), HalError> {
-        let args = json!({"name": name, "password": password, "country": country, "on_screen": on_screen});
-        let _: Value = self.call(&format!("{}.ApplyWifi", names::NETWORKS), args).await?;
+        let args = json!({
+            "name": name, "password": password, "country": country, "on_screen": on_screen, "on_router": on_router
+        });
+        let (method, limit) = (format!("{}.ApplyWifi", names::NETWORKS), self.time_limit * WIFI_TAKES);
+        let _: Value = self.call_on(Reuse::Shared, &method, args, limit).await?;
         Ok(())
     }
 

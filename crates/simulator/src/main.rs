@@ -98,7 +98,7 @@ enum Command {
         ports: u32,
         /// The box's own radio, as its handshake tells of it: none; one that serves the setup Wi-Fi's
         /// two networks at once (pair); or one that serves a single network at a time, as a Raspberry
-        /// Pi's does (one-network).
+        /// Pi's does (one-network); or a Wi-Fi card that can't serve a Wi-Fi (unusable).
         #[arg(long, value_enum, default_value = "none")]
         radio: RadioKind,
         /// The version the box runs, kept, its other slot empty: the simulator's own unless given.
@@ -685,6 +685,7 @@ enum RadioKind {
     None,
     Pair,
     OneNetwork,
+    Unusable,
 }
 
 impl From<RadioKind> for world::Radio {
@@ -693,6 +694,7 @@ impl From<RadioKind> for world::Radio {
             RadioKind::None => world::Radio::None,
             RadioKind::Pair => world::Radio::Pair,
             RadioKind::OneNetwork => world::Radio::OneNetwork,
+            RadioKind::Unusable => world::Radio::Unusable,
         }
     }
 }

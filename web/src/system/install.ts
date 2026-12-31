@@ -14,9 +14,9 @@ export type CardProblem = Schemas['CardProblem']
 /**
  * What `GET /api/v1/system` says: the version the box runs, whether it runs live, the disks it may be
  * installed onto, why the card it runs from couldn't take its layout (a Raspberry Pi's, which never
- * runs live), and whether it takes plugins.
+ * runs live), whether it takes plugins, and whether it has a Wi-Fi card that can't serve a Wi-Fi.
  */
-export type SystemNow = { version?: string; live: boolean; disks: InstallDisk[]; card?: CardProblem | null; plugins: boolean }
+export type SystemNow = { version?: string; live: boolean; disks: InstallDisk[]; card?: CardProblem | null; plugins: boolean; wifi_unusable?: boolean }
 
 /** What the router says of itself, once it has answered; `undefined` until then. */
 export function useSystem(): SystemNow | undefined {

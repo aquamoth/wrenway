@@ -125,6 +125,8 @@ pub struct DebianHal {
     sysfs: PathBuf,
     /// The ports as the HAL last found them, each with the name its interface last had.
     ports: std::sync::Mutex<Vec<Port>>,
+    /// What the last handshake told of the box's own radio, once there was one.
+    told_radio: std::sync::Mutex<Option<wifi::Told>>,
     clock: Clock,
     areas: Arc<Mutex<Areas>>,
     observations: Arc<Observations>,
@@ -186,6 +188,7 @@ impl DebianHal {
             model: String::new(),
             sysfs,
             ports: std::sync::Mutex::new(ports),
+            told_radio: Default::default(),
             clock: Clock::default(),
             areas: Arc::default(),
             observations: Arc::default(),
@@ -348,12 +351,14 @@ fn failed(e: String) -> HalError {
 #[async_trait]
 impl Hal for DebianHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
-        let radios = wifi::radios(&self.sysfs).await;
+        let radio = wifi::told(&self.sysfs).await;
+        *self.told_radio.lock().unwrap_or_else(|p| p.into_inner()) = Some(radio);
         Ok(Handshake {
-            radio: !radios.is_empty(),
-            setup_radio: radios.first().is_some_and(|r| r.pair),
-            fast_handover: !radios.is_empty() && radios.iter().all(|r| r.fast_handover),
-            channel_survey: !radios.is_empty() && radios.iter().all(|r| r.survey),
+            radio: radio.radio,
+            radio_unusable: radio.unusable,
+            setup_radio: radio.pair,
+            fast_handover: radio.fast_handover,
+            channel_survey: radio.survey,
             contract_version: CONTRACT_VERSION,
             product: PRODUCT.into(),
             ports: self.table.numbers(),
@@ -387,8 +392,9 @@ impl Hal for DebianHal {
         password: Option<String>,
         country: Option<String>,
         on_screen: bool,
+        on_router: bool,
     ) -> Result<(), HalError> {
-        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref(), country.as_deref(), on_screen)
+        wifi::apply(&self.sysfs, name.as_deref(), password.as_deref(), country.as_deref(), on_screen, on_router)
             .await
             .map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;

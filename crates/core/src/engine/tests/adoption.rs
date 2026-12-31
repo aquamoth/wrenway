@@ -636,6 +636,7 @@ pub(super) async fn an_ssh_ap_with_no_snmp_or_switch_ports_discovers_adopts_chec
             password: "long enough password".into(),
             country: None,
             on_screen: true,
+            on_router: true,
         });
         store.save_state(&state).unwrap();
     }
@@ -756,6 +757,7 @@ async fn with_an_ap_by_the_list() -> (Arc<Engine>, Arc<ListApDriver>, Infrastruc
             password: "long enough password".into(),
             country: None,
             on_screen: true,
+            on_router: true,
         });
         store.save_state(&state).unwrap();
     }

@@ -349,6 +349,8 @@ pub struct Engine {
     /// has connected, and on a box without one. It serves the setup Wi-Fi until Activate, so Activate
     /// opens the confirm window on a box with one.
     built_in: Mutex<Option<BuiltInRadio>>,
+    /// Whether the box has a Wi-Fi card but none that serves a Wi-Fi, as the HAL told at its last handshake.
+    wifi_unusable: std::sync::atomic::AtomicBool,
     /// What the box's own radio refused, while it doesn't take the household's Wi-Fi (#273): the
     /// HAL's words, from the last time it was handed it. An anomaly on the appliance.
     wifi_refused: Mutex<Option<String>>,
@@ -441,6 +443,9 @@ struct Reading {
     since_boot: jiff::SignedDuration,
 }
 
+/// How long after the box's own radio refused the household's Wi-Fi a hand-over hands it again.
+const WIFI_AGAIN_AFTER: jiff::SignedDuration = jiff::SignedDuration::from_mins(5);
+
 /// The engine's side of the link to the HAL.
 struct HalConnection {
     /// The HAL, while one is connected.
@@ -448,6 +453,9 @@ struct HalConnection {
     /// What the HAL was last handed, so that only the areas that changed are handed again. Empty
     /// after a (re)connect, so a new connection gets every area.
     handed: Option<Desired>,
+    /// When the box's own radio last refused the household's Wi-Fi, by the HAL's clock, while it does: it
+    /// is handed it again [`WIFI_AGAIN_AFTER`] that, not at every hand-over, which waits for it.
+    wifi_refused_at: Option<jiff::Timestamp>,
     /// Whether a HAL has connected since the core started. The first that does gets a confirm window
     /// left open when the core stopped reverted before it is handed anything (see
     /// [`Engine::connected`]).
@@ -500,6 +508,7 @@ impl Engine {
             connection: tokio::sync::Mutex::new(HalConnection {
                 hal: None,
                 handed: None,
+                wifi_refused_at: None,
                 connected_since_start: false,
                 placed: None,
                 why_moved: BTreeMap::new(),
@@ -535,6 +544,7 @@ impl Engine {
             card: Mutex::new(None),
             runs_plugins: std::sync::atomic::AtomicBool::new(true),
             built_in: Mutex::new(None),
+            wifi_unusable: std::sync::atomic::AtomicBool::new(false),
             wifi_refused: Mutex::new(None),
             installing: std::sync::atomic::AtomicBool::new(false),
             upgrading: std::sync::atomic::AtomicBool::new(false),
@@ -584,6 +594,16 @@ impl Engine {
     /// without one.
     pub fn handshake_has_radio(&self, radio: Option<BuiltInRadio>) {
         *self.built_in.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = radio;
+    }
+
+    /// What the HAL said at its handshake: whether the box has a Wi-Fi card but none that serves a Wi-Fi.
+    pub fn handshake_says_wifi_unusable(&self, unusable: bool) {
+        self.wifi_unusable.store(unusable, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether the box has a Wi-Fi card but none that serves a Wi-Fi.
+    fn wifi_unusable(&self) -> bool {
+        self.wifi_unusable.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The box's own radio, as the HAL told at its last handshake.
@@ -1066,6 +1086,7 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
         wifi,
         setup_wifi,
         wifi_on_screen,
+        wifi_on_router,
         alarm,
         networks,
         name_filters,
@@ -1101,12 +1122,16 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     if was.map(|was| &was.dhcp) != Some(dhcp) {
         hal.apply_dhcp(dhcp.clone()).await?;
     }
-    let changed = was.is_none_or(|old| {
-        old.onboard != *onboard
-            || old.wifi != *wifi
-            || old.setup_wifi != *setup_wifi
-            || old.wifi_on_screen != *wifi_on_screen
-    });
+    let now = engine.now().map(|now| now.timestamp());
+    let again = conn.wifi_refused_at.zip(now).is_some_and(|(at, now)| now.duration_since(at).abs() >= WIFI_AGAIN_AFTER);
+    let changed = again
+        || was.is_none_or(|old| {
+            old.onboard != *onboard
+                || old.wifi != *wifi
+                || old.setup_wifi != *setup_wifi
+                || old.wifi_on_screen != *wifi_on_screen
+                || old.wifi_on_router != *wifi_on_router
+        });
     // The box's screen shows the household's Wi-Fi whatever serves it (#359): on a box with no radio
     // of its own, the HAL is handed it for the screen alone, and when it goes, to take it off.
     let for_the_screen = wifi.is_some() || was.is_some_and(|old| old.wifi.is_some());
@@ -1114,19 +1139,23 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     let named = wifi.is_some() || *setup_wifi;
     if changed && named && (*onboard || for_the_screen) {
         // The household's Wi-Fi with the country the owner said the box is in; the setup Wi-Fi with none.
-        // Either with whether the box's screen shows it.
+        // Either with whether the box's screen shows it, and whether the radio serves it.
         let (name, password, country) = match wifi {
             Some(w) => (Some(w.name.clone()), Some(w.password.clone()), w.country.clone()),
             None => (None, None, None),
         };
-        let applied = hal.apply_wifi(name, password, country, *wifi_on_screen).await;
+        let applied = hal.apply_wifi(name, password, country, *wifi_on_screen, *wifi_on_router).await;
         if *onboard {
             engine.wifi_applied(applied.as_ref().map(|_| ()));
-            applied?;
-        } else if let Err(HalError::Unreachable(e)) = applied {
-            // With no radio to serve it, the HAL refuses the Wi-Fi itself: no fault, the screen shows it.
-            return Err(HalError::Unreachable(e));
         }
+        // What the radio refuses is an anomaly, and holds up a change to the Wi-Fi alone
+        // ([`Engine::ready_for_probe`]): every other area is handed all the same. With no radio to serve it,
+        // the HAL refuses the Wi-Fi itself: no fault, the screen shows it.
+        conn.wifi_refused_at = match applied {
+            Err(HalError::Unreachable(e)) => return Err(HalError::Unreachable(e)),
+            Err(HalError::Failed(_)) if *onboard => now,
+            _ => None,
+        };
     }
     // Logged only compared with a hand-over to this HAL: a first one is where everyone is served from.
     if let (Some(_), Some(before)) = (was, &conn.placed) {

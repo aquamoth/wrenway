@@ -39,6 +39,15 @@ pub enum Radio {
     /// open network, on a fixed channel, since it has no channel survey, and the household's plain
     /// WPA2, since it has no fast handover.
     OneNetwork,
+    /// The box has a Wi-Fi card, but one that can't serve a Wi-Fi.
+    Unusable,
+}
+
+impl Radio {
+    /// Whether it serves a Wi-Fi.
+    pub fn serves(self) -> bool {
+        matches!(self, Radio::Pair | Radio::OneNetwork)
+    }
 }
 
 /// The address the first device to ask gets; each next one gets the next address. They are on the
@@ -468,6 +477,8 @@ pub struct HandedWifi {
     pub country: Option<String>,
     // Whether the box's screen shows it, as a QR code that joins it.
     pub on_screen: bool,
+    // Whether the radio serves it: false once the owner turned the box's own Wi-Fi off.
+    pub on_router: bool,
 }
 
 /// The box has no radio of its own, so nothing joins its Wi-Fi.
@@ -1643,7 +1654,7 @@ impl World {
     /// a box with no radio of its own.
     pub fn join_wifi(&self, hardware_address: &str) -> Result<(), NoRadio> {
         let mut inner = self.lock();
-        if inner.radio == Radio::None {
+        if !inner.radio.serves() {
             return Err(NoRadio);
         }
         inner.behind.remove(hardware_address);
@@ -1657,7 +1668,7 @@ impl World {
     /// lease: it is only recorded.
     pub fn drop_from_wifi(&self, hardware_address: String) -> Result<(), String> {
         let mut inner = self.lock();
-        if inner.radio == Radio::None {
+        if !inner.radio.serves() {
             return Err("this box has no radio of its own".into());
         }
         let hardware_address = hardware_address.to_ascii_lowercase();
@@ -1738,9 +1749,9 @@ impl World {
     }
 
     /// The core handed the box's own radio its Wi-Fi: the household's, by its name and with the
-    /// country it follows, or the setup Wi-Fi (no name), and whether the screen shows it.
-    pub fn handed_wifi(&self, name: Option<String>, country: Option<String>, on_screen: bool) {
-        self.lock().areas.wifi = Some(HandedWifi { name, country, on_screen });
+    /// country it follows, or the setup Wi-Fi (no name), whether the screen shows it, and whether the radio serves it.
+    pub fn handed_wifi(&self, name: Option<String>, country: Option<String>, on_screen: bool, on_router: bool) {
+        self.lock().areas.wifi = Some(HandedWifi { name, country, on_screen, on_router });
     }
 
     // ---- the box itself: its ports and its radio ----

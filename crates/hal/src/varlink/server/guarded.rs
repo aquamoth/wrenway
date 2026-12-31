@@ -76,8 +76,9 @@ impl Hal for Guarded {
         password: Option<String>,
         country: Option<String>,
         on_screen: bool,
+        on_router: bool,
     ) -> Result<(), HalError> {
-        guarded("the local radio", self.0.apply_wifi(name, password, country, on_screen)).await
+        guarded("the local radio", self.0.apply_wifi(name, password, country, on_screen, on_router)).await
     }
 
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {

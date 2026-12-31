@@ -20,7 +20,7 @@ const PI = [
   { title: 'Activate', text: 'Follow the pages: the internet, a password, your Wi-Fi, your devices. Then press Activate, and join your new Wi-Fi.' },
 ]
 const HARDWARE = [
-  { name: 'An old laptop', text: 'Close the lid and leave it on a shelf. Its battery keeps it running through a short power cut. Most have one network port, so add a USB network adapter. Its own Wi-Fi isn’t used, so you need an access point.' },
+  { name: 'An old laptop', text: 'Close the lid and leave it on a shelf. Its battery keeps it running through a short power cut. Most have one network port, so add a USB network adapter. Its own Wi-Fi can serve a small home if the card allows it; otherwise add an access point.' },
   { name: 'A small PC', text: 'If you have to find one, look for a used Intel NUC: small, quiet, and what we test on. One with a single network port needs a USB network adapter too.' },
   { name: 'Raspberry Pi 5', text: 'Router and Wi-Fi in one, for a small home. Its radio takes about 19 devices, on one band at a time. No other Raspberry Pi works.' },
   { name: 'A home router', text: 'Through OpenWrt, one model so far: Linksys EA7500 v2. It is an experiment that hasn’t run on a real one yet. You build the file yourself, there are no plugins, and the traffic history is gone when it restarts.' },
@@ -51,7 +51,7 @@ const RINGS = [
 
   <section class="py-20 md:py-28">
     <div class="wrap grid gap-20 lg:grid-cols-2 lg:gap-16">
-      {[{ id: 'pc', name: 'On a laptop or small PC', need: 'You need a 64-bit laptop or PC with UEFI and two network ports (a USB network adapter counts as one), a USB stick, and a Wi-Fi access point.', steps: PC }, { id: 'pi', name: 'On a Raspberry Pi 5', need: 'You need the board, its power supply, a memory card and a phone. It is router and Wi-Fi in one, for a small home: its radio takes about 19 devices, on one band at a time.', steps: PI }].map((way) => (
+      {[{ id: 'pc', name: 'On a laptop or small PC', need: 'You need a 64-bit laptop or PC with UEFI and two network ports (a USB network adapter counts as one), and a USB stick. If its own Wi-Fi card can’t serve a Wi-Fi, you also need an access point.', steps: PC }, { id: 'pi', name: 'On a Raspberry Pi 5', need: 'You need the board, its power supply, a memory card and a phone. It is router and Wi-Fi in one, for a small home: its radio takes about 19 devices, on one band at a time.', steps: PI }].map((way) => (
         <div id={way.id}>
           <h2 class="text-4xl leading-none font-bold md:text-5xl">{way.name}</h2>
           <p class="story mt-4 text-xl leading-snug text-bark-2">{way.need}</p>
@@ -111,7 +111,7 @@ const RINGS = [
       <h2 class="text-title leading-[0.95] font-bold">Check these first</h2>
       <ul class="text-lg leading-snug text-bark-2 [&>li]:border-t [&>li]:border-bark/15 [&>li]:py-4">
         <li>Your internet connection has to hand out an address by itself, as cable and most fiber connections do. One with a login (PPPoE) doesn’t work yet.</li>
-        <li>Only firmware for Realtek network chips is included. Most small PCs’ wired ports work; a PC’s built-in Wi-Fi doesn’t, which is why it needs an access point.</li>
+        <li>A PC’s built-in Wi-Fi works if Debian supports the card and the card can serve a Wi-Fi. Some can only join one: then you need an access point.</li>
         <li>It has only been tested on a few real machines so far.</li>
         <li>Nothing can be reached from outside: there is no port forwarding yet. To reach home from outside, install the Tailscale plugin.</li>
         <li>IPv6, WPA3 and ad blocking aren’t there yet. <a href={to('/questions/')} class="underline underline-offset-4 hover:text-violet-deep">All it can’t do yet</a></li>

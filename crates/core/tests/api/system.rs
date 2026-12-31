@@ -7,7 +7,7 @@ use crate::support::{PASSWORD, TestCore};
 async fn the_system_names_the_installed_version_and_nothing_about_updates() {
     let core = TestCore::start().await;
 
-    let expected = json!({ "status": { "version": env!("CARGO_PKG_VERSION"), "live": false, "disks": [], "card": null, "plugins": true } });
+    let expected = json!({ "status": { "version": env!("CARGO_PKG_VERSION"), "live": false, "disks": [], "card": null, "plugins": true, "wifi_unusable": false } });
     assert_eq!(core.get("/api/v1/system").await, (200, expected));
 }
 
@@ -18,6 +18,13 @@ async fn the_system_says_it_runs_live_when_its_hal_says_the_box_runs_from_the_in
     let (status, system) = core.get("/api/v1/system").await;
 
     assert_eq!((status, &system["status"]["live"]), (200, &json!(true)));
+}
+
+#[tokio::test]
+async fn the_system_says_when_its_wifi_card_cant_serve_a_wifi() {
+    let core = TestCore::on_box(|hal| hal.set_radio_unusable(true)).await;
+
+    assert_eq!(core.get("/api/v1/system").await.1["status"]["wifi_unusable"], json!(true));
 }
 
 #[tokio::test]

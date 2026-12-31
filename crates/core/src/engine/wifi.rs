@@ -70,7 +70,9 @@ impl Engine {
     pub(super) fn wifi_in(&self, state: &state::State, seen: &[SeenInfrastructure]) -> Option<Wifi> {
         let mut wifi = derive::wifi(state, seen)?;
         if let Some(built_in) = self.built_in() {
-            wifi.status.access_points.insert(0, crate::wiring::appliance());
+            if wifi.spec.on_router {
+                wifi.status.access_points.insert(0, crate::wiring::appliance());
+            }
             wifi.status.built_in = Some(built_in);
         }
         Some(wifi)

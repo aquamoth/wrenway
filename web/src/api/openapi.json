@@ -5238,7 +5238,7 @@
         "tags": [
           "wifi"
         ],
-        "summary": "Change the household's Wi-Fi: its name, its password, the country the box is in, or more than one.\nLive subscribers hear the saved settings. The box's own radio follows the country's rules.\nManaged radios start broadcasting them at activation. Later changes apply to reachable radios\nimmediately and open or join the 90-second confirm window. Offline radios catch up on return.\nA signed-in client must confirm it from management or it reverts. Update manually managed\naccess points separately.",
+        "summary": "Change the household's Wi-Fi: its name, its password, the country the box is in, whether the box's own\nradio serves it, or more than one.\nLive subscribers hear the saved settings. The box's own radio follows the country's rules.\nManaged radios start broadcasting them at activation. Later changes apply to reachable radios\nimmediately and open or join the 90-second confirm window. Offline radios catch up on return.\nA signed-in client must confirm it from management or it reverts. Update manually managed\naccess points separately.",
         "operationId": "update_wifi",
         "requestBody": {
           "content": {
@@ -13979,7 +13979,8 @@
           "version",
           "live",
           "disks",
-          "plugins"
+          "plugins",
+          "wifi_unusable"
         ],
         "properties": {
           "card": {
@@ -14012,6 +14013,10 @@
             "type": "string",
             "description": "The version the box runs, such as `0.1.0`: its image's, as the HAL tells it, and the core's\nown while the HAL tells none. Nothing says yet whether an update exists: that needs signed\nrelease metadata, which comes later; `GET /system/firmware` says what the USB sticks hold.",
             "example": "0.1.0"
+          },
+          "wifi_unusable": {
+            "type": "boolean",
+            "description": "Whether the box has a Wi-Fi card, but none that can serve a Wi-Fi: it only joins others', or it\ndoesn't start. `false` on a box with none, and until the appliance has reached its hardware since\nit started."
           }
         }
       },
@@ -14860,6 +14865,10 @@
             "description": "The name every device sees in its list of Wi-Fi networks: 1 to 32 bytes, so 32 plain\ncharacters, fewer with accents or emoji.",
             "example": "Copper Den"
           },
+          "on_router": {
+            "type": "boolean",
+            "description": "Whether the box's own radio serves the Wi-Fi, on a box with one. On until the owner turns it off.\nThe access points serve it either way."
+          },
           "on_screen": {
             "type": "boolean",
             "description": "Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. On until\nthe owner turns it off. The access points the router adopted have nothing of it."
@@ -14890,6 +14899,13 @@
             ],
             "description": "A new name: 1 to 32 bytes, without leading or trailing spaces, line breaks or tabs.",
             "example": "Copper Den"
+          },
+          "on_router": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether the box's own radio serves the Wi-Fi. Turning it off reverts unless a device still\nreaches the router without it."
           },
           "on_screen": {
             "type": [
@@ -14922,7 +14938,7 @@
             "items": {
               "$ref": "#/components/schemas/InfrastructureId"
             },
-            "description": "The appliance if it has a radio, followed by trusted access points outside the Black hole\nin discovery order. Check each access point's adoption status for managed radio progress."
+            "description": "The appliance if it has a radio that isn't turned off (`on_router`), followed by trusted access points outside the Black hole\nin discovery order. Check each access point's adoption status for managed radio progress."
           },
           "built_in": {
             "oneOf": [

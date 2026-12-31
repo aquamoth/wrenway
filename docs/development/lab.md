@@ -146,7 +146,7 @@ lab/wifi/demo down
 
 **What the simulated radio can't show** about a Raspberry Pi 5's ([#262](https://github.com/aquamoth/wrenway/issues/262)):
 
-- **The driver and its firmware.** A Pi 5's radio is a Broadcom/Cypress 43455 on `brcmfmac`, whose firmware builds the beacon. hwsim is a mac80211 driver. The HAL leaves fast handover out on `brcmfmac` only, so the lab's household Wi-Fi announces it (`FT-PSK`), which no device can join on a Pi.
+- **The driver and its firmware.** A Pi 5's radio is a Broadcom/Cypress 43455 on `brcmfmac`, whose firmware builds the beacon. hwsim is a mac80211 driver. The HAL leaves fast handover out on `brcmfmac`, and on other radios whose firmware takes the devices in, but not on hwsim, so the lab's household Wi-Fi announces it (`FT-PSK`), which no device can join on a Pi.
 - **What a Pi refuses.** Enhanced Open, refused by a Pi's firmware, is never asked for here either, but hwsim would take it. A second network is refused by the kernel here (busy), on a Pi 5 by hostapd (`Invalid BSSID mask`).
 - **A channel survey that fails.** The lab's radio lists no survey either, so it gets the fixed channel a Pi gets; how hostapd gives up on a Pi when asked to choose one isn't shown.
 - **Devices on the box's Wi-Fi reaching each other.** There is one station: hairpin between two devices, and its loss when hostapd restarts, need two.

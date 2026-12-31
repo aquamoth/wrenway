@@ -86,7 +86,7 @@ test('Home exposes both Wi-Fi edits and keeps them local until Change Wi-Fi', as
   await expect(dialog.getByText(/within 90 seconds/)).toBeInViewport()
   expect(((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual(spec)
   await dialog.getByRole('button', { name: 'Change Wi-Fi' }).click()
-  await expect.poll(async () => ((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual({ name: 'Library', password: 'a new passphrase', on_screen: true })
+  await expect.poll(async () => ((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual({ name: 'Library', password: 'a new passphrase', on_screen: true, on_router: true })
   await page.keyboard.press('Escape')
   await expect(dialog).toHaveCount(0)
   await tile(page).click()
@@ -135,7 +135,7 @@ test('the owner renames the Wi-Fi and changes its password in place, confirmed i
   await expect(sheet(page).getByRole('img', { name: 'QR code to join Attic Loft' })).toBeVisible()
   await expect(changeWifi).toHaveCount(0)
   await expect(warning).toHaveCount(0)
-  expect(((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual({ name: 'Attic Loft', password: spec.password, on_screen: true })
+  expect(((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual({ name: 'Attic Loft', password: spec.password, on_screen: true, on_router: true })
 
   // "New password" offers a suggestion from the appliance, saved only by Change Wi-Fi.
   await sheet(page).getByRole('button', { name: 'New password' }).click()
@@ -145,7 +145,7 @@ test('the owner renames the Wi-Fi and changes its password in place, confirmed i
   await changeWifi.click()
   await expect(changeWifi).toHaveCount(0)
   await expect(password).toHaveValue(suggested)
-  expect(((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual({ name: 'Attic Loft', password: suggested, on_screen: true })
+  expect(((await testbed.get('/api/v1/wifi')).body as Wifi).spec).toEqual({ name: 'Attic Loft', password: suggested, on_screen: true, on_router: true })
   const code = sheet(page).getByRole('img', { name: 'QR code to join Attic Loft' })
   await expect(code.locator('path')).toHaveAttribute('d', qrCode(`WIFI:T:WPA;S:Attic Loft;P:${suggested};;`).path)
 
@@ -253,7 +253,7 @@ test('a switch on the Wi-Fi sheet takes the Wi-Fi off the router’s screen and 
   await expect.poll(handed, 'the setup Wi-Fi, on the screen').toMatchObject({ name: null, on_screen: true })
   await testbed.activate()
   const { spec } = (await testbed.get('/api/v1/wifi')).body as Wifi
-  await expect.poll(handed, 'the household’s, on the screen').toMatchObject({ name: spec.name, on_screen: true })
+  await expect.poll(handed, 'the household’s, on the screen').toMatchObject({ name: spec.name, on_screen: true, on_router: true })
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
   await tile(page).click()
@@ -271,5 +271,5 @@ test('a switch on the Wi-Fi sheet takes the Wi-Fi off the router’s screen and 
   await onScreen.click()
 
   await expect(onScreen).toBeChecked()
-  await expect.poll(handed).toMatchObject({ name: spec.name, on_screen: true })
+  await expect.poll(handed).toMatchObject({ name: spec.name, on_screen: true, on_router: true })
 })

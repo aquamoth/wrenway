@@ -21,13 +21,16 @@ import { InlineField } from '../../ui/InlineField'
 import { blocked, useSend } from '../../ui/send'
 import { Spinner } from '../../ui/Spinner'
 import { needs as refusedNeeds, type WifiField } from '../../wifi/change'
+import { useSystem } from '../../system/install'
 import { CountryPicker } from '../../wifi/CountryPicker'
+import { UNUSABLE } from '../../wifi/radioLine'
 import { wifiInstructions } from './coverage'
 import { StepActions, type StepProps } from '../step'
 
 export function WifiStep({ next }: StepProps) {
   const wifi = useLive('wifi')?.[0]
   const found = useLive('infrastructure')
+  const unusable = useSystem()?.wifi_unusable
   // What each field needs, while the appliance refuses what was typed in it.
   const [needs, setNeeds] = useState<Record<WifiField, string | null>>({ name: null, password: null })
   const [copied, setCopied] = useState(false)
@@ -118,7 +121,8 @@ export function WifiStep({ next }: StepProps) {
           )}
           <div className="mt-6 space-y-2 text-slate-600" role="status">
             {wifiInstructions(points).map((line) => <p key={line}>{line}</p>)}
-            {wifi.status.access_points.length === 0 && <p>No access points are serving this Wi-Fi. Your settings will be saved.</p>}
+            {unusable && <p>{UNUSABLE}</p>}
+            {wifi.status.access_points.length === 0 && !unusable && <p>No access points are serving this Wi-Fi. Your settings will be saved.</p>}
           </div>
         </>
       )}

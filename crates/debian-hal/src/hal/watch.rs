@@ -304,6 +304,29 @@ impl DebianHal {
         super::wifi::keep_hairpin(&self.sysfs).await;
     }
 
+    /// Sees a radio that comes or goes after the handshake, for as long as the HAL runs: a card may take
+    /// seconds to load its firmware, and a USB one is plugged in and out (#504). The handshake alone tells
+    /// of the radio, so once that is no longer what it told, the observation streams end, and the core
+    /// connects again, which hands over every area as ever.
+    pub async fn watch_radios(&self) {
+        let mut there = None;
+        let mut every = tokio::time::interval(super::wifi::LOOK_AT_RADIOS_EVERY);
+        loop {
+            every.tick().await;
+            let now = super::wifi::there(&self.sysfs);
+            if there.as_ref() == Some(&now) {
+                continue;
+            }
+            let came_or_went = there.replace(now).is_some();
+            let radio = super::wifi::told(&self.sysfs).await;
+            let told = *self.told_radio.lock().unwrap_or_else(|p| p.into_inner());
+            if came_or_went || told.is_some_and(|told| told != radio) {
+                tracing::info!("the box's own radio isn't as the core was told: it connects again");
+                self.observations.end();
+            }
+        }
+    }
+
     /// Hears every hardware address a frame comes in from on the box's ports and on its own Wi-Fi, for
     /// as long as the HAL runs, and reports what it heard: once as soon as it listens, with nobody in
     /// it, and again each time it hears someone new, or someone heard already somewhere else

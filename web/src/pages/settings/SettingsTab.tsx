@@ -16,8 +16,8 @@
 //   but for a new release. Then what is set for it (#399): which releases it follows (Stable, Nightly
 //   or Canary), and Automatic updates, for the router, its plugins and the
 //   switches and access points it adopted, and while it is on, Update at, the time of day they do (#475).
-// - **The everyday rows** next: Download configuration, Restart, Change admin password (#489), Wi-Fi country on a box with a
-//   radio of its own (#274), Plugins, which opens the list of them (#368, plugins/PluginsSheet.tsx; not on
+// - **The everyday rows** next: Download configuration, Restart, Change admin password (#489), Router's Wi-Fi on a box with a
+//   radio of its own, which turns it off and on (#504), and while it is on, Wi-Fi country (#274), Plugins, which opens the list of them (#368, plugins/PluginsSheet.tsx; not on
 //   a router that takes none: one on the stick, or a small box), Time zone, the router's, which everything told by the time of day
 //   goes by (#475, system/TimeZoneField.tsx), and Traffic in, Mbit/s or MB/s, which this device alone keeps (#341,
 //   ui/trafficUnit.ts).
@@ -50,8 +50,9 @@ import { cx } from '../../ui/cx'
 import { usePending } from '../../ui/pending'
 import { Segmented } from '../../ui/Segmented'
 import { useSend } from '../../ui/send'
+import { Switch } from '../../ui/Switch'
 import { setTrafficUnit, TRAFFIC_UNITS, useTrafficUnit } from '../../ui/trafficUnit'
-import { ChangePasswordSheet, CountrySheet, DownloadSheet, FactoryResetSheet, GoBackSheet, ICON, InstallSheet, RestartSheet, RestoreSheet, UpgradeSheet } from './SettingsSheets'
+import { ChangePasswordSheet, CountrySheet, DownloadSheet, FactoryResetSheet, GoBackSheet, ICON, InstallSheet, RestartSheet, RestoreSheet, setRouterWifi, UpgradeSheet, WifiOffSheet } from './SettingsSheets'
 
 /** A row that opens an action's sheet: its icon, its name, and a chevron; red in the danger zone. */
 function ActionRow({ icon, label, danger = false, onOpen }: { icon: string; label: string; danger?: boolean; onOpen: () => void }) {
@@ -174,6 +175,22 @@ function TimeZoneRow() {
   )
 }
 
+/** Whether the router's own radio serves the Wi-Fi: off asks first, since the owner may be on it. */
+function RouterWifiRow({ on }: { on: boolean }) {
+  const { hint } = useSend()
+  const openSheet = useOpenSheet()
+  const [shown, step] = usePending(on, setRouterWifi)
+  return (
+    <li className="flex min-h-14 items-center gap-3 py-2">
+      <span className="w-8 text-center text-2xl" aria-hidden="true">{ICON.wifi}</span>
+      <span className="min-w-0 flex-1 font-medium">{ROUTER_WIFI}</span>
+      <Switch label={ROUTER_WIFI} on={shown} has={on} hint={hint} onChange={(on) => (on ? step(() => true) : openSheet((sheet) => <WifiOffSheet {...sheet} />))} />
+    </li>
+  )
+}
+
+const ROUTER_WIFI = "Router's Wi-Fi"
+
 /** Which unit this device shows traffic in: a choice of two, set at a tap. */
 function TrafficUnitRow() {
   const label = useId()
@@ -197,7 +214,9 @@ export function SettingsTab() {
   const disks = system?.disks ?? []
   const plugins = system?.plugins ?? true
   const installable = live && disks.length > 0
-  const radio = !!useLive('wifi')?.[0]?.status.built_in
+  const wifi = useLive('wifi')?.[0]
+  const radio = !!wifi?.status.built_in
+  const serves = wifi?.spec.on_router !== false
 
   return (
     <div>
@@ -207,7 +226,8 @@ export function SettingsTab() {
         <ActionRow icon={ICON.download} label="Download configuration" onOpen={() => openSheet((sheet) => <DownloadSheet {...sheet} />)} />
         <ActionRow icon={ICON.restart} label="Restart" onOpen={() => openSheet((sheet) => <RestartSheet live={live} {...sheet} />)} />
         <ActionRow icon={ICON.password} label="Change admin password" onOpen={() => openSheet((sheet) => <ChangePasswordSheet {...sheet} />)} />
-        {radio && <ActionRow icon={ICON.country} label="Wi-Fi country" onOpen={() => openSheet((sheet) => <CountrySheet {...sheet} />)} />}
+        {radio && <RouterWifiRow on={serves} />}
+        {radio && serves && <ActionRow icon={ICON.country} label="Wi-Fi country" onOpen={() => openSheet((sheet) => <CountrySheet {...sheet} />)} />}
         {plugins && <ActionRow icon={PLUGIN_ICON} label="Plugins" onOpen={() => openSheet((sheet) => <PluginsSheet {...sheet} />)} />}
         <TimeZoneRow />
         <TrafficUnitRow />

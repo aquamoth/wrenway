@@ -152,6 +152,7 @@ mod tests {
             password: "otter-maple-canyon-ember-4172".into(),
             country: None,
             on_screen: true,
+            on_router: true,
         };
         State { wifi: Some(wifi), ..saved() }
     }

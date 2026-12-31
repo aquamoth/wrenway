@@ -90,6 +90,7 @@ mod tests {
             password: "otter-maple-canyon-ember-4172".into(),
             country: None,
             on_screen: true,
+            on_router: true,
         };
         state.wifi = Some(spec.clone());
 
@@ -105,6 +106,7 @@ mod tests {
             password: "otter-maple-canyon-ember-4172".into(),
             country: None,
             on_screen: true,
+            on_router: true,
         };
         let mut state = State { wifi: Some(spec), ..State::default() };
         let suggested = |state: &State| wifi(state, &[]).unwrap().status.suggested_country;

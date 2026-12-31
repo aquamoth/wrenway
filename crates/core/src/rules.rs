@@ -231,13 +231,23 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
         return vec![];
     }
     let mut warnings = Vec::new();
-    // The screen alone changes nothing on the radio.
-    let radio = |wifi: &Option<WifiSpec>| wifi.as_ref().map(|w| WifiSpec { on_screen: true, ..w.clone() });
+    // The screen alone changes nothing on the radio, nor does the country on one that is off; and turning
+    // it on cuts nobody off.
+    let on_router = |wifi: &Option<WifiSpec>| wifi.as_ref().is_some_and(|w| w.on_router);
+    let (was_on, is_on) = (on_router(&before.wifi), on_router(&after.wifi));
+    let radio = |wifi: &Option<WifiSpec>| {
+        wifi.as_ref().map(|w| match was_on {
+            true => WifiSpec { on_screen: true, ..w.clone() },
+            false => w.for_access_points(),
+        })
+    };
     if before.wifi.is_some() && radio(&before.wifi) != radio(&after.wifi) {
         // The country alone changes nothing a device joins with, though the box's own radio restarts.
         let same_details = before.wifi.as_ref().map(WifiSpec::for_access_points)
             == after.wifi.as_ref().map(WifiSpec::for_access_points);
         warnings.push(warning("changes_wifi", match same_details {
+            // With nothing but the internet's cable in the router, nobody would reach it any more (#504).
+            true if was_on && !is_on => "Devices on the router's own Wi-Fi are disconnected. Unless a signed-in device reaches Wrenway another way within 90 seconds, the change reverts.",
             true => "Devices on the router's own Wi-Fi reconnect. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.",
             false => "If your connection uses Wi-Fi, even through an extender, reconnect with the new details. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.",
         }));

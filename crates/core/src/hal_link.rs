@@ -82,7 +82,11 @@ async fn connect(engine: &Engine, hal: Arc<dyn Hal>) -> Result<BoxStream<'static
             if handshake.fast_handover { "with fast handover" } else { "without fast handover" },
         );
     }
+    if handshake.radio_unusable {
+        tracing::info!("the box has a Wi-Fi card, but none that serves a Wi-Fi");
+    }
     engine.handshake_has_radio(built_in);
+    engine.handshake_says_wifi_unusable(handshake.radio_unusable);
     let observations = hal.observe().await.map_err(|e| ConnectError::Failed(e.into()))?;
     engine.is_on_box(Origin {
         id: handshake.box_id.clone(),

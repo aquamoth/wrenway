@@ -26,8 +26,10 @@ import type { SheetProps } from '../ui/sheets'
 import { blocked, useSend } from '../ui/send'
 import { Spinner } from '../ui/Spinner'
 import { Switch } from '../ui/Switch'
+import { useSystem } from '../system/install'
 import { needs, wifiChange, type WifiField } from './change'
 import { RadioStatus } from './RadioStatus'
+import { UNUSABLE } from './radioLine'
 import { WifiCode } from './WifiCode'
 
 type Spec = Schemas['WifiSpec']
@@ -49,6 +51,7 @@ export function WifiSheet({ open, onClose }: SheetProps) {
   // What a refused value needs, until its field is typed in again.
   const [needed, setNeeded] = useState<ByField<string | null>>(NONE)
   const { hint, pending, send } = useSend()
+  const unusable = useSystem()?.wifi_unusable
 
   const saved = answered ?? live
   if (!saved) return null
@@ -141,6 +144,7 @@ export function WifiSheet({ open, onClose }: SheetProps) {
           <RadioStatus item={item} builtIn={wifi?.status.built_in} refused={refused} />
         </div>
       ))}
+      {unusable && <p className="mt-3 text-sm text-slate-600">{UNUSABLE}</p>}
     </BottomSheet>
   )
 }

@@ -1946,7 +1946,8 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Change the household's Wi-Fi: its name, its password, the country the box is in, or more than one.
+         * Change the household's Wi-Fi: its name, its password, the country the box is in, whether the box's own
+         *     radio serves it, or more than one.
          *     Live subscribers hear the saved settings. The box's own radio follows the country's rules.
          *     Managed radios start broadcasting them at activation. Later changes apply to reachable radios
          *     immediately and open or join the 90-second confirm window. Offline radios catch up on return.
@@ -5745,6 +5746,12 @@ export interface components {
              * @example 0.1.0
              */
             version: string;
+            /**
+             * @description Whether the box has a Wi-Fi card, but none that can serve a Wi-Fi: it only joins others', or it
+             *     doesn't start. `false` on a box with none, and until the appliance has reached its hardware since
+             *     it started.
+             */
+            wifi_unusable: boolean;
         };
         /**
          * @description The time zone the appliance tells the time of day in: when schedules run, which day usage counts
@@ -6165,6 +6172,11 @@ export interface components {
              */
             name: string;
             /**
+             * @description Whether the box's own radio serves the Wi-Fi, on a box with one. On until the owner turns it off.
+             *     The access points serve it either way.
+             */
+            on_router?: boolean;
+            /**
              * @description Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. On until
              *     the owner turns it off. The access points the router adopted have nothing of it.
              */
@@ -6189,6 +6201,11 @@ export interface components {
              * @example Copper Den
              */
             name?: string | null;
+            /**
+             * @description Whether the box's own radio serves the Wi-Fi. Turning it off reverts unless a device still
+             *     reaches the router without it.
+             */
+            on_router?: boolean | null;
             /** @description Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name. */
             on_screen?: boolean | null;
             /** @description A new password: 8 to 63 printable ASCII characters, kept exactly as written. */
@@ -6197,7 +6214,7 @@ export interface components {
         /** @description What the appliance knows about the Wi-Fi. Only the appliance writes it. */
         WifiStatus: {
             /**
-             * @description The appliance if it has a radio, followed by trusted access points outside the Black hole
+             * @description The appliance if it has a radio that isn't turned off (`on_router`), followed by trusted access points outside the Black hole
              *     in discovery order. Check each access point's adoption status for managed radio progress.
              */
             access_points: components["schemas"]["InfrastructureId"][];
