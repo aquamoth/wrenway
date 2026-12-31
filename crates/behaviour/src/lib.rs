@@ -36,7 +36,8 @@ pub use core_end::Core;
 pub use testbed::{
     Client, DEAD_MODEM, Direction, Down, EXAMPLE_AT, FACTORY_ROUTER, FOREIGN_ROUTER, FOREIGN_ROUTER_HARDWARE, Flow,
     HeardDisconnect, Https, INTERNET, IPERF, ISP_DNS, ISP_ROUTER, Listed, OPENWRT_BRIDGE, OPENWRT_HARDWARE,
-    OPENWRT_UPLINK, OpenWrtSwitch, Os, Probe, RadiusAnswer, Refusal, SPEED_SERVER, Switch, Testbed,
+    OPENWRT_UPLINK, OpenWrtSwitch, Os, PHONE, PHONE_LEASES, Probe, RadiusAnswer, Refusal, SPEED_SERVER, Switch,
+    Testbed,
 };
 
 /// A reachability area with one group, Home, which every device is in by default: it reaches

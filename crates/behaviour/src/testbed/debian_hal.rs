@@ -135,7 +135,7 @@ impl Testbed {
 
     /// Gives the HAL `vars` in its environment, as the setting `name`. Before the core's first
     /// connection.
-    async fn hal_env(&self, name: &str, vars: &[(&str, String)]) {
+    pub(super) async fn hal_env(&self, name: &str, vars: &[(&str, String)]) {
         self.on_the_box(&self.os.hal_env(name, vars)).await;
     }
 

@@ -25,6 +25,7 @@ mod internet_off;
 mod internet_port;
 mod live;
 mod lldp;
+mod mobile;
 mod moves;
 mod name_filters;
 mod networks;

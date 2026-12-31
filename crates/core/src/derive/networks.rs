@@ -36,7 +36,7 @@ pub fn networks(state: &State, leases: &PortLeases, wiring: &Wiring) -> Networks
         })
         .chain(state.infrastructure_network.map(|i| network(GroupId::infrastructure(), i.subnet, Some(i.vlan))))
         .collect();
-    Networks { wan: wan_port(state, Some(leases)), lan_address, lan_prefix, groups, trunks: wiring.trunks.clone() }
+    Networks { wan: wan_port(state, Some(leases)), lan_address, lan_prefix, groups, trunks: wiring.trunks.clone(), ..Networks::default() }
 }
 
 #[cfg(test)]

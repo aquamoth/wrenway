@@ -44,7 +44,7 @@ done
 "#;
 
 /// Where, inside the container, the fake internet keeps its certificates.
-const INTERNET_FILES: &str = "/var/tmp/wrenway-internet";
+pub(super) const INTERNET_FILES: &str = "/var/tmp/wrenway-internet";
 
 /// The certificate the fake internet serves HTTPS with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -120,7 +120,7 @@ pub fn reachability(
         black_hole_ports = wiring.cut_off.ports.clone();
     }
     let default_group = if state.activated { GroupId::untrusted() } else { GroupId::setup() };
-    Reachability { groups, default_group: default_group.0, black_hole, black_hole_ports, paused }
+    Reachability { groups, default_group: default_group.0, black_hole, black_hole_ports, paused, ..Reachability::default() }
 }
 
 /// The reachability area with `admitted`, the hardware address the recovery admits now
