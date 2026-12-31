@@ -42,7 +42,7 @@ async fn an_arrangement_is_heard_live_and_its_image_served() {
     let core = TestCore::activated().await;
     let mut live = core.live().await;
     live.subscribe("floor_plans").await;
-    let nothing = json!({ "spec": { "plans": [], "places": [] }, "status": { "images": [] } });
+    let nothing = json!({ "spec": { "plans": [], "places": [] }, "status": { "images": [], "measurements": [] } });
     assert_eq!(live.next().await, json!({ "topic": "floor_plans", "kind": "snapshot", "items": [nothing] }));
     let spec = arranged(&core).await;
 
@@ -114,4 +114,77 @@ async fn it_stays_through_a_restart_and_a_restore_of_the_configuration() {
     let mut core = TestCore::start_on(&store).await;
     assert_eq!(core.client.sign_in(PASSWORD).await.0, 204);
     assert_eq!(core.get(PLANS).await.1, saved);
+}
+
+const MEASURING: &str = "/api/v1/floor-plans/measuring";
+const MEASUREMENTS: &str = "/api/v1/floor-plans/measurements";
+
+#[tokio::test]
+async fn a_phone_on_an_openwrt_measures_the_wifi_where_its_owner_stands() {
+    use wrenway_fakes::openwrt::{Phone, bssid};
+    const ACCESS_POINT: &str = "02:00:00:00:00:42";
+    const PHONE: &str = "02:00:00:00:00:01";
+    let (core, device, access_point) = crate::speed_tests::a_node().await;
+    core.patch(PLANS, json!({ "spec": arranged(&core).await })).await;
+    let (_, phone) = core.device_browser(PHONE, "phone", "127.0.2.1").await;
+    let spot = json!({ "plan": "ground", "x": 0.25, "y": 0.5 });
+    // Its access point heard it at -48, and it hears that at -50, on 2.4 GHz.
+    device.radios_from(ACCESS_POINT);
+    device.set_running("wireless", "default_radio0", "ieee80211k", json!("1"));
+    device.set_running("wireless", "default_radio0", "disabled", json!("0"));
+    let on = |hears| Phone { radio: 0, signal_dbm: -48, hears };
+    device.on_its_wifi([(PHONE.to_string(), on(Some(vec![(bssid(ACCESS_POINT, false), -50)])))].into());
+
+    // Asked once a second, as the page does, first before anyone stands anywhere.
+    let mut place = Value::Null;
+    let mut measuring = Value::Null;
+    for _ in 0..40 {
+        let (status, now) = phone.put(MEASURING, json!({ "place": place })).await;
+        assert_eq!(status, 200, "{now}");
+        if !now["on"].is_null() {
+            place = spot.clone();
+        }
+        if now["place"]["done"] == true {
+            measuring = now;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+
+    let on = json!({ "access_point": access_point, "band": "2.4", "signal_dbm": -48, "heard_by": "access_point" });
+    let signal = json!({ "access_point": access_point, "band": "2.4", "signal_dbm": -50, "heard_by": "phone" });
+    let done = json!({ "spot": spot, "signals": [signal], "done": true });
+    let access_points = [access_point.as_str()];
+    let expected = json!({ "trouble": null, "access_points": access_points, "on": on, "place": done });
+    assert_eq!(measuring, expected);
+    let kept = core.get_until(PLANS, |plans| !plans["status"]["measurements"][0].is_null()).await;
+    let kept = kept["status"]["measurements"][0].clone();
+    assert_eq!((&kept["spot"], &kept["signals"]), (&spot, &json!([signal])));
+
+    // Another one that moved in the home says nothing of it.
+    let (status, still) = core.patch(PLANS, json!({ "spec": {}, "moved": ["appliance"] })).await;
+    assert_eq!((status, &still["status"]["measurements"]), (200, &json!([kept])));
+    let path = format!("{MEASUREMENTS}/{}", kept["id"].as_str().unwrap());
+    assert_eq!(core.delete(&path).await.0, 204);
+    assert_eq!(core.delete(&path).await.0, 404);
+    assert_eq!(core.delete(MEASUREMENTS).await.0, 204, "nothing left to remove");
+    assert_eq!(core.get(PLANS).await.1["status"]["measurements"], json!([]));
+}
+
+#[tokio::test]
+async fn measuring_says_what_is_in_the_way() {
+    let core = TestCore::activated().await;
+    let trouble = async |client: &Client| client.put(MEASURING, json!({ "place": null })).await.1["trouble"].clone();
+    assert_eq!(trouble(&core.client).await, "unknown_device");
+    let (_, phone) = core.device_browser("02:00:00:00:00:01", "phone", "127.0.2.1").await;
+    for _ in 0..40 {
+        if trouble(&phone).await == "no_access_point" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(trouble(&phone).await, "no_access_point");
+    let nowhere = json!({ "place": { "plan": "cellar", "x": 0.1, "y": 0.1 } });
+    let (status, refusal) = phone.put(MEASURING, nowhere).await;
+    assert_eq!((status, &refusal["code"]), (422, &json!("no_such_floor_plan")));
 }

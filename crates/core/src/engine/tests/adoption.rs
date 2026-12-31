@@ -471,6 +471,7 @@ impl Driver for SshApDriver {
             fast_handover: FeatureSupport::Unsupported,
             restores_hand_edits: false,
             reads_clients: false,
+            measures_coverage: false,
         });
         DriverManifest {
             admin_user: Some("admin".into()),
@@ -680,6 +681,7 @@ impl Driver for ListApDriver {
             fast_handover: FeatureSupport::Supported,
             restores_hand_edits: true,
             reads_clients: false,
+            measures_coverage: false,
         });
         manifest
     }

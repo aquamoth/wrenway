@@ -37,7 +37,7 @@ async fn online() -> TestCore {
 }
 
 /// An adopted OpenWrt Wi-Fi router on port 2, at 1 Gbit/s: the core, the router, and its id.
-async fn a_node() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, String) {
+pub(crate) async fn a_node() -> (TestCore, wrenway_fakes::openwrt::OpenWrt, String) {
     let mut device = None;
     let core = an_openwrt_made(|made| {
         made.lay_out_as_wifi_router();

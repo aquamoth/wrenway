@@ -11,6 +11,7 @@
 
 mod firmware;
 mod guard;
+pub mod hearing;
 mod ports;
 pub mod read;
 pub mod speed;
@@ -29,10 +30,10 @@ use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 use wrenway_adoption::{
     AdoptionPlan, Counters, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
-    DriverRead, FactoryProbe, Failure, FeatureSupport, FirmwareFile, FirmwareNews, FirmwareTrouble, HouseholdWifi,
-    Internet, Learned, MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan, PortsReading,
-    PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing, Unread, Watch,
-    WebPorts, WifiApplied, WifiCapabilities, http::Web,
+    DriverRead, FactoryProbe, Failure, FeatureSupport, FirmwareFile, FirmwareNews, FirmwareTrouble, Hearing,
+    HouseholdWifi, Internet, Learned, MacAuthSupport, ModelPattern, ModelSpec, PortRole, PortsApplied, PortsPlan,
+    PortsReading, PortsSupport, Reach, ReadAuth, Recognised, Resumed, Session, StepOutcome, StepSpec, Survey, Timing,
+    Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, http::Web,
 };
 
 use crate::ubus::Ubus;
@@ -192,6 +193,7 @@ impl Driver for OpenWrt {
             fast_handover: FeatureSupport::DependsOnDevice,
             restores_hand_edits: true,
             reads_clients: true,
+            measures_coverage: true,
         });
         // Not the switch below: its chip forwards at the cable's speed, which its processor doesn't come near.
         ap.speed_test = true;
@@ -433,6 +435,10 @@ impl Driver for OpenWrt {
 
     async fn serve_speed_test(&self, reach: &Reach, password: &str) -> Result<u16, Failure> {
         speed::serve(self, reach, password).await
+    }
+
+    async fn hearing(&self, reach: &Reach, password: &str) -> Result<Box<dyn Hearing>, Failure> {
+        Ok(Box::new(hearing::Asking::start(self, reach, password).await?))
     }
 
     async fn watch(&self, reach: &Reach, creds: &Credentials) -> Result<Option<Box<dyn Watch>>, Unread> {

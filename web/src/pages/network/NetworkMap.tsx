@@ -23,12 +23,16 @@
 // With the fisheye off (`flat`, #477) the map is an ordinary flat one: it opens showing everything, stays
 // where it is let go, and zooms about the pointer, or the fingers.
 //
+// Under the Wi-Fi's coverage (`cover`, #421, Coverage.tsx) the map is flat too, with a heatmap over the plans
+// and the places that were measured over the items; while someone measures, a tap is of a point of the map.
+//
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is
 // `aria-current`. On a laptop the router's biggest spoke runs sideways, on a phone down.
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Reach } from './art'
-import { fit, layout, spacing, type Placed, type Pt } from './layout'
+import type { Heat } from './coverage'
+import { fit, layout, lens, spacing, type Placed, type Pt } from './layout'
 import { MapDrawing } from './MapDrawing'
 import { PlanCanvas } from './PlanCanvas'
 import { arranged, corners, laid, spots, type FloorPlans } from './plans'
@@ -36,6 +40,22 @@ import { scene, type Mark } from './scene'
 import { isHub } from './shapes'
 import type { Node } from './tree'
 import { useSize } from './useSize'
+import { cx } from '../../ui/cx'
+
+/** The Wi-Fi's coverage over the map (Coverage.tsx). */
+export type Cover = {
+  /** The heatmap over each plan that has one, by the plan's id. */
+  heat: Map<string, Heat>
+  /** The key of the hub whose heatmap it is, ringed. */
+  chosen?: string
+  /** What is drawn over it all; `screen` tells where a point of the map is. */
+  over: (screen: (at: Pt) => Pt) => ReactNode
+  /** What is kept free at the bottom as it opens. */
+  foot: number
+  onHub: (node: Node) => void
+  /** A tap anywhere, of a point of the map: the items take none meanwhile. */
+  onTap?: (at: Pt) => void
+}
 
 export type NetworkMapProps = {
   root: Node
@@ -56,6 +76,7 @@ export type NetworkMapProps = {
   floorPlans?: FloorPlans
   /** Without the fisheye (#477). */
   flat?: boolean
+  cover?: Cover
 }
 
 const ease = (k: number) => 1 - (1 - k) ** 3
@@ -70,7 +91,7 @@ type Camera = { offset: Pt; zoom: number }
 /** An offset zoomed from `z` to `next` about a point of the screen, `at` from its middle: what is there stays there. */
 const about = (offset: Pt, at: Pt, z: number, next: number): Pt => ({ x: offset.x + at.x / z - at.x / next, y: offset.y + at.y / z - at.y / next })
 
-export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, floorPlans, flat = false, tapOpens, ticks }: NetworkMapProps) {
+export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, floorPlans, flat = false, tapOpens, ticks, cover }: NetworkMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
@@ -82,8 +103,9 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   const target = useMemo(() => layout(root, down, own && spots(own)), [root, down, own])
   const plans = useMemo(() => (own ? laid(own) : []), [own])
   const pos = useTweened(target)
+  const foot = cover?.foot ?? 0
   // The flat map's view of everything: where it opens, and as far as it zooms out where that is further.
-  const whole = useMemo(() => fit([...target.values()], plans.flatMap(corners), size), [target, plans, size])
+  const whole = useMemo(() => fit([...target.values()], plans.flatMap(corners), size, foot), [target, plans, size, foot])
   const apart = useMemo(() => spacing([...target.values()]), [target])
   const out = Math.min(own ? OUT.plans : OUT.plain, flat ? whole.zoom / base : Infinity)
 
@@ -249,25 +271,34 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     if (!dragged.current) fn(placed)
   }
   const onHub = (p: Placed) => {
+    if (cover) return cover.onHub(p.node)
     if (p.node.key === selected || p.node.apart || tapOpens) onOpen(p.node)
     go(p.node.key)
   }
 
-  const s = size.w > 0 ? scene({ placed: target, at: pos, view, selected, mark }) : undefined
+  const s = size.w > 0 ? scene({ placed: target, at: pos, view, selected: cover ? (cover.chosen ?? '') : selected, mark }) : undefined
 
+  const onTap = cover?.onTap
   return (
     <div
       ref={box}
-      className="absolute inset-0 touch-none overflow-hidden select-none"
+      className={cx('absolute inset-0 touch-none overflow-hidden select-none', onTap && 'cursor-crosshair')}
+      onClick={(e) => {
+        const p = off({ x: e.clientX, y: e.clientY })
+        if (!dragged.current) onTap?.({ x: centre.x + p.x / view.zoom, y: centre.y + p.y / view.zoom })
+      }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
     >
-      {s && plans.length > 0 && <PlanCanvas plans={plans} view={view} />}
+      {s && plans.length > 0 && <PlanCanvas plans={plans} view={view} heat={cover?.heat} />}
       {s && (
-        <MapDrawing scene={s} size={size} mark={mark} reach={reach} internet={internetReach} ticks={ticks} onHub={tap(onHub)} onDevice={tap((p) => onOpen(p.node))} />
+        <div inert={!!onTap}>
+          <MapDrawing scene={s} size={size} mark={mark} reach={reach} internet={internetReach} ticks={ticks} onHub={tap(onHub)} onDevice={tap((p) => onOpen(p.node))} />
+        </div>
       )}
+      {s && cover?.over((at) => lens(view, at))}
     </div>
   )
 }

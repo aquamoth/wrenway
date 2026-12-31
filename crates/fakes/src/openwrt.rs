@@ -84,6 +84,18 @@ struct Section {
     options: Map<String, Value>,
 }
 
+/// A device on its Wi-Fi (#421).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Phone {
+    /// Which of its radios it is on.
+    pub radio: usize,
+    /// The signal it is heard at there.
+    pub signal_dbm: i32,
+    /// What it answers when it is asked which radios it hears: each by its BSSID, with its signal, as
+    /// heard just now. `None` when it doesn't answer, as a dozing phone.
+    pub hears: Option<Vec<(String, i32)>>,
+}
+
 /// Its UCI configs: each config's sections, by name, in order.
 type Configs = BTreeMap<String, Vec<(String, Section)>>;
 
@@ -136,6 +148,9 @@ struct Inner {
     packages: BTreeSet<String>,
     /// What its forwarding table learned beyond its own addresses: each hardware address's port.
     learned: BTreeMap<String, u32>,
+    /// The hardware address its radios' BSSIDs are made from, and who is on its Wi-Fi.
+    radio_address: String,
+    phones: BTreeMap<String, Phone>,
     /// Its release and revision, as its board tells them.
     version: (String, String),
     /// The image put on it, until it is installed or it starts again.
@@ -155,6 +170,16 @@ impl std::fmt::Debug for OpenWrt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenWrt").finish_non_exhaustive()
     }
+}
+
+/// When the first of them was asked what a device hears: their clocks start there.
+static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+
+/// The BSSID of the radio on 5 GHz (`five`), or on 2.4 GHz, of the one whose radios are made from
+/// `hardware_address` ([`OpenWrt::radios_from`]).
+pub fn bssid(hardware_address: &str, five: bool) -> String {
+    let rest = hardware_address.split_once(':').map_or("", |(_, rest)| rest);
+    format!("{}:{}", if five { "0a" } else { "06" }, rest.to_ascii_lowercase())
 }
 
 fn section(kind: &str, options: Value) -> Section {
@@ -221,6 +246,8 @@ impl OpenWrt {
                 to_arm: None,
                 packages: BTreeSet::new(),
                 learned: BTreeMap::new(),
+                radio_address: "02:00:00:00:00:31".into(),
+                phones: BTreeMap::new(),
                 version: (VERSION.into(), REVISION.into()),
                 uploaded: None,
                 restart_takes: Duration::from_millis(300),
@@ -348,6 +375,22 @@ impl OpenWrt {
     /// simulator's cabling has it (#214).
     pub fn forwards(&self, table: BTreeMap<String, u32>) {
         self.inner().learned = table.into_iter().map(|(address, port)| (address.to_ascii_lowercase(), port)).collect();
+    }
+
+    /// Its radios' BSSIDs are made from `hardware_address`: `06:` and `0a:` in place of its first
+    /// two digits, for a radio on 2.4 GHz and one on 5 GHz ([`bssid`]).
+    pub fn radios_from(&self, hardware_address: &str) {
+        self.inner().radio_address = hardware_address.to_ascii_lowercase();
+    }
+
+    /// Whether it has a radio.
+    pub fn has_wifi(&self) -> bool {
+        self.inner().radios().as_object().is_some_and(|radios| !radios.is_empty())
+    }
+
+    /// Those on its Wi-Fi are `phones`, by hardware address.
+    pub fn on_its_wifi(&self, phones: BTreeMap<String, Phone>) {
+        self.inner().phones = phones;
     }
 
     /// The packages installed beyond its first boot's.
@@ -550,6 +593,15 @@ impl OpenWrt {
         ]);
     }
 
+    /// A second radio, on 5 GHz, off as the first is at its first boot.
+    pub fn add_a_5_ghz_radio(&self) {
+        let mut inner = self.inner();
+        let wireless = inner.running.get_mut("wireless").unwrap();
+        wireless.push(("radio1".into(), section("wifi-device", json!({"type":"mac80211","band":"5g","disabled":"1"}))));
+        let network = json!({"device":"radio1","mode":"ap","ssid":"OpenWrt"});
+        wireless.push(("default_radio1".into(), section("wifi-iface", network)));
+    }
+
     /// Whether an apply waits for its confirm.
     pub fn pending(&self) -> bool {
         self.inner().pending.is_some()
@@ -652,7 +704,8 @@ impl OpenWrt {
     /// which sets the session's cookie, and luci-app-commands' `admin/system/commands`, whose page
     /// carries the session's token, and its `run/<id>`, which runs the command kept in `luci` for a
     /// signed-in session, posted with that token alone (#501). Only `bridge -j fdb show`
-    /// runs, with the bridge's own addresses and what it learned, and `iperf3 -s`, which serves nothing.
+    /// runs, with the bridge's own addresses and what it learned, `iperf3 -s`, which serves nothing, and
+    /// the router's Wi-Fi measurement (`wrenway_hearing`, #421), for a device on its Wi-Fi.
     fn luci(&self, head: &str, target: &str, body: &str) -> String {
         let reply = |status: &str, headers: &str, body: &str| {
             format!("HTTP/1.0 {status}\r\nConnection: close\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
@@ -704,16 +757,19 @@ impl OpenWrt {
         if !head.starts_with("POST") {
             return reply("405 Method Not Allowed", "Allow: POST\r\n", "");
         }
-        if !crate::request::form_fields(body).iter().any(|(n, v)| n == "token" && *v == token) {
+        let fields = crate::request::form_fields(body);
+        let field = |name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+        if field("token") != Some(token.as_str()) {
             return reply("403 Forbidden", "Content-Type: text/html\r\n", "<h2>Form token mismatch</h2>");
         }
-        let command = inner
-            .running
-            .get("luci")
-            .into_iter()
-            .flatten()
-            .find(|(n, s)| n == id && s.kind == "command")
-            .and_then(|(_, s)| s.options.get("command").and_then(Value::as_str).map(str::to_string));
+        let argument = field("args").unwrap_or_default();
+        let command =
+            inner.running.get("luci").into_iter().flatten().find(|(n, s)| n == id && s.kind == "command").and_then(
+                |(_, s)| {
+                    let takes = argument.is_empty() || s.options.get("param") == Some(&json!("1"));
+                    s.options.get("command").and_then(Value::as_str).filter(|_| takes).map(str::to_string)
+                },
+            );
         let Some(command) = command else { return reply("404 No such command", "", "") };
         inner.log.push(format!("luci command {id}"));
         let (exitcode, stdout, stderr) = if command.starts_with("/usr/bin/iperf3 -s ") {
@@ -721,6 +777,8 @@ impl OpenWrt {
                 true => (0, String::new(), String::new()),
                 false => (127, String::new(), "/usr/bin/iperf3: not found".into()),
             }
+        } else if id == "wrenway_hearing" {
+            (0, inner.hears(argument), String::new())
         } else if command != "/usr/sbin/bridge -j fdb show" {
             (127, String::new(), format!("{command}: not found"))
         } else if !inner.packages.contains("ip-bridge") {
@@ -907,7 +965,13 @@ impl OpenWrt {
                 Called::Result(0, Some(json!({ "hostapd": { "eap": full, "11r": true, "sae": true, "acs": true } })))
             }
             ("luci-rpc", "getWirelessDevices") => Called::Result(0, Some(inner.radios())),
-            ("iwinfo", "assoclist") => Called::Result(0, Some(json!({ "results": [] }))),
+            ("iwinfo", "assoclist") => {
+                let on = |phone: &Phone| format!("radio{}-ap0", phone.radio) == arg("device");
+                let results = inner.phones.iter().filter(|(_, phone)| on(phone));
+                let results: Vec<Value> =
+                    results.map(|(mac, phone)| json!({ "mac": mac, "signal": phone.signal_dbm })).collect();
+                Called::Result(0, Some(json!({ "results": results })))
+            }
             (_, "del_client") if object.starts_with("hostapd.") => {
                 let ban = args.get("ban_time").and_then(Value::as_u64).unwrap_or(0);
                 inner.log.push(format!("{object} del_client {} ban {ban}", arg("addr")));
@@ -1054,6 +1118,25 @@ impl Inner {
         Value::Object(all)
     }
 
+    /// What the router's Wi-Fi measurement tells of the device `address`: nothing where radio
+    /// measurement is off, or it isn't on its Wi-Fi.
+    fn hears(&self, address: &str) -> String {
+        let up = Instant::now().duration_since(*STARTED).as_secs_f64() + 1.0;
+        let done = format!("done {up:.2}\n");
+        let network = format!("default_radio{}", self.phones.get(address).map_or(0, |phone| phone.radio));
+        let wireless = self.running.get("wireless").into_iter().flatten();
+        let measures = wireless.clone().any(|(n, s)| *n == network && s.options.get("ieee80211k") == Some(&json!("1")));
+        let Some(phone) = self.phones.get(address).filter(|_| measures) else { return done };
+        let on = bssid(&self.radio_address, phone.radio == 1);
+        let mut told = format!("on {on} {0} 1\non {on} {0} 2\n", phone.signal_dbm);
+        for (bssid, signal_dbm) in phone.hears.iter().flatten() {
+            let report = json!({ "beacon-report": { "address": address, "bssid": bssid, "rep-mode": 0,
+                "rcpi": (signal_dbm + 110) * 2, "start-time": (up * 1e6) as u64, "report": "" } });
+            told += &format!("told {up:.2} {report}\n");
+        }
+        told + &done
+    }
+
     /// Each radio, with the networks it serves, as LuCI tells them.
     fn radios(&self) -> Value {
         let wireless = self.running.get("wireless").into_iter().flatten();
@@ -1077,12 +1160,16 @@ impl Inner {
                         })
                         .map(|(name, st)| json!({ "section": name, "config": st.options }))
                         .collect();
+                    let five = device.options.get("band") == Some(&json!("5g"));
+                    let (channel, frequency) = if five { (36, 5180) } else { (6, 2437) };
+                    let iwinfo = json!({ "ssid": s.options.get("ssid"), "bssid": bssid(&self.radio_address, five),
+                        "channel": channel, "frequency": frequency });
                     json!({
                         "section": iface_name,
                         "ifname": format!("{radio}-ap0"),
                         "config": s.options,
                         "stations": stations,
-                        "iwinfo": { "ssid": s.options.get("ssid"), "channel": 6 },
+                        "iwinfo": iwinfo,
                     })
                 })
                 .collect();

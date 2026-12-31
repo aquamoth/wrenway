@@ -4,6 +4,9 @@
 // over a dimmed backdrop, with its question as the title ("Forget tablet?"), a short text on what
 // happens next, and its own action bar, the action in red and Cancel under it.
 //
+// One that has to know which of two is the case has the `other` answer too, between them ("No, I corrected
+// the map").
+//
 // Cancel, a tap on the backdrop, Esc and the browser's Back (back.ts) each leave everything as it was. The action is grayed out
 // while the router can't be reached, as every action that sends is (ui/send.ts). It is drawn into
 // the page's body, so a sheet's slide can't move it, and it is on top of the sheets for Esc.
@@ -12,7 +15,7 @@ import { createPortal } from 'react-dom'
 import { ActionBar } from './ActionBar'
 import { useBackCloses } from './back'
 
-export function ConfirmDialog({ open, title, children, action, onConfirm, onCancel }: {
+export function ConfirmDialog({ open, title, children, action, onConfirm, other, onCancel }: {
   open: boolean
   /** The question, naming what it acts on. */
   title: string
@@ -21,6 +24,8 @@ export function ConfirmDialog({ open, title, children, action, onConfirm, onCanc
   /** The action's label, a verb ("Forget"). */
   action: string
   onConfirm: () => void | Promise<unknown>
+  /** The other answer to the question. */
+  other?: { label: string; onClick: () => void | Promise<unknown> }
   onCancel: () => void
 }) {
   const dialog = useRef<HTMLDivElement>(null)
@@ -69,6 +74,7 @@ export function ConfirmDialog({ open, title, children, action, onConfirm, onCanc
           <ActionBar
             actions={[
               { label: action, primary: true, tone: 'danger', onClick: onConfirm },
+              ...(other ? [other] : []),
               { label: 'Cancel', leaves: true, local: true, onClick: onCancel },
             ]}
           />

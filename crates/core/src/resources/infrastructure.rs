@@ -501,6 +501,8 @@ pub struct WifiCapabilities {
     pub restores_hand_edits: bool,
     /// Whether the router reads connected Wi-Fi clients and signal from the access point.
     pub reads_clients: bool,
+    /// Whether a phone on its Wi-Fi can measure the coverage of the home's access points (#421).
+    pub measures_coverage: bool,
 }
 
 /// The last attempt to apply the shared Wi-Fi. A stale access point can still

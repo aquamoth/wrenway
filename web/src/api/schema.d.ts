@@ -483,6 +483,64 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/floor-plans/measurements": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove everything that was measured of the Wi-Fi. Only the root account may. */
+        delete: operations["forget_measurements"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/floor-plans/measurements/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove what was measured at one place. Only the root account may. */
+        delete: operations["forget_measurement"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/floor-plans/measuring": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Measure the Wi-Fi with the phone this request comes from (#421), at the place it stands. The router
+         *     asks the phone, through the access point it is on, which access points it hears. Send it about once a
+         *     second for as long as someone measures: that keeps the phone awake to answer, and the router stops
+         *     asking some seconds after the last one. Start before the first place is known, with none. A place
+         *     that is done is kept, in place of what was measured there before, and is then among the floor plans'
+         *     `measurements`. Only the root account may.
+         */
+        put: operations["measure_wifi"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/groups": {
         parameters: {
             query?: never;
@@ -2197,6 +2255,11 @@ export interface components {
             via: components["schemas"]["Via"];
         };
         /**
+         * @description A Wi-Fi band, in GHz.
+         * @enum {string}
+         */
+        Band: "2.4" | "5" | "6";
+        /**
          * @description One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the
          *     schedule's access groups is off. Blocks are worked out from the schedules, their overrides and
          *     the time whenever they are needed, never kept.
@@ -3357,9 +3420,16 @@ export interface components {
         FloorPlansStatus: {
             /** @description The images the plans name. */
             images: components["schemas"]["FloorPlanImage"][];
+            /** @description Where the Wi-Fi was measured, oldest first (#421). */
+            measurements: components["schemas"]["Measurement"][];
         };
         /** @description A change to the floor plans. */
         FloorPlansUpdate: {
+            /**
+             * @description The access points that were moved in the home, by id: what was measured of their Wi-Fi is of where
+             *     they were, and is removed (#421). One whose place on the map was only corrected isn't one of them.
+             */
+            moved?: components["schemas"]["InfrastructureId"][];
             spec: components["schemas"]["FloorPlansSpecPatch"];
         };
         /**
@@ -3678,6 +3748,11 @@ export interface components {
             /** @example 6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d */
             token: string;
         };
+        /**
+         * @description Which end heard the signal. The two differ, as a phone sends weaker than an access point does.
+         * @enum {string}
+         */
+        HeardBy: "phone" | "access_point";
         /** @description An address the appliance holds in another DHCP server's range. */
         HeldAddress: {
             /**
@@ -4127,6 +4202,55 @@ export interface components {
          * @enum {string}
          */
         MacAuthentication: "unknown" | "unsupported";
+        /** @description An access point's signal on one band. */
+        MeasuredSignal: {
+            access_point: components["schemas"]["InfrastructureId"];
+            /** @description The band, in GHz. */
+            band: components["schemas"]["Band"];
+            heard_by: components["schemas"]["HeardBy"];
+            /**
+             * Format: int32
+             * @example -62
+             */
+            signal_dbm: number;
+        };
+        /** @description What the Wi-Fi was like at one place on a plan (#421). */
+        Measurement: {
+            id: string;
+            /**
+             * Format: date-time
+             * @description Null when nobody could tell the time.
+             */
+            measured_at?: string | null;
+            /**
+             * @description Each access point's signal on each band that was measured there. One that isn't here wasn't
+             *     measured, which doesn't mean it can't be heard.
+             */
+            signals: components["schemas"]["MeasuredSignal"][];
+            spot: components["schemas"]["Spot"];
+        };
+        /** @description How measuring goes with the phone that asks. */
+        Measuring: {
+            /** @description The access points that can measure. */
+            access_points: components["schemas"]["InfrastructureId"][];
+            on?: components["schemas"]["MeasuredSignal"] | null;
+            place?: components["schemas"]["MeasuringPlace"] | null;
+            trouble?: components["schemas"]["MeasuringTrouble"] | null;
+        };
+        /** @description The place that is being measured. */
+        MeasuringPlace: {
+            /** @description Whether it is done, and kept. */
+            done: boolean;
+            /** @description What was measured there so far. */
+            signals: components["schemas"]["MeasuredSignal"][];
+            spot: components["schemas"]["Spot"];
+        };
+        /** @enum {string} */
+        MeasuringTrouble: "unknown_device" | "no_access_point" | "not_on_wifi";
+        /** @description Where the phone that asks stands. */
+        MeasuringUpdate: {
+            place?: components["schemas"]["Spot"] | null;
+        };
         /**
          * Format: date-time
          * @description A moment as the clocks at home show it: RFC 3339, with the offset of the appliance's time zone
@@ -5556,6 +5680,21 @@ export interface components {
              */
             server?: string | null;
         };
+        /** @description A place on a plan. */
+        Spot: {
+            /** @description The plan, by id. */
+            plan: string;
+            /**
+             * Format: double
+             * @description How far from its image's left edge, as a part of its width (0 to 1), before the plan is turned.
+             */
+            x: number;
+            /**
+             * Format: double
+             * @description How far from its image's top edge, as a part of its height (0 to 1), before the plan is turned.
+             */
+            y: number;
+        };
         /**
          * @description A step of the first-boot wizard. The variants are in the wizard's order, and the order
          *     matters: a step after [`Step::Password`] needs the admin password to exist.
@@ -5988,6 +6127,8 @@ export interface components {
             fast_handover: components["schemas"]["WifiFeatureSupport"];
             /** @description Per-device group separation over Wi-Fi. */
             group_vlans: components["schemas"]["WifiFeatureSupport"];
+            /** @description Whether a phone on its Wi-Fi can measure the coverage of the home's access points (#421). */
+            measures_coverage: boolean;
             /** @description Whether the router reads connected Wi-Fi clients and signal from the access point. */
             reads_clients: boolean;
             /** @description Whether the router restores hand edits made directly on the access point. */
@@ -7285,6 +7426,140 @@ export interface operations {
             };
             /** @description The router has no such image (`no_such_image`) */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    forget_measurements: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    forget_measurement: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description The measurement's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no such measurement (`no_such_measurement`) */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    measure_wifi: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["MeasuringUpdate"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Measuring"];
+                };
+            };
+            /** @description Nobody is signed in (`not_signed_in`) */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Only the root account may (`root_only`) */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description There is no such plan (`no_such_floor_plan`), or that isn't on it (`invalid_floor_plans`) */
+            422: {
                 headers: {
                     [name: string]: unknown;
                 };
