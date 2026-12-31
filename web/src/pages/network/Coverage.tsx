@@ -26,8 +26,8 @@ import { apartIn, keyOf } from './tree'
 import { useMeasuring, type Spot } from './useMeasuring'
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-/** What the map keeps free at the bottom as it opens, for the card. */
-const CARD = 190
+/** What the map keeps free at the bottom as it opens, for the card at its highest: with a full list of signals. */
+const CARD = 260
 const INK = '#1e293b'
 
 type AccessPoint = { id: string; name: string; measurable: boolean }
@@ -277,7 +277,7 @@ function Key({ signals }: { signals: (Signal | undefined)[] }) {
 /** Each access point's signals at a place. Until it is `done`, one with none may still come. */
 function Signals({ rows, done }: { rows: Row[]; done: boolean }) {
   return (
-    <ul className="max-h-40 divide-y divide-slate-100 overflow-y-auto">
+    <ul className="max-h-44 divide-y divide-slate-100 overflow-y-auto">
       {rows.map(({ id, name, signals }) => (
         <li key={id} className="flex items-baseline justify-between gap-4 py-2">
           <span className="min-w-0 truncate">{name}</span>

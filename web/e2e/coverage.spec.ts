@@ -47,7 +47,7 @@ async function measuredHome(testbed: Testbed) {
   const says = page.getByRole('region', { name: 'Coverage' }).getByRole('status')
   await expect(says).toHaveText('Tap where you stand.', { timeout: 60_000 })
   const canvas = (await page.locator('canvas').boundingBox())!
-  await page.mouse.click(canvas.x + canvas.width / 2 - 70, canvas.y + canvas.height / 2 - 95)
+  await page.mouse.click(canvas.x + canvas.width / 2 - 70, canvas.y + canvas.height / 2 - 130)
   await expect(says).toHaveText('Done. Tap the next place.', MEASURED)
   await button(page, 'Done').click()
   await button(page, 'Done').click()
@@ -73,7 +73,7 @@ test('a phone measures the Wi-Fi place by place, and each access point it heard 
   await testbed.sim('hears', PHONE, `${ROUTER}/5=-48`, `${ROUTER}/2.4=-41`)
   await expect(says).toHaveText('Tap where you stand.', MEASURED)
   const canvas = (await page.locator('canvas').boundingBox())!
-  const middle = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 - 95 }
+  const middle = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 - 130 }
   await page.mouse.click(middle.x - 70, middle.y)
   await expect(says).toHaveText('Hold still.')
   await expect(says).toHaveText('Done. Tap the next place.', MEASURED)
