@@ -33,11 +33,16 @@ fn service(label: &str, kind: &str, texts: &[&str], at: Ipv4Addr) -> Vec<u8> {
     ])
 }
 
+/// The names a file tells.
+fn names(file: &str) -> Vec<(Ipv4Addr, String)> {
+    read(file).into_iter().map(|(at, (name, _))| (at, name)).collect()
+}
+
 /// The names told after `messages`, each with who sent it.
 fn told(messages: &[(Vec<u8>, Ipv4Addr)]) -> Vec<(Ipv4Addr, String)> {
     let (mut heard, now) = (Announcements::default(), Instant::now());
     messages.iter().for_each(|(message, from)| heard.hear(message, *from, now));
-    read(&heard.file(now))
+    names(&heard.file(now))
 }
 
 fn named(at: Ipv4Addr, name: &str) -> Vec<(Ipv4Addr, String)> {
@@ -110,16 +115,16 @@ fn a_renamed_device_is_told_by_its_new_name_once_the_old_one_has_stood_a_minute(
     let goodbye = response(&[record(&wire(&["_airplay", "_tcp", "local"]), PTR, 0, &name)]);
 
     heard.hear(&service("Hall", "_airplay", &[], TV), TV, start);
-    assert_eq!(read(&heard.file(start)), named(TV, "Hall"));
+    assert_eq!(names(&heard.file(start)), named(TV, "Hall"));
     heard.hear(&service("Attic", "_airplay", &[], TV), TV, later(1));
-    assert_eq!(read(&heard.file(later(100))), named(TV, "Hall"), "both there: the first stays");
+    assert_eq!(names(&heard.file(later(100))), named(TV, "Hall"), "both there: the first stays");
     heard.hear(&goodbye, TV, later(101));
     heard.hear(&service("Attic", "_airplay", &[], TV), TV, later(102));
-    assert_eq!(read(&heard.file(later(102))), named(TV, "Attic"));
+    assert_eq!(names(&heard.file(later(102))), named(TV, "Attic"));
     heard.hear(&service("x", "_googlecast", &["fn=Loft"], TV), TV, later(103));
-    assert_eq!(read(&heard.file(later(161))), named(TV, "Attic"), "not twice in a minute");
-    assert_eq!(read(&heard.file(later(162))), named(TV, "Loft"));
-    assert_eq!(read(&heard.file(later(103 + 75 * 60))), [], "forgotten once its records are");
+    assert_eq!(names(&heard.file(later(161))), named(TV, "Attic"), "not twice in a minute");
+    assert_eq!(names(&heard.file(later(162))), named(TV, "Loft"));
+    assert_eq!(names(&heard.file(later(103 + 75 * 60))), [], "forgotten once its records are");
 }
 
 #[test]
@@ -129,9 +134,9 @@ fn a_flood_is_read_no_further_than_the_most_a_second_and_the_most_devices() {
     let hears = |heard: &mut Announcements, n: u32, now| heard.hear(&service("x", "_airplay", &[], at(n)), at(n), now);
 
     (0..1000).for_each(|n| hears(&mut heard, n, start));
-    assert_eq!(read(&heard.file(start)).len(), MOST_A_SECOND as usize);
+    assert_eq!(names(&heard.file(start)).len(), MOST_A_SECOND as usize);
     (0..1000).for_each(|n| hears(&mut heard, n, start + Duration::from_secs(1 + u64::from(n / 100))));
-    assert_eq!(read(&heard.file(start + Duration::from_secs(20))).len(), MOST_DEVICES);
+    assert_eq!(names(&heard.file(start + Duration::from_secs(20))).len(), MOST_DEVICES);
 }
 
 #[test]
@@ -139,21 +144,60 @@ fn a_name_is_the_device_s_that_had_the_address_when_it_was_announced() {
     let mut names = Named::default();
     let tv = |at: Ipv4Addr| (at == TV).then(|| "02:00:00:00:00:01".to_string());
     let phone = |at: Ipv4Addr| (at == TV).then(|| "02:00:00:00:00:02".to_string());
-    let is =
-        |hardware_address: &str, name: &str| Announced { hardware_address: hardware_address.into(), name: name.into() };
+    let a_tv = |at: Ipv4Addr, name: &str| vec![(at, (name.to_string(), Some(AnnouncedKind::Tv)))];
+    let is = |hardware_address: &str, name: &str| Announced {
+        hardware_address: hardware_address.into(),
+        name: name.into(),
+        kind: Some(AnnouncedKind::Tv),
+    };
 
     assert_eq!(names.new_in(vec![], tv), []);
-    assert_eq!(names.new_in(named(TV, "Living Room"), |_| None), [], "nobody has the address yet");
-    assert_eq!(names.new_in(named(TV, "Living Room"), tv), [is("02:00:00:00:00:01", "Living Room")]);
-    assert_eq!(names.new_in(named(TV, "Living Room"), phone), [], "the phone has the TV's old address");
-    assert_eq!(names.new_in(named(TV, "Phone"), phone), [is("02:00:00:00:00:02", "Phone")]);
+    assert_eq!(names.new_in(a_tv(TV, "Living Room"), |_| None), [], "nobody has the address yet");
+    assert_eq!(names.new_in(a_tv(TV, "Living Room"), tv), [is("02:00:00:00:00:01", "Living Room")]);
+    assert_eq!(names.new_in(a_tv(TV, "Living Room"), phone), [], "the phone has the TV's old address");
+    assert_eq!(names.new_in(a_tv(TV, "Phone"), phone), [is("02:00:00:00:00:02", "Phone")]);
 
     let mut after_a_restart = Named::default();
-    assert_eq!(after_a_restart.new_in(named(TV, "Living Room"), phone), [], "of unknown age");
-    assert_eq!(after_a_restart.new_in(named(TV, "Phone"), phone), [is("02:00:00:00:00:02", "Phone")]);
+    assert_eq!(after_a_restart.new_in(a_tv(TV, "Living Room"), phone), [], "of unknown age");
+    assert_eq!(after_a_restart.new_in(a_tv(TV, "Phone"), phone), [is("02:00:00:00:00:02", "Phone")]);
 }
 
 #[test]
 fn a_line_that_isnt_one_is_left_out() {
-    assert_eq!(read("nonsense\n192.168.42.20\n192.168.42.20  \n192.168.42.20 Hall\n"), named(TV, "Hall"));
+    let file = "nonsense\n192.168.42.20\n192.168.42.20 tv \n192.168.42.20 boat Hall\n192.168.42.20 Hall\n192.168.42.20 - Hall\n";
+    assert_eq!(read(file), [(TV, ("Hall".to_string(), None))]);
+}
+
+#[test]
+fn a_device_is_what_its_services_say_and_nothing_where_they_dont() {
+    let of = |services: &[(&str, &[&str])]| {
+        let (mut heard, now) = (Announcements::default(), Instant::now());
+        services.iter().for_each(|(kind, texts)| heard.hear(&service("x", kind, texts, TV), TV, now));
+        read(&heard.file(now)).pop().and_then(|(_, (_, device))| device)
+    };
+    let cast = |can: &str, model: &str| of(&[("_googlecast", &["fn=x", &format!("ca={can}"), &format!("md={model}")])]);
+
+    assert_eq!(of(&[("_ipps", &[])]), Some(AnnouncedKind::Printer));
+    assert_eq!(cast("4101", "Example TV"), Some(AnnouncedKind::Tv), "video and sound");
+    assert_eq!(cast("199172", "Example speaker"), Some(AnnouncedKind::Speaker), "sound alone");
+    assert_eq!(cast("231941", "Google Nest Hub"), None, "a smart display");
+    assert_eq!(of(&[("_googlecast", &["fn=x"])]), None);
+    assert_eq!(of(&[("_airplay", &["model=AppleTV14,1"])]), Some(AnnouncedKind::Tv));
+    assert_eq!(of(&[("_airplay", &["model=AudioAccessory5,1"])]), Some(AnnouncedKind::Speaker));
+    assert_eq!(of(&[("_airplay", &["model=MacBookPro18,1"])]), None, "a computer");
+    assert_eq!(
+        of(&[("_airplay", &["model=Example"]), ("_ipp", &[])]),
+        Some(AnnouncedKind::Printer),
+        "the first to tell"
+    );
+}
+
+#[test]
+fn what_a_device_is_is_told_at_once_though_its_name_was_told_just_before() {
+    let (mut heard, now) = (Announcements::default(), Instant::now());
+
+    heard.hear(&service("Hall", "_airplay", &[], TV), TV, now);
+    assert_eq!(heard.file(now), "192.168.42.20 - Hall\n");
+    heard.hear(&service("Example Laser", "_ipp", &[], TV), TV, now);
+    assert_eq!(heard.file(now), "192.168.42.20 printer Hall\n");
 }

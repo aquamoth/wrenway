@@ -280,9 +280,9 @@ struct Inner {
     /// the tagged frames it drops of each, on its port. A core that connects hears them first.
     lldp: Vec<LldpNeighbour>,
     dropped: Vec<DroppedVlan>,
-    /// The name each device last announced for itself (`announce`, #506), by its hardware address. A core
+    /// What each device last announced of itself (`announce`, #506), by its hardware address. A core
     /// that connects hears them first.
-    announced: BTreeMap<String, String>,
+    announced: BTreeMap<String, Announced>,
     /// What each port runs at, as `speed` set it: a port it never set has no link the NIC tells of.
     /// A core that connects hears every port's first.
     speeds: BTreeMap<u32, PortSpeed>,
@@ -1143,12 +1143,12 @@ impl World {
         self.lock().clients.insert(hardware_address.to_string(), sent);
     }
 
-    /// The device with `hardware_address` announces `name` for itself on the network (#506), which the
-    /// simulator reports as a HAL does.
-    pub fn announce(&self, hardware_address: String, name: String) {
+    /// A device announces a name for itself on the network, and what it is (#506), which the simulator
+    /// reports as a HAL does.
+    pub fn announce(&self, announced: Announced) {
         let mut inner = self.lock();
-        inner.announced.insert(hardware_address.clone(), name.clone());
-        let _ = self.live.send(Observation::announced(Announced { hardware_address, name }));
+        inner.announced.insert(announced.hardware_address.clone(), announced.clone());
+        let _ = self.live.send(Observation::announced(announced));
     }
 
     /// Port `port` of the switch `item` the simulator runs runs at `speed_mbps` (`None`: it has no
@@ -1329,9 +1329,7 @@ impl World {
         let dropped = Observation::dropped_vlans(DroppedVlans { dropped: inner.dropped.clone() });
         let held = Observation::held(HeldAddresses { addresses: inner.held.clone() });
         let on_vlans = Observation::vlan_servers(VlanServers { servers: inner.vlan_servers.clone() });
-        let announced = inner.announced.iter().map(|(hardware_address, name)| {
-            Observation::announced(Announced { hardware_address: hardware_address.clone(), name: name.clone() })
-        });
+        let announced = inner.announced.values().cloned().map(Observation::announced);
         let first = leases
             .chain(online)
             .chain(announced)

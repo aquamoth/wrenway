@@ -1,10 +1,12 @@
-//! The names devices announce for themselves over mDNS (#506): what `wrenway-mdns` (`src/bin/`) hears of
-//! them, the file it tells them in, and whose name each is, which the HAL tells the core (pure).
+//! What devices announce of themselves over mDNS (#506), their names and what they are: what `wrenway-mdns`
+//! (`src/bin/`) hears of them, the file it tells them in, and whose each is, which the HAL tells the core (pure).
 //!
 //! A phone, a TV or a printer often gives the DHCP server a name nobody chose (`BRW0123456789AB`), and
 //! announces the one it shows its owner (`Kitchen printer`) as the name of a service (DNS-SD, RFC 6763,
 //! 4.1.1). [`Kind`] lists the services whose name is the device's own, and where it is in each. Every other
 //! service is left alone: its name may be a random number, a shared folder's or another device's.
+//!
+//! The same services tell what a device is ([`Kind::device`]): a printer, a TV or a speaker, where they say so.
 //!
 //! **Only what is said is heard:** a device announces its services when it joins the network (RFC 6762, 8.3),
 //! which is when it is new to the household, and answers everyone at once when anyone looks for them. So
@@ -14,11 +16,11 @@
 //! the very address it came from. A computer that answers for one asleep, or a box that passes messages on
 //! from another network, names nobody.
 //!
-//! **Any device can announce anything**, so a name is no more than something to show: a line of text, with
-//! nothing in it that isn't printed ([`clean`]). The messages are read by `wrenway-mdns`, which has no
-//! privileges; the HAL reads only its file, a short line for each address. At most [`MOST_A_SECOND`] messages
-//! are read a second, [`MOST_DEVICES`] addresses are remembered, and a device's name changes at most once in
-//! [`STAYS`].
+//! **Any device can announce anything**, so this is no more than something to show: a name is a line of text,
+//! with nothing in it that isn't printed ([`clean`]), and a kind picks an icon. The messages are read by
+//! `wrenway-mdns`, which has no privileges; the HAL reads only its file, a short line for each address. At
+//! most [`MOST_A_SECOND`] messages are read a second, [`MOST_DEVICES`] addresses are remembered, and a
+//! device's name changes at most once in [`STAYS`].
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -26,7 +28,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wrenway_hal::Announced;
+use wrenway_hal::{Announced, AnnouncedKind};
 
 use crate::discovery::{Message, Record, SRV};
 
@@ -52,7 +54,10 @@ const A: u16 = 1;
 const PTR: u16 = 12;
 const TXT: u16 = 16;
 
-/// The bit of a Google Cast service's `ca` that says it is a group of speakers, which one of them announces.
+/// The bits of a Google Cast service's `ca` that say it shows video, that it plays sound, and that it is a group
+/// of speakers, which one of them announces.
+const CAST_VIDEO: u64 = 1 << 0;
+const CAST_SOUND: u64 = 1 << 2;
 const CAST_GROUP: u64 = 1 << 5;
 
 /// A service whose name is its device's own, the one that counts first when a device has several.
@@ -84,16 +89,38 @@ impl Kind {
     /// The device's name, by its service's own name `label` and its text.
     fn name(self, label: &str, text: Option<&[u8]>) -> Option<String> {
         let name = match self {
-            Kind::Cast => {
-                let of = |key: &str| said(text?, key);
-                let group = of("ca").and_then(|ca| ca.parse::<u64>().ok()).is_some_and(|ca| ca & CAST_GROUP != 0);
-                of("fn").filter(|_| !group)?
-            }
+            Kind::Cast => said(text?, "fn").filter(|_| !cast_can(text).is_some_and(|can| can & CAST_GROUP != 0))?,
             Kind::AirPlay => label.to_string(),
             Kind::Printer => Some(label).filter(|label| !label.contains(" @ "))?.to_string(),
         };
         clean(&name)
     }
+
+    /// What the device is, by its service's text: a printer is one, Google Cast says whether it shows video or
+    /// only plays sound, and Apple's models have their names. None where that doesn't tell: a smart display
+    /// shows video too and is no TV, and AirPlay is on computers as well.
+    fn device(self, text: Option<&[u8]>) -> Option<AnnouncedKind> {
+        let model = |key: &str| text.and_then(|text| said(text, key)).unwrap_or_default().to_ascii_lowercase();
+        match self {
+            Kind::Printer => Some(AnnouncedKind::Printer),
+            Kind::Cast => match cast_can(text)? {
+                can if can & CAST_VIDEO != 0 => (!model("md").contains("nest hub")).then_some(AnnouncedKind::Tv),
+                can if can & CAST_SOUND != 0 => Some(AnnouncedKind::Speaker),
+                _ => None,
+            },
+            Kind::AirPlay => match model("model") {
+                model if model.starts_with("appletv") => Some(AnnouncedKind::Tv),
+                // HomePods.
+                model if model.starts_with("audioaccessory") => Some(AnnouncedKind::Speaker),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// What a Google Cast service's text says it can do.
+fn cast_can(text: Option<&[u8]>) -> Option<u64> {
+    said(text?, "ca")?.parse().ok()
 }
 
 /// What a service's text says for `key` (RFC 6763, 6.3 and 6.4).
@@ -124,21 +151,25 @@ fn clean(name: &str) -> Option<String> {
     Some(short.trim_end().to_string()).filter(|name| !name.is_empty())
 }
 
-/// A service heard from a device: its name on the wire, whatever its letters' case, the device's name by it,
-/// and until when it is remembered.
+/// A service heard from a device: its name on the wire, whatever its letters' case, the device's name and what it
+/// is by it, and until when it is remembered.
 #[derive(Debug, Clone)]
 struct Service {
     wire: Vec<u8>,
     name: String,
+    device: Option<AnnouncedKind>,
     until: Instant,
 }
+
+/// What the file tells of an address: the name of the device there, and what it is.
+pub type Line = (String, Option<AnnouncedKind>);
 
 /// What the devices announced, by their addresses.
 #[derive(Debug, Default)]
 pub struct Announcements {
     heard: HashMap<Ipv4Addr, BTreeMap<Kind, Service>>,
-    /// The name told of each address, and since when.
-    told: BTreeMap<Ipv4Addr, (String, Instant)>,
+    /// What is told of each address, and since when.
+    told: BTreeMap<Ipv4Addr, (Line, Instant)>,
     /// Since when messages are counted, and how many there were.
     counted: Option<(Instant, u32)>,
 }
@@ -177,8 +208,9 @@ impl Announcements {
             }
             let text = |record: &&Record| record.kind == TXT && record.name.eq_ignore_ascii_case(&at.name);
             let label = std::str::from_utf8(&at.name[1..1 + usize::from(at.name[0])]).ok();
-            let name = label.and_then(|label| kind.name(label, records().find(text).map(|t| &t.data[..])));
-            let Some(name) = name else { continue };
+            let text = records().find(text).map(|t| &t.data[..]);
+            let Some(name) = label.and_then(|label| kind.name(label, text)) else { continue };
+            let device = kind.device(text);
             if self.heard.len() >= MOST_DEVICES && !self.heard.contains_key(&from) {
                 self.forget(now);
                 if self.heard.len() >= MOST_DEVICES {
@@ -189,7 +221,7 @@ impl Announcements {
             // Of several of a kind, as a printer with two queues has, the first stays the one.
             let another = |s: &Service| s.until > now && !s.wire.eq_ignore_ascii_case(&at.name);
             if !heard.get(&kind).is_some_and(another) {
-                heard.insert(kind, Service { wire: at.name.clone(), name, until: now + KEPT });
+                heard.insert(kind, Service { wire: at.name.clone(), name, device, until: now + KEPT });
             }
         }
     }
@@ -202,48 +234,68 @@ impl Announcements {
         });
     }
 
-    /// The file that tells the names now, a line for each address: `192.0.2.20 Living Room`.
+    /// The file that tells what was heard, a line for each address: `192.0.2.20 tv Living Room`, or `-` for one
+    /// that doesn't tell what it is. The first kind of service names a device, and the first that tells says
+    /// what it is.
     pub fn file(&mut self, now: Instant) -> String {
         self.forget(now);
         self.told.retain(|address, _| self.heard.contains_key(address));
         for (address, heard) in &self.heard {
             let Some(service) = heard.values().next() else { continue };
-            let stays = |(name, since): &(String, Instant)| *name == service.name || now.duration_since(*since) < STAYS;
-            if !self.told.get(address).is_some_and(stays) {
-                self.told.insert(*address, (service.name.clone(), now));
+            let line = (service.name.clone(), heard.values().find_map(|service| service.device));
+            // One that tells what it is only now, as its services come one by one, is told at once.
+            let stays = |((name, device), since): &(Line, Instant)| {
+                let more = *name == line.0 && device.is_none() && line.1.is_some();
+                !more && now.duration_since(*since) < STAYS
+            };
+            match self.told.get(address) {
+                Some(told) if told.0 == line || stays(told) => {}
+                _ => _ = self.told.insert(*address, (line, now)),
             }
         }
-        self.told.iter().map(|(address, (name, _))| format!("{address} {name}\n")).collect()
+        let line = |(address, ((name, device), _)): (&Ipv4Addr, &(Line, Instant))| {
+            format!(
+                "{address} {} {name}\n",
+                KINDS.iter().find(|(_, kind)| *kind == *device).map_or("-", |(word, _)| word)
+            )
+        };
+        self.told.iter().map(line).collect()
     }
 }
 
-/// The names a file tells, by address: what the HAL reads of it. A line it can't read is left out.
-pub fn read(file: &str) -> Vec<(Ipv4Addr, String)> {
+/// The file's word for what a device is.
+const KINDS: [(&str, Option<AnnouncedKind>); 4] = [
+    ("tv", Some(AnnouncedKind::Tv)),
+    ("speaker", Some(AnnouncedKind::Speaker)),
+    ("printer", Some(AnnouncedKind::Printer)),
+    ("-", None),
+];
+
+/// What a file tells, by address: what the HAL reads of it. A line it can't read is left out.
+pub fn read(file: &str) -> Vec<(Ipv4Addr, Line)> {
     let line = |line: &str| {
-        let (address, name) = line.split_once(' ')?;
-        Some((address.parse().ok()?, clean(name)?))
+        let (address, rest) = line.split_once(' ')?;
+        let (word, name) = rest.split_once(' ')?;
+        let (_, device) = KINDS.iter().find(|(kind, _)| *kind == word)?;
+        Some((address.parse().ok()?, (clean(name)?, *device)))
     };
     file.lines().filter_map(line).take(MOST_DEVICES).collect()
 }
 
-/// Whose each name in the file is, by the address it was announced from. Each is looked up once, when it
+/// Whose each line of the file is, by the address it was announced from. Each is looked up once, when it
 /// appears: an address may be another device's later, while its line is still there.
 #[derive(Debug, Default)]
 pub struct Named {
     /// The lines looked up, and whether the file was read before at all.
-    known: Option<BTreeSet<(Ipv4Addr, String)>>,
+    known: Option<BTreeSet<(Ipv4Addr, Line)>>,
 }
 
 impl Named {
-    /// The names new in `told`, each with the hardware address `has` gives for its address. One whose
+    /// The lines new in `told`, each with the hardware address `has` gives for its address. One whose
     /// address is nobody's yet is looked up again the next time. What the first file tells is of unknown age,
     /// from before the HAL started, so it is passed over.
-    pub fn new_in(
-        &mut self,
-        told: Vec<(Ipv4Addr, String)>,
-        has: impl Fn(Ipv4Addr) -> Option<String>,
-    ) -> Vec<Announced> {
-        let told: BTreeSet<(Ipv4Addr, String)> = told.into_iter().collect();
+    pub fn new_in(&mut self, told: Vec<(Ipv4Addr, Line)>, has: impl Fn(Ipv4Addr) -> Option<String>) -> Vec<Announced> {
+        let told: BTreeSet<(Ipv4Addr, Line)> = told.into_iter().collect();
         let Some(known) = &mut self.known else {
             self.known = Some(told);
             return Vec::new();
@@ -255,7 +307,7 @@ impl Named {
                 continue;
             }
             if let Some(hardware_address) = has(line.0) {
-                new.push(Announced { hardware_address, name: line.1.clone() });
+                new.push(Announced { hardware_address, name: line.1.0.clone(), kind: line.1.1 });
                 known.insert(line);
             }
         }

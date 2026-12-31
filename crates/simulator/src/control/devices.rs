@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use wrenway_hal::{DhcpClient, Lease, Presence};
+use wrenway_hal::{Announced, AnnouncedKind, DhcpClient, Lease, Presence};
 
 use crate::world::{NoBrowser, NoRadio, NotServedYet, PlugError, World};
 
@@ -59,7 +59,7 @@ pub struct UsingSite {
     pub sent_bps: u64,
 }
 
-#[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, DhcpClient, Presence, Browser])]
+#[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, DhcpClient, Presence, Browser, AnnouncedKind])]
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
     /// reports to the core. The device is on the network from then on, which it reports too. With
@@ -157,13 +157,18 @@ impl DevicesInterface {
         Ok(Present { presence })
     }
 
-    /// A device announces `name` for itself on the network, as a printer or a TV does over mDNS (#506), which
-    /// the simulator reports to the core.
-    async fn announce(&self, hardware_address: String, name: String) -> Result<(), DevicesError> {
+    /// A device announces `name` for itself on the network, and `kind`, as a printer or a TV does over mDNS
+    /// (#506), which the simulator reports to the core.
+    async fn announce(
+        &self,
+        hardware_address: String,
+        name: String,
+        kind: Option<AnnouncedKind>,
+    ) -> Result<(), DevicesError> {
         let hardware_address =
             normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
         println!("{hardware_address} announces itself as {name}");
-        self.0.announce(hardware_address, name);
+        self.0.announce(Announced { hardware_address, name, kind });
         Ok(())
     }
 
@@ -262,7 +267,12 @@ pub trait DevicesProxy {
         on: Option<&str>,
         on_port: Option<u32>,
     ) -> zlink::Result<Result<Present, DevicesError>>;
-    async fn announce(&mut self, hardware_address: &str, name: &str) -> zlink::Result<Result<(), DevicesError>>;
+    async fn announce(
+        &mut self,
+        hardware_address: &str,
+        name: &str,
+        kind: Option<AnnouncedKind>,
+    ) -> zlink::Result<Result<(), DevicesError>>;
     async fn leave(&mut self, hardware_address: &str) -> zlink::Result<Result<Present, DevicesError>>;
     async fn join(&mut self, hardware_address: &str) -> zlink::Result<Result<(), DevicesError>>;
     async fn device_traffic(

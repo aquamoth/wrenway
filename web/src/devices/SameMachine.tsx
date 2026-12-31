@@ -38,7 +38,7 @@ export function SameMachineSheet({ id, onMerged, open, onClose }: SheetProps & {
           {others.map((other) => (
             <button key={other.id} type="button" onClick={() => setPicked(other)} className="flex min-h-14 w-full items-center gap-3 py-2 text-left active:bg-slate-50">
               <span className="flex w-8 justify-center text-2xl text-slate-600" aria-hidden="true">
-                <DeviceIcon icon={other.spec.icon} os={other.status.likely_os} />
+                <DeviceIcon icon={other.spec.icon} likely={other.status} />
               </span>
               <span className="min-w-0 flex-1 truncate font-medium">{other.spec.name}</span>
               <GroupPill id={other.spec.group} />

@@ -66,7 +66,7 @@ struct Known {
     /// The hardware addresses on the LAN now, each as last told: with the address it answered at, and
     /// the VLAN it answered on.
     online: BTreeMap<String, Presence>,
-    /// The name each device last announced for itself, by its hardware address (#506).
+    /// What each device last announced of itself, by its hardware address (#506).
     announced: BTreeMap<String, Announced>,
     /// Every hardware address heard on the ports, once the HAL listens.
     heard: Option<Heard>,
@@ -300,13 +300,12 @@ impl Observations {
         }
     }
 
-    /// The name a device announced for itself (#506): sent to every observing core when it is another than
-    /// before.
+    /// What a device announced of itself (#506): sent to every observing core when it is another than before.
     pub fn announced(&self, announced: Announced) {
         let mut known = self.lock();
-        let Announced { hardware_address, name } = &announced;
+        let Announced { hardware_address, name, kind } = &announced;
         if known.announced.get(hardware_address) != Some(&announced) {
-            tracing::info!("{hardware_address} announces itself as {name:?}");
+            tracing::info!("{hardware_address} announces itself as {name:?} ({kind:?})");
             let _ = self.live.send(Observation::announced(announced.clone()));
             known.announced.insert(hardware_address.clone(), announced);
         }
@@ -566,7 +565,8 @@ mod tests {
     #[tokio::test]
     async fn a_core_hears_the_name_each_device_last_announced_and_each_new_one_once() {
         let observations = looked();
-        let named = |name: &str| Announced { hardware_address: "02:00:00:00:00:01".into(), name: name.into() };
+        let named =
+            |name: &str| Announced { hardware_address: "02:00:00:00:00:01".into(), name: name.into(), kind: None };
         observations.announced(named("Living Room"));
 
         let mut stream = observations.observe(no_clock()).await;

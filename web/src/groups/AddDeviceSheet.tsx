@@ -88,7 +88,7 @@ function Came({ device, group }: { device: Device; group: string }) {
   return (
     <div className="flex min-h-14 items-center gap-3 py-2">
       <span className="flex w-8 justify-center text-2xl text-slate-600" aria-hidden="true">
-        <DeviceIcon icon={device.spec.icon} os={device.status.likely_os} />
+        <DeviceIcon icon={device.spec.icon} likely={device.status} />
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium">{device.spec.name}</span>

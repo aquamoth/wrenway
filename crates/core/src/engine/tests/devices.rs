@@ -53,6 +53,7 @@ pub(super) async fn a_name_a_device_announces_is_shown_at_once_and_never_over_on
         Observation::announced(wrenway_hal::Announced {
             hardware_address: "02:00:00:00:00:01".into(),
             name: name.into(),
+            kind: Some(wrenway_hal::AnnouncedKind::Tv),
         })
     };
 
@@ -65,6 +66,7 @@ pub(super) async fn a_name_a_device_announces_is_shown_at_once_and_never_over_on
     engine.update_device(&device.id, &rename("Grandma's TV"), root_on_the_web(), None).await.unwrap();
     engine.observed(announced("Loft")).await.unwrap();
     assert_eq!(engine.devices().unwrap()[0].spec.name, "Grandma's TV");
+    assert_eq!(engine.devices().unwrap()[0].status.likely_kind, Some(crate::observations::LikelyKind::Tv));
 }
 
 /// What the core logs while `f` runs, one line per event, without colours or times:

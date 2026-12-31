@@ -17,7 +17,7 @@ use wrenway_hal::Lease;
 
 use crate::{
     name_lists::KeptFilter,
-    observations::{SeenDevice, SeenInfrastructure},
+    observations::{LikelyKind, SeenDevice, SeenInfrastructure},
     resources::{Revision, RevisionId, RevisionStatus, SpeedResult},
     snmp::Found,
     state::{AccountId, DeviceId, InfrastructureId, InfrastructureKind, PluginId, PluginVersion, State, WizardPlace},
@@ -230,9 +230,14 @@ pub trait Store: Send {
     /// when it answered as a switch or an access point, which reads of devices leave out.
     fn record_lease(&mut self, lease: &Lease, at: jiff::Timestamp) -> Result<SeenDevice, StoreError>;
     /// Records `name` as the one the device with the hardware address `hardware_address` (any case) announced
-    /// for itself (#506). One the store doesn't know is no device yet, and nothing is recorded. Answers
+    /// for itself (#506), and `kind` as what it is, when it told. One the store doesn't know is no device yet, and nothing is recorded. Answers
     /// whether that changed what the store had.
-    fn record_announced(&mut self, hardware_address: &str, name: &str) -> Result<bool, StoreError>;
+    fn record_announced(
+        &mut self,
+        hardware_address: &str,
+        name: &str,
+        kind: Option<LikelyKind>,
+    ) -> Result<bool, StoreError>;
     /// Records a hardware address the HAL heard online at `at`, at `ip_address` when it said: one
     /// no device and no switch or access point has is a new device, first seen then, at that
     /// address, with no name. Answers the new device, or `None` when the hardware address is known.

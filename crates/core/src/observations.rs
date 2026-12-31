@@ -52,6 +52,44 @@ pub struct Told {
     /// The name it last announced for itself on the network (#506), which it is named after before the one
     /// it gave the DHCP server.
     pub announced_name: Option<String>,
+    /// What it is, by what it announced (#506). It stays when what it announces later doesn't tell.
+    pub announced_kind: Option<LikelyKind>,
+}
+
+/// What a device likely is, by the services it announces on the network (#506).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, utoipa::ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LikelyKind {
+    Tv,
+    Speaker,
+    Printer,
+}
+
+impl LikelyKind {
+    const ALL: [LikelyKind; 3] = [LikelyKind::Tv, LikelyKind::Speaker, LikelyKind::Printer];
+
+    /// As the store keeps it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LikelyKind::Tv => "tv",
+            LikelyKind::Speaker => "speaker",
+            LikelyKind::Printer => "printer",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<LikelyKind> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
+    }
+}
+
+impl From<wrenway_hal::AnnouncedKind> for LikelyKind {
+    fn from(kind: wrenway_hal::AnnouncedKind) -> Self {
+        match kind {
+            wrenway_hal::AnnouncedKind::Tv => LikelyKind::Tv,
+            wrenway_hal::AnnouncedKind::Speaker => LikelyKind::Speaker,
+            wrenway_hal::AnnouncedKind::Printer => LikelyKind::Printer,
+        }
+    }
 }
 
 impl SeenDevice {

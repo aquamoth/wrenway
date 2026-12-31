@@ -49,8 +49,8 @@ pub struct Observation {
     // replaces the one before (#207).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lldp: Option<LldpNeighbours>,
-    // The name a device announced for itself on the network (contract version 61, #506): a new one for
-    // the same hardware address replaces the one before.
+    // What a device announced of itself on the network (contract version 61, #506): the latest for a
+    // hardware address replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub announced: Option<Announced>,
     // Every address the appliance holds on the LAN side in another DHCP server's range now
@@ -247,15 +247,28 @@ pub struct UpstreamLease {
     pub server_hardware_address: Option<String>,
 }
 
-/// The name a device announced for itself on the network (contract version 61, #506), over mDNS as the name
-/// of a service of its own: the one it shows its owner, such as `Kitchen printer`. Any device may announce
-/// anything, so it only suggests what to call it.
+/// What a device announced of itself on the network (contract version 61, #506), over mDNS with a service of
+/// its own: the name it shows its owner, such as `Kitchen printer`, and what it is. Any device may announce
+/// anything, so it only suggests what to call it and how to draw it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Announced {
     // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
     pub hardware_address: String,
     // The name: one line of at most 64 characters, all printed.
     pub name: String,
+    // What it is, where its services tell.
+    pub kind: Option<AnnouncedKind>,
+}
+
+/// What a device is, by the services it announces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[serde(rename_all = "snake_case")]
+#[zlink(rename_all = "snake_case")]
+pub enum AnnouncedKind {
+    // A TV, or what makes a screen one.
+    Tv,
+    Speaker,
+    Printer,
 }
 
 /// Every address the appliance holds on the LAN side in another DHCP server's range, as it is now

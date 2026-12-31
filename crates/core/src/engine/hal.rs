@@ -276,7 +276,11 @@ impl Engine {
         }
         if let Some(announced) = observation.announced {
             let before = self.shown()?;
-            if self.store().record_announced(&announced.hardware_address, &announced.name)? {
+            if self.store().record_announced(
+                &announced.hardware_address,
+                &announced.name,
+                announced.kind.map(Into::into),
+            )? {
                 changed.extend(before.changes(self.shown()?));
             }
         }

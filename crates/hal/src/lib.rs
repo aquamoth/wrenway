@@ -43,7 +43,8 @@
 //!   with that address alone, since a device takes an mDNS answer only from an address in its own
 //!   subnet. It also lists the web UI, as `Wrenway` (`_http._tcp`, port 80, and `_https._tcp`, port
 //!   443, at `router.local`), to the devices of the groups with management, and to no others.
-//! - **The names devices announce** over mDNS are listened for on the same networks, and each is told
+//! - **What devices announce of themselves** over mDNS, a name and what they are, is listened for on the
+//!   same networks, and each is told
 //!   with its device's hardware address ([`Announced`]). Whatever reads them has no privileges. A HAL
 //!   that can't listen tells none, and devices keep the names they gave for their leases.
 //! - **A group finds the devices of the groups it reaches** ([`Reachability`]), whatever subnet or VLAN
@@ -105,9 +106,10 @@ pub use factory::{FactoryAnswer, Relay, probable_factory_address};
 pub use firmware::{FileRefusal, Firmware, OtherSlot, OtherState, UpgradeFile, UpgradeProgress};
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
-    Announced, DeviceCounters, DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress, HeldAddress,
-    HeldAddresses, Lease, LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortCounters, PortSpeed,
-    Presence, RadiusRequest, ServerCounters, Upstream, UpstreamLease, VlanServer, VlanServers, live_until_behind,
+    Announced, AnnouncedKind, DeviceCounters, DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress,
+    HeldAddress, HeldAddresses, Lease, LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortCounters,
+    PortSpeed, Presence, RadiusRequest, ServerCounters, Upstream, UpstreamLease, VlanServer, VlanServers,
+    live_until_behind,
 };
 pub use plugins::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates};
 pub use speed::{SpeedPhase, SpeedProgress};
