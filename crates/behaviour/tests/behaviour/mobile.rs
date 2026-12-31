@@ -152,6 +152,10 @@ async fn an_upload_limit_holds_on_the_phone_the_home_is_leaving_too() {
     let megabyte = "x".repeat(1_000_000);
     let mut on_the_wire = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
     let began = Instant::now();
+    assert!(sent(&mut on_the_wire, &megabyte).await);
+    assert!(began.elapsed() < Duration::from_secs(6), "over the wire alone: {:?}", began.elapsed());
+    let mut on_the_wire = bed.connect(&tablet, &format!("{INTERNET}:7")).await;
+    let began = Instant::now();
     let both = tokio::join!(sent(&mut on_the_phone, &megabyte), sent(&mut on_the_wire, &megabyte));
     assert_eq!(both, (true, true));
     assert!(began.elapsed() > Duration::from_secs(6), "over the phone and the wire at once: {:?}", began.elapsed());
