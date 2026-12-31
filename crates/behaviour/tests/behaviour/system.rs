@@ -18,6 +18,7 @@ async fn a_factory_reset_erases_the_leases_so_a_hal_started_again_reports_none()
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

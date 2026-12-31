@@ -48,6 +48,7 @@ async fn hand_over(core: &Core) {
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

@@ -304,6 +304,7 @@ mod tests {
                 black_hole: vec![],
                 black_hole_ports: vec![],
                 paused: vec![],
+                ..Reachability::default()
             }
         );
     }
@@ -356,6 +357,7 @@ mod tests {
                 black_hole: vec![],
                 black_hole_ports: vec![],
                 paused: vec![],
+                ..Reachability::default()
             }
         );
     }
@@ -375,6 +377,7 @@ mod tests {
                 black_hole: vec![],
                 black_hole_ports: vec![],
                 paused: vec![],
+                ..Reachability::default()
             }
         );
     }
@@ -418,6 +421,7 @@ mod tests {
                 black_hole: vec![],
                 black_hole_ports: vec![],
                 paused: vec![],
+                ..Reachability::default()
             }
         );
     }
@@ -461,6 +465,7 @@ mod tests {
                 black_hole: strings(&["02:00:00:00:00:31"]),
                 black_hole_ports: vec![],
                 paused: vec![],
+                ..Reachability::default()
             }
         );
     }

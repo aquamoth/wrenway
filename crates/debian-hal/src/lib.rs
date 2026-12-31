@@ -16,6 +16,9 @@
 //! - [`upstream`]: what each port sees upstream, folded into `upstream` observations.
 //! - [`leases`]: the leases the DHCP server hands out, from its lease file and its lease signals.
 //! - [`internet`]: when to run the internet check on each port, and the DNS it asks ([`internet::dns`]).
+//! - [`phones`]: the phones plugged into the box that share their mobile internet, and their numbers.
+//! - [`at_home`]: whether such a phone is on the home's own network too, by a packet sent out through it.
+//! - [`changeover`]: the lines the box has just left for another, and ending what is open on them.
 //! - [`internet_off`]: the groups whose internet is off, each until its time, and what a clock jump
 //!   means for them.
 //! - [`probe`]: another router on a served port, or a port the HAL listens on, from the offers that
@@ -102,10 +105,12 @@
 //! The whole HAL is tested by the behaviour suite (`crates/behaviour`), through the contract only.
 
 pub mod announced;
+pub mod at_home;
 pub mod box_id;
 pub mod bpf;
 #[cfg(target_os = "linux")]
 pub mod bus;
+pub mod changeover;
 pub mod clock;
 pub mod converge;
 pub mod discovery;
@@ -138,6 +143,7 @@ pub mod observations;
 pub mod openwrt;
 #[cfg(target_os = "linux")]
 pub mod packet;
+pub mod phones;
 pub mod platform;
 #[cfg(target_os = "linux")]
 pub mod plugin_store;

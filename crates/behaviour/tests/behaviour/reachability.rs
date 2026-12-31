@@ -47,6 +47,7 @@ pub(super) fn household(home: &[&str], iot: &[&str], visitors: &[&str], paused: 
         black_hole: vec![],
         black_hole_ports: vec![],
         paused: paused.iter().map(|p| p.to_string()).collect(),
+        ..Reachability::default()
     }
 }
 
@@ -61,6 +62,7 @@ pub(super) async fn the_box(bed: &Testbed, core: &Core, reachability: Reachabili
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();
@@ -276,7 +278,14 @@ async fn a_reapply_of_the_same_state_or_a_restart_of_the_hal_changes_nothing() {
     let mut laptops_download = bed.connect(&laptop, &format!("{INTERNET}:7")).await;
     let mut laptops_session = bed.connect(&laptop, &format!("{LAN}:443")).await;
     assert!(laptops_download.exchange("first").await.is_ok());
-    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] };
+    let networks = Networks {
+        wan: Some(1),
+        lan_address: LAN.into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+        ..Networks::default()
+    };
     let still_paused = |when: &'static str| {
         vec![(&tablet, when, tcp(format!("{INTERNET}:7")), false), (&laptop, when, tcp(format!("{INTERNET}:7")), true)]
     };
@@ -313,6 +322,7 @@ fn recovering(untrusted: &[&str], recovery: &[&str]) -> Reachability {
         black_hole: vec![],
         black_hole_ports: vec![],
         paused: vec![],
+        ..Reachability::default()
     }
 }
 

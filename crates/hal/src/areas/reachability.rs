@@ -44,6 +44,12 @@ pub struct Reachability {
     // core lists each device of a paused group here, as well as a device paused on its own; never
     // a black-holed one.
     pub paused: Vec<String>,
+    // The hardware addresses, on the home's own network, of the phones whose mobile internet the
+    // appliance uses (contract version 62, #507): what they send to the internet through the
+    // appliance is silently dropped, so that they use their mobile internet and not the home's
+    // Wi-Fi, which gets its internet from them. They reach everything else as before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sharing: Vec<String>,
 }
 
 /// One access group: its devices, and what they may reach.

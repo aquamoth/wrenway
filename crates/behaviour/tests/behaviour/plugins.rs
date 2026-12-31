@@ -377,7 +377,14 @@ async fn a_plugin_reaches_the_web_ui_the_resolver_and_the_household_but_no_other
     bed.serve_as_core().await;
     let core = bed.core();
     core.connect().await.unwrap();
-    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] };
+    let networks = Networks {
+        wan: Some(1),
+        lan_address: LAN.into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+        ..Networks::default()
+    };
     core.apply_networks(networks).await.unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();
@@ -451,7 +458,14 @@ async fn a_group_without_the_internet_or_with_it_off_has_no_tunnel_to_a_plugin_e
     let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();
     core.connect().await.unwrap();
-    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] };
+    let networks = Networks {
+        wan: Some(1),
+        lan_address: LAN.into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+        ..Networks::default()
+    };
     core.apply_networks(networks).await.unwrap();
     let (tablet, camera, phone) = ("02:00:00:00:00:01", "02:00:00:00:00:02", "02:00:00:00:00:03");
     let mut groups = household(&[tablet], &[camera], &[phone], &[]);
@@ -520,7 +534,14 @@ async fn the_household_never_notices_a_plugin_installed_updated_crashing_or_eras
     bed.plug_isp(1).await;
     let core = bed.core();
     core.connect().await.unwrap();
-    let networks = Networks { wan: Some(1), lan_address: LAN.into(), lan_prefix: 24, groups: vec![], trunks: vec![] };
+    let networks = Networks {
+        wan: Some(1),
+        lan_address: LAN.into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+        ..Networks::default()
+    };
     core.apply_networks(networks).await.unwrap();
     core.apply_reachability(everyone_at_home()).await.unwrap();
     core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.unwrap();

@@ -328,6 +328,7 @@ mod tests {
             lan_prefix: prefix,
             groups: vec![],
             trunks: vec![],
+            ..Networks::default()
         };
         let fallback = Ipv4Addr::new(192, 168, 0, 239);
         assert_eq!(probable(fallback, None), Ok(()));

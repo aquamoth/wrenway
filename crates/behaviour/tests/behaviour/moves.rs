@@ -82,6 +82,7 @@ fn reachability(home: &[&str], visitors: &[&str], paused: &[&str]) -> Reachabili
         black_hole: vec![],
         black_hole_ports: vec![],
         paused: paused.iter().map(|p| p.to_string()).collect(),
+        ..Reachability::default()
     }
 }
 

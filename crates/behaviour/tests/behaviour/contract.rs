@@ -45,6 +45,7 @@ async fn the_hal_changes_nothing_when_it_starts_so_an_open_connection_lives_thro
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

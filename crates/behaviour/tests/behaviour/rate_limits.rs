@@ -51,6 +51,7 @@ async fn the_box(bed: &Testbed, core: &Core, rate_limits: RateLimits) {
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();
@@ -147,6 +148,7 @@ async fn a_reapply_or_a_restart_of_the_hal_keeps_the_limit() {
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

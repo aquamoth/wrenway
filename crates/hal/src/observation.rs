@@ -65,6 +65,10 @@ pub struct Observation {
     // report replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugins: Option<PluginStates>,
+    // Every phone plugged into the box now (contract version 62, #507): a new report replaces the one
+    // before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mobile: Option<MobileConnections>,
 }
 
 impl Observation {
@@ -122,6 +126,10 @@ impl Observation {
 
     pub fn plugins(states: PluginStates) -> Self {
         Observation { plugins: Some(states), ..Observation::default() }
+    }
+
+    pub fn mobile(connections: MobileConnections) -> Self {
+        Observation { mobile: Some(connections), ..Observation::default() }
     }
 
     /// Whether it is about its moment only (a clock reading, a drift, a RADIUS request), so that a
@@ -209,7 +217,8 @@ impl Presence {
 /// a core that connects later, or again, hears the same times and so picks the same WAN.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Upstream {
-    // The port, by the number printed on the box, from 1.
+    // The port, by the number printed on the box, from 1; or a phone, by its number from
+    // [`MOBILE_FROM`] ([`MobileConnection`]).
     pub port: u32,
     // The lease the appliance's own DHCP client got on this port. Absent when nothing upstream
     // hands out addresses: no cable, the cable was pulled, or the far end is a device, not a router.
@@ -245,6 +254,36 @@ pub struct UpstreamLease {
     // the HAL heard no offer there itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_hardware_address: Option<String>,
+}
+
+/// The lowest number a phone gets ([`MobileConnection::number`]): above any port's.
+pub const MOBILE_FROM: u32 = 101;
+
+/// Every phone plugged into the box now, as it is now (contract version 62, #507). A new report
+/// replaces the one before.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct MobileConnections {
+    pub connections: Vec<MobileConnection>,
+}
+
+/// A phone plugged into the box over USB, which may share its mobile internet. While it does, what it
+/// sees upstream comes as a port's does ([`Upstream`]), under its number.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct MobileConnection {
+    // The number the HAL knows it by, from [`MOBILE_FROM`]: the same each time it is plugged in for as
+    // long as the HAL runs, and never another phone's meanwhile.
+    pub number: u32,
+    // Its USB serial number, which tells the same phone next time; where it is plugged in, for one that
+    // has none.
+    pub serial: String,
+    // Its model, as it names itself, such as `Pixel 7a`.
+    pub name: String,
+    // Whether it shares its internet now (USB tethering is on).
+    pub sharing: bool,
+    // The hardware address it has on the home's own network, lowercase, once the HAL has seen what it
+    // sent out through the phone come back in from there: the phone then shares the home's own Wi-Fi.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_address: Option<String>,
 }
 
 /// What a device announced of itself on the network (contract version 61, #506), over mDNS with a service of

@@ -32,6 +32,8 @@
 //!     goes wrong takes neither the household's internet nor the web UI. Every plugin runs in one group of
 //!     the image's ([`crate::plugins::GROUP`]) and may not leave it, and nothing else runs in it.
 //!   - `postrouting`: NAT out of the WAN port.
+//!   - `leaving`, only while the box leaves a line for another (#507): marks what is open on the old
+//!     one, by the box's address its connections go out as, to be routed there still.
 //!   - `captive`, only while a group is captive (before Activate): a captive group's DNS, to any
 //!     address, is redirected to Unbound's captive listener ([`CAPTIVE_PORT`]), which answers every
 //!     name with the appliance, and its plain HTTP to any address to the doorway ([`DOORWAY`]).
@@ -133,6 +135,10 @@ pub const TUNNEL: u16 = 41641;
 
 /// The debug profile's sshd, which only a HAL told so lets the LAN bridge reach ([`Ruleset::admit_ssh`]).
 pub const SSH: u16 = 22;
+
+/// The mark of a packet of a connection that stays on the line the box is leaving, which its routing rule
+/// matches ([`super::LEAVING`]): apart from the rate limits' marks and the counters'.
+pub const LEAVING_MARK: u32 = 0x4_0000;
 
 /// The priority of the chains that mark each connection with its group: after connection tracking.
 const MARKING: i32 = -150;
@@ -485,12 +491,44 @@ fn names(names: &[String]) -> Value {
     }
 }
 
-/// The ruleset for `reachability` on the `lan` side, with NAT and the internet out of `wan` (the WAN
-/// port's interface now) when there is one. A connection is its group's by the initiator's
+/// The lines the internet comes in on ([`super::render`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Lines {
+    /// The interface of the line in use, where everything new goes out.
+    pub wan: Option<String>,
+    /// The interface of the line the box is leaving, and the box's address there: what is open on it
+    /// goes on there (#507).
+    pub leaving: Option<(String, Ipv4Addr)>,
+    /// The box's addresses on the lines it has just left, whose TCP connections are ended.
+    pub left: Vec<Ipv4Addr>,
+    /// Whether the box has a line to change to: a phone was plugged in.
+    pub changes: bool,
+}
+
+impl From<Option<&str>> for Lines {
+    /// The one line of a box without a phone.
+    fn from(wan: Option<&str>) -> Self {
+        Lines { wan: wan.map(String::from), ..Lines::default() }
+    }
+}
+
+impl Lines {
+    /// The interfaces traffic goes out to the internet on, and comes back in.
+    fn interfaces(&self) -> Vec<String> {
+        self.wan.iter().chain(self.leaving.iter().map(|(interface, _)| interface)).cloned().collect()
+    }
+}
+
+/// The ruleset for `reachability` on the `lan` side, with NAT and the internet out of `lines` (the WAN
+/// port's interface now, or a phone's) when there is one. A connection is its group's by the initiator's
 /// hardware address on the bridge (the LAN, untagged), and by the VLAN it came in on on a group
 /// VLAN, whatever its hardware address: the switch or the access point put it there. Refuses a
 /// hardware address that isn't one, or is in two groups, and two groups whose marks are the same.
-pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) -> Result<Ruleset, String> {
+pub fn ruleset(lines: impl Into<Lines>, lan: &LanSide, reachability: &Reachability) -> Result<Ruleset, String> {
+    let lines = lines.into();
+    let outside = lines.interfaces();
+    let wan = (!outside.is_empty()).then(|| names(&outside));
+    let sharing = reachability.sharing.iter().map(|a| hardware_address(a)).collect::<Result<Vec<_>, _>>()?;
     let groups = &reachability.groups;
     let mut marks: BTreeMap<u32, &str> = BTreeMap::new();
     for group in groups {
@@ -604,14 +642,30 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     let counted: Vec<u32> = servers::counted(reachability).into_keys().collect();
     let of_the_counted = || is(ct("mark"), set(&counted));
     let mut forward = Vec::new();
-    if let Some(wan) = wan {
+    // The TCP connections of a line the box has just left are ended at the device, which opens them
+    // again on the line in use. What still comes in on them is let through, so that a device that only
+    // receives answers it, and learns.
+    if !lines.left.is_empty() {
+        let left: Vec<String> = lines.left.iter().map(ToString::to_string).collect();
+        forward.push(vec![from_the_lan(), original(), is(out_as(), names(&left)), is_tcp(), reset()]);
+    }
+    if let Some(wan) = &wan {
+        // A phone whose mobile internet the box uses gets none from the box: it would go in a circle.
+        if !sharing.is_empty() {
+            forward.push(vec![
+                from_the_lan(),
+                is(ether("saddr"), names(&sharing)),
+                is(meta("oifname"), wan.clone()),
+                drop(),
+            ]);
+        }
         forward.push(counted_from_the_wan(wan));
         if !counted.is_empty() {
-            forward.push(servers::lookups(vec![is(meta("iifname"), json!(wan)), of_the_counted()]));
+            forward.push(servers::lookups(vec![is(meta("iifname"), wan.clone()), of_the_counted()]));
         }
         // A connection opened before its group lost the internet goes no further either way.
         if !offline.is_empty() {
-            forward.push(vec![is(meta("iifname"), json!(wan)), is(ct("mark"), set(&offline)), drop()]);
+            forward.push(vec![is(meta("iifname"), wan.clone()), is(ct("mark"), set(&offline)), drop()]);
         }
     }
     forward.push(replies());
@@ -623,20 +677,21 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
     }
     let internet = marks_of(&|g| g.internet);
     let mut postrouting = Vec::new();
-    if let Some(wan) = wan {
+    if let Some(wan) = &wan {
         if !counted.is_empty() {
-            let out = vec![from_the_lan(), is(meta("oifname"), json!(wan)), of_the_counted()];
+            let out = vec![from_the_lan(), is(meta("oifname"), wan.clone()), of_the_counted()];
             forward.push(servers::openings(out));
         }
         if !internet.is_empty() {
-            forward.push(vec![
-                from_the_lan(),
-                is(meta("oifname"), json!(wan)),
-                is(ct("mark"), set(&internet)),
-                counters::count_and_accept(),
-            ]);
+            let out = || vec![from_the_lan(), is(meta("oifname"), wan.clone()), is(ct("mark"), set(&internet))];
+            // One that was open on a line that is gone can't go on: the device is told at once, not
+            // once it has waited for an answer.
+            if lines.changes {
+                forward.push([out(), vec![in_the_middle(), is_new(), reset()]].concat());
+            }
+            forward.push([out(), vec![counters::count_and_accept()]].concat());
         }
-        postrouting.push(vec![is(meta("oifname"), json!(wan)), json!({"masquerade": null})]);
+        postrouting.push(vec![is(meta("oifname"), wan.clone()), json!({"masquerade": null})]);
     }
     input.extend(logged.iter().cloned());
     forward.extend(logged.iter().cloned());
@@ -661,6 +716,13 @@ pub fn ruleset(wan: Option<&str>, lan: &LanSide, reachability: &Reachability) ->
         base("output", hook("filter", "output", 0, "accept"), output),
         base("postrouting", hook("nat", "postrouting", 100, "accept"), postrouting),
     ];
+    // What is open on the line the box is leaving is routed there still, by its mark ([`super::LEAVING`]):
+    // after the rate limits' mark, which holds on the line in use alone.
+    if let Some((_, address)) = &lines.leaving {
+        let mark = json!({"mangle": {"key": meta("mark"), "value": LEAVING_MARK}});
+        let open = vec![from_the_lan(), original(), is(out_as(), json!(address)), mark];
+        inet_chains.push(base("leaving", hook("filter", "prerouting", 1, "accept"), vec![open]));
+    }
     if !redirects.is_empty() {
         inet_chains.push(base("captive", hook("nat", "prerouting", REDIRECTING, "accept"), redirects));
     }
@@ -951,9 +1013,9 @@ fn many_to_the_box_from_plugins() -> Vec<Value> {
 /// once this has counted one, after Activate (docs/design/upgrades.md, "The trial"). It passes
 /// everything on to the next rule. Every packet in from the WAN port is marked on the way, for the
 /// device's byte count ([`counters`]).
-fn counted_from_the_wan(wan: &str) -> Vec<Value> {
+fn counted_from_the_wan(wan: &Value) -> Vec<Value> {
     vec![
-        is(meta("iifname"), json!(wan)),
+        is(meta("iifname"), wan.clone()),
         counters::mark_from_the_wan(),
         is(ct("direction"), json!("reply")),
         json!({"counter": null}),
@@ -972,6 +1034,30 @@ fn answers() -> Vec<Value> {
         is(ct("direction"), json!("reply")),
         json!({"match": {"op": "in", "left": ct("state"), "right": ["established", "related"]}}),
     ]
+}
+
+/// The box's address a connection goes out to the internet as: the one it has on the connection's line.
+fn out_as() -> Value {
+    json!({"ct": {"key": "ip daddr", "dir": "reply"}})
+}
+
+fn is_tcp() -> Value {
+    is(meta("l4proto"), json!("tcp"))
+}
+
+fn is_new() -> Value {
+    json!({"match": {"op": "in", "left": ct("state"), "right": "new"}})
+}
+
+/// A TCP packet that opens no connection.
+fn in_the_middle() -> Value {
+    let flags = json!({"&": [payload("tcp", "flags"), {"|": ["fin", "syn", "rst", "ack"]}]});
+    is_not(flags, json!("syn"))
+}
+
+/// Refuses a TCP packet as the far end of a connection that is gone would.
+fn reset() -> Value {
+    json!({"reject": {"type": "tcp reset"}})
 }
 
 fn original() -> Value {
@@ -1050,6 +1136,7 @@ pub(crate) mod tests {
             black_hole: vec![],
             black_hole_ports: vec![],
             paused: vec!["02:00:00:00:00:02".into()],
+            ..Reachability::default()
         }
     }
 
@@ -1233,6 +1320,61 @@ pub(crate) mod tests {
         assert!(chain(inet, "postrouting").rules.is_empty());
     }
 
+    fn forwarded(lines: impl Into<Lines>, reachability: &Reachability) -> Vec<Vec<Value>> {
+        let ruleset = ruleset(lines, &Default::default(), reachability).unwrap();
+        chain(table(&ruleset, Family::Inet), "forward").rules.clone()
+    }
+
+    #[test]
+    fn while_a_line_is_left_what_is_open_on_it_is_marked_and_both_go_out() {
+        let phone = Ipv4Addr::new(192, 0, 2, 150);
+        let lines = Lines { leaving: Some(("usb0".into(), phone)), ..Some("wp1").into() };
+        let ruleset = ruleset(lines, &Default::default(), &reachability()).unwrap();
+        let inet = table(&ruleset, Family::Inet);
+
+        let mark = json!({"mangle": {"key": meta("mark"), "value": LEAVING_MARK}});
+        assert_eq!(chain(inet, "leaving").rules, [vec![from_the_lan(), original(), is(out_as(), json!(phone)), mark]]);
+        assert_eq!(
+            chain(inet, "postrouting").rules,
+            [[is(meta("oifname"), json!({"set": ["wp1", "usb0"]})), json!({"masquerade": null})]]
+        );
+    }
+
+    #[test]
+    fn what_is_open_on_a_line_just_left_is_reset_before_anything_else() {
+        let left = Ipv4Addr::new(192, 0, 2, 150);
+        let rules = forwarded(Lines { left: vec![left], ..Some("wp1").into() }, &reachability());
+
+        assert_eq!(rules[0], [from_the_lan(), original(), is(out_as(), json!("192.0.2.150")), is_tcp(), reset()]);
+    }
+
+    #[test]
+    fn a_tcp_connection_the_box_doesnt_know_is_reset_only_where_there_is_a_line_to_change_to() {
+        let resets = |lines: Lines| {
+            let rules = forwarded(lines, &reachability());
+            rules.iter().filter(|rule| rule.last() == Some(&reset())).count()
+        };
+
+        assert_eq!(resets(Some("wp1").into()), 0);
+        assert_eq!(resets(Lines { changes: true, ..Some("wp1").into() }), 1);
+    }
+
+    #[test]
+    fn the_phone_in_use_gets_no_internet_from_the_box_and_everything_else_as_before() {
+        let sharing = Reachability { sharing: vec!["02:00:00:00:00:01".into()], ..reachability() };
+
+        let rules = forwarded(Some("usb0"), &sharing);
+
+        let dropped = [
+            from_the_lan(),
+            is(ether("saddr"), json!("02:00:00:00:00:01")),
+            is(meta("oifname"), json!("usb0")),
+            drop(),
+        ];
+        assert_eq!(rules[0], dropped);
+        assert_eq!(rules[1..], forwarded(Some("usb0"), &reachability()));
+    }
+
     #[test]
     fn replies_forwarded_in_from_the_wan_are_counted_first_and_pass_on() {
         let ruleset = ruleset(Some("wp1"), &Default::default(), &reachability()).unwrap();
@@ -1333,6 +1475,7 @@ pub(crate) mod tests {
             black_hole: vec![],
             black_hole_ports: vec![],
             paused: vec![],
+            ..Reachability::default()
         }
     }
 
@@ -1412,7 +1555,7 @@ pub(crate) mod tests {
         assert!(!chain(inet, "input").rules.iter().flatten().any(|e| e.to_string().contains("443")));
         assert_eq!(
             chain(inet, "forward").rules,
-            [counted_from_the_wan("wp1"), replies()],
+            [counted_from_the_wan(&json!("wp1")), replies()],
             "the counter and replies only"
         );
     }

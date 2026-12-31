@@ -2,7 +2,7 @@
 //! thing it sees, for every core observing. So far: what each port sees upstream, the leases the
 //! DHCP server hands out, which hardware addresses are on the LAN, every hardware address heard on
 //! the ports, what each port runs at, each drift the HAL finds, the tagged frames the box drops on its
-//! served ports, and what each plugin is doing.
+//! served ports, what each plugin is doing, and the phones plugged into the box.
 
 use std::{
     collections::BTreeMap,
@@ -14,8 +14,9 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    Announced, ClockReading, DhcpClient, Drift, DroppedVlans, Heard, HeldAddresses, Lease, LldpNeighbours, Observation,
-    PluginStates, PortSpeed, Presence, RadiusRequest, Time, Upstream, VlanServer, VlanServers, live_until_behind,
+    Announced, ClockReading, DhcpClient, Drift, DroppedVlans, Heard, HeldAddresses, Lease, LldpNeighbours,
+    MobileConnections, Observation, PluginStates, PortSpeed, Presence, RadiusRequest, Time, Upstream, VlanServer,
+    VlanServers, live_until_behind,
 };
 
 use crate::leases::{self, Held};
@@ -84,6 +85,8 @@ struct Known {
     vlan_servers: Option<VlanServers>,
     /// The plugins, as last reported, once the HAL has looked at its store.
     plugins: Option<PluginStates>,
+    /// The phones plugged into the box, as last reported, once one was (#507).
+    mobile: Option<MobileConnections>,
 }
 
 impl Known {
@@ -412,6 +415,15 @@ impl Observations {
         }
     }
 
+    /// The phones plugged into the box now, once one was: sent to every observing core when they changed.
+    pub fn mobile(&self, now: MobileConnections) {
+        let mut known = self.lock();
+        if known.mobile.clone().unwrap_or_default() != now {
+            let _ = self.live.send(Observation::mobile(now.clone()));
+            known.mobile = Some(now);
+        }
+    }
+
     /// The plugins as last reported.
     pub fn plugins_told(&self) -> Option<PluginStates> {
         self.lock().plugins.clone()
@@ -445,7 +457,7 @@ impl Observations {
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
     /// lease, each hardware address on the LAN, the name each device announced, each port with a lease
     /// upstream or listened on, what it heard on the ports, once it listens, what each port runs at, the
-    /// tagged frames it drops, the neighbours it hears by LLDP, and the plugins), then each new thing it
+    /// tagged frames it drops, the neighbours it hears by LLDP, the plugins, and the phones plugged in), then each new thing it
     /// sees, and each reading of the clock from `clock` (subscribed by the caller, so a reading is heard
     /// only by those observing then). It ends when the core falls behind either, or when the HAL ends it
     /// ([`Observations::end`]): the core then observes again.
@@ -473,6 +485,7 @@ impl Observations {
         let held = known.held.clone().map(Observation::held);
         let vlan_servers = known.vlan_servers.clone().map(Observation::vlan_servers);
         let plugins = known.plugins.clone().map(Observation::plugins);
+        let mobile = known.mobile.clone().map(Observation::mobile);
         let first: Vec<Observation> = leases
             .chain(online)
             .chain(announced)
@@ -483,6 +496,7 @@ impl Observations {
             .chain(lldp)
             .chain(held)
             .chain(vlan_servers)
+            .chain(mobile)
             .chain(plugins)
             .collect();
         let known_then_live = futures_util::stream::iter(first).chain(live_until_behind(self.live.subscribe()));

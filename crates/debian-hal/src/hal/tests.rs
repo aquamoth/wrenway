@@ -47,8 +47,14 @@ async fn the_handshake_says_why_the_card_couldnt_take_its_layout() {
 #[tokio::test]
 async fn a_networks_area_the_hal_cant_carry_is_refused_and_the_last_one_stands() {
     let hal = hal();
-    let bad =
-        Networks { wan: None, lan_address: "192.168.37.1".into(), lan_prefix: 31, groups: vec![], trunks: vec![] };
+    let bad = Networks {
+        wan: None,
+        lan_address: "192.168.37.1".into(),
+        lan_prefix: 31,
+        groups: vec![],
+        trunks: vec![],
+        ..Networks::default()
+    };
 
     assert_eq!(
         hal.apply_networks(bad).await,

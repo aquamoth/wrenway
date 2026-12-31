@@ -8,6 +8,7 @@ use wrenway_hal::{Dhcp, HalError, NameFilters, Networks, Radius, RateLimits, Rea
 
 use super::{DebianHal, failed};
 use crate::{
+    changeover::Changeover,
     clock::Timer,
     converge::{self, Converged},
     drift::{Invocations, Part},
@@ -71,6 +72,8 @@ pub(super) struct Areas {
     /// Whether the LAN moved under dnsmasq since the served ports' links last dropped: the call
     /// converging it drops them before it answers ([`DebianHal::bounce`]).
     pub(super) moved: bool,
+    /// The box's address on each line, and the lines it has just left (#507).
+    pub(super) changeover: Changeover,
 }
 
 /// One part of the OS configuration, rendered, as the HAL converges it and reads it back.
@@ -112,7 +115,7 @@ impl DebianHal {
     /// have been handed ([`target`]). Before the networks area nothing is, so a HAL restart changes
     /// nothing until the core hands it.
     pub(super) async fn converge(&self, areas: &mut Areas, parts: &[Part]) -> Result<(), HalError> {
-        let Some(os) = self.render(areas, &self.ports()).await? else { return Ok(()) };
+        let Some(os) = self.render(areas, &self.lines()).await? else { return Ok(()) };
         for &part in parts {
             let Some(target) = target(part, areas, &os)? else { continue };
             if let Target::Dhcp(os) = &target {
@@ -233,7 +236,7 @@ impl DebianHal {
         if !areas.moved {
             return;
         }
-        let ports = self.ports();
+        let ports = self.lines();
         let os = match self.render(areas, &ports).await {
             Ok(Some(os)) => os,
             Ok(None) => return,
@@ -263,7 +266,7 @@ impl DebianHal {
     /// unplugged NIC), and before the networks area is handed.
     pub(super) async fn bounce_port(&self, number: u32) -> Result<(), HalError> {
         let areas = self.areas.clone().lock_owned().await;
-        let ports = self.ports();
+        let ports = self.lines();
         let not_served = || HalError::Failed(format!("port {number} isn't served, so its link isn't dropped"));
         let os = self.render(&areas, &ports).await?.ok_or_else(not_served)?;
         let link = ports
@@ -325,6 +328,7 @@ impl DebianHal {
             converged: _,
             invocations: _,
             moved: _,
+            changeover,
         } = areas;
         let Some(networks) = networks.clone() else { return Ok(None) };
         let dhcp = match dhcp {
@@ -354,6 +358,8 @@ impl DebianHal {
             ssh: self.ssh,
             reachable_for_ms: self.reachable_for_ms,
             dhcp_t1_t2: self.dhcp_t1_t2,
+            leased: changeover.leased().clone(),
+            left: changeover.left(),
         };
         let os = render::render(&desired, ports).map_err(HalError::Failed)?;
         Ok(Some(os.on(platform::now())))

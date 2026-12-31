@@ -34,7 +34,14 @@ async fn a_box_online(bed: &Testbed, core: &Core) {
 }
 
 fn wan_on_port_1() -> Networks {
-    Networks { wan: Some(1), lan_address: "192.168.37.1".into(), lan_prefix: 24, groups: vec![], trunks: vec![] }
+    Networks {
+        wan: Some(1),
+        lan_address: "192.168.37.1".into(),
+        lan_prefix: 24,
+        groups: vec![],
+        trunks: vec![],
+        ..Networks::default()
+    }
 }
 
 /// What one direction to the node at `address` measured, in bits a second.

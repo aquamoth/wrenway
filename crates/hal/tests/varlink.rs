@@ -279,6 +279,7 @@ async fn the_hal_gets_the_whole_reachability_area() {
         black_hole: vec!["02:00:00:00:00:01".into()],
         black_hole_ports: vec![],
         paused: vec!["02:00:00:00:00:02".into()],
+        ..Reachability::default()
     };
 
     served.client().apply_reachability(desired.clone()).await.unwrap();
@@ -351,6 +352,7 @@ async fn the_hal_gets_the_whole_networks_area_the_wan_the_lan_the_group_subnets_
         lan_prefix: 24,
         groups: vec![home],
         trunks: vec![3],
+        ..Networks::default()
     };
 
     served.client().apply_networks(desired.clone()).await.unwrap();

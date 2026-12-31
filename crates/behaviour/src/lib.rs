@@ -57,5 +57,6 @@ pub fn everyone_at_home() -> wrenway_hal::Reachability {
         black_hole: vec![],
         black_hole_ports: vec![],
         paused: vec![],
+        ..wrenway_hal::Reachability::default()
     }
 }

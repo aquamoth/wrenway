@@ -60,6 +60,7 @@ pub(crate) fn before_activate() -> Reachability {
         black_hole: vec![],
         black_hole_ports: vec![],
         paused: vec![],
+        ..Reachability::default()
     }
 }
 

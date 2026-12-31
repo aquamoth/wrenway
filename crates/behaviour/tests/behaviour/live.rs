@@ -33,6 +33,7 @@ async fn a_box_whose_var_is_in_memory_runs_live_and_serves_dhcp_from_an_empty_va
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

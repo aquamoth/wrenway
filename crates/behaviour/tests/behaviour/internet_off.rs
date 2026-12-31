@@ -131,6 +131,7 @@ async fn a_restart_of_the_hal_turns_nobodys_internet_on() {
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

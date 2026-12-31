@@ -61,7 +61,7 @@ impl DebianHal {
     /// nor races a call of the core or the internet off area's timer.
     pub async fn read_back(&self, scope: Scope, by: Option<&Change>) {
         let mut areas = self.areas.lock().await;
-        let ports = self.ports();
+        let ports = self.lines();
         let os = match self.render(&areas, &ports).await {
             Ok(Some(os)) => os,
             Ok(None) => return,

@@ -34,7 +34,7 @@ mod linux {
     use wrenway_debian_hal::{
         box_id, drift,
         hal::DebianHal,
-        interfaces, internet, live, openwrt, platform, plugins,
+        interfaces, internet, live, openwrt, phones, platform, plugins,
         ports::{Nic, Port, PortTable},
         presence, render, systemd,
         timerfd::Timerfd,
@@ -150,7 +150,8 @@ mod linux {
             hal.running_live(found.live)
                 .with_card(found.card)
                 .with_reachable_for_ms(reachable_ms)
-                .with_dhcp_t1_t2(dhcp_t1_t2),
+                .with_dhcp_t1_t2(dhcp_t1_t2)
+                .with_phone_stand_in(env(phones::STAND_IN_VARIABLE)),
         );
         let kept = runtime.map(|dir| dir.join("upstream.json"));
         let server = HalServer::listen(hal.clone(), listener);
@@ -173,6 +174,7 @@ mod linux {
                 async { hal.keep_internet_off(timer?).await }
             }) => r.map_err(|e| format!("the internet off area's timer failed: {e}")),
             () = restarting("the upstream watch", || hal.watch_upstream(kept.clone(), passing_every, failing_every)) => Ok(()),
+            () = restarting("the phone in use at home", || hal.find_the_phone_at_home()) => Ok(()),
             () = restarting("the leases", || hal.follow_leases()) => Ok(()),
             () = restarting("the cables", || hal.follow_carrier()) => Ok(()),
             () = restarting("the probe", || hal.probe()) => Ok(()),
