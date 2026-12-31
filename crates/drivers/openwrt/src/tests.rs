@@ -759,27 +759,6 @@ async fn only_the_uplink_is_trusted_even_when_both_ports_are_trunks() {
 }
 
 #[tokio::test]
-async fn its_forwarding_table_is_read_whether_its_luci_takes_a_command_posted_or_fetched() {
-    for older in [false, true] {
-        let bench = bench().await;
-        bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
-        if older {
-            bench.device.has_older_commands();
-        }
-        let mut session = bench.driver.session(&Reach::direct(AT)).await;
-        adopt(&mut *session, ALL).await.unwrap();
-        bench.device.forwards([("02:00:00:00:00:51".to_string(), 2)].into());
-
-        let read = bench.driver.read(&pinned(&bench.device), &adopted_creds(PASSWORD)).await;
-
-        let reading = read.reading.unwrap();
-        assert!(reading.forwarding_table, "older: {older}: {reading:?}");
-        let learned: Vec<_> = reading.learned.iter().map(|l| (l.hardware_address.as_str(), l.port)).collect();
-        assert!(learned.contains(&("02:00:00:00:00:51", 2)), "older: {older}: {learned:?}");
-    }
-}
-
-#[tokio::test]
 async fn an_unrelated_firewall_file_is_left_alone_even_if_the_include_remains() {
     let bench = bench().await;
     bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge"]);
@@ -1081,4 +1060,19 @@ async fn one_that_cant_list_its_packages_gets_what_lists_them_once_there_is_a_ne
     let news = bench.driver.firmware_news(&pinned, &creds, MODEL_SWITCH, Some("25.12.6"), &newer).await;
     assert_eq!(installs(news.unwrap()), [true]);
     assert!(asked(&bench));
+}
+
+/// LuCI runs a command only when it is posted with the session's token (#501).
+#[tokio::test]
+async fn its_forwarding_table_is_read_and_its_speed_server_started_through_luci() {
+    let bench = bench().await;
+    bench.device.install(&["ip-bridge", "luci-app-commands", "kmod-nft-bridge", "iperf3"]);
+    let mut session = bench.driver.session(&Reach::direct(AT)).await;
+    adopt(&mut *session, ALL).await.unwrap();
+    let reach = pinned(&bench.device);
+    bench.device.learn("02:00:00:00:00:77", 1);
+    let reading = bench.driver.read(&reach, &adopted_creds(PASSWORD)).await.reading.unwrap();
+    assert!(reading.forwarding_table, "{reading:?}");
+    assert!(reading.learned.iter().any(|l| l.port == 1 && l.hardware_address == "02:00:00:00:00:77"), "{reading:?}");
+    assert_eq!(crate::speed::serve(&bench.driver, &reach, PASSWORD).await, Ok(crate::speed::PORT));
 }
