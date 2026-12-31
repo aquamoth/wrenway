@@ -101,7 +101,8 @@ impl Engine {
     pub async fn system(&self) -> System {
         let live = self.runs_live();
         let disks = if live { self.install_disks().await.unwrap_or_default() } else { vec![] };
-        System::now(self.running_version().await, live, disks, self.card_problem(), self.no_plugins().is_none())
+        let plugins = self.no_plugins().is_none();
+        System::now(self.running_version().await, live, disks, self.card_problem(), plugins, self.wifi_unusable())
     }
 
     /// The disks an install may use, named, as the HAL lists them now.
@@ -504,7 +505,7 @@ impl Engine {
         // whether the router has History and the restore that follows from it.
         let mut conn = self.connection.lock().await;
         if !self.activated()? {
-            self.begin_restore(store, how)?;
+            self.begin_restore(&self.reachable_after(store, file)?, how)?;
             return Ok(Restored::StartsAgain);
         }
         let before = self.store().state()?;
@@ -521,6 +522,20 @@ impl Engine {
         tracing::warn!("a configuration is restored{how}, as a revision pending until it is confirmed");
         let window = self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))?;
         Ok(Restored::InHistory(window))
+    }
+
+    /// `store`, a file's, which holds `file`, as it is put in place at first boot, where no confirm window
+    /// brings it back: with the box's own Wi-Fi on when nothing else would reach the router (#504), its
+    /// one port being the internet's.
+    pub(super) fn reachable_after(&self, store: &[u8], mut file: state::State) -> Result<Vec<u8>, Error> {
+        let one_port = self.ports().as_ref().is_some_and(|ports| ports.all.len() == 1);
+        let off = file.wifi.as_mut().filter(|wifi| !wifi.on_router);
+        let Some(wifi) = off.filter(|_| one_port && self.onboard()) else { return Ok(store.to_vec()) };
+        wifi.on_router = true;
+        tracing::warn!("the restored configuration has the router's own Wi-Fi off, the one way to reach it: it is on");
+        let mut image = SqliteStore::from_image(store)?;
+        image.save_state(&file)?;
+        Ok(image.image()?)
     }
 
     /// Begins a restore: the snapshot is written next to the store, with its marker, so it is put in

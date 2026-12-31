@@ -29,7 +29,7 @@ export const LESSONS: Lesson[] = [
       { title: 'Join the new Wi-Fi', say: 'Tap Activate, then Copy password. Join Red Cottage on your phone and come back to this page.' },
     ],
     more: [
-      'The film shows a box with a radio of its own, as a Raspberry Pi 5 has. A PC is set up the same way, over a cable. Its Wi-Fi page comes once there is an access point.',
+      'The film shows a box with a radio of its own, as a Raspberry Pi 5 has. A PC whose Wi-Fi card can serve a Wi-Fi is set up the same way. Any other is set up over a cable, and its Wi-Fi page comes once there is an access point.',
       'This box also has a second network port, with a television on it. With only the internet cable plugged in, your list may hold just your phone. Carry on, and name the rest once they have joined.',
       'Your browser warns once about the certificate, because the router makes its own. Accept it to go on.',
       'The setup Wi-Fi has no password: do the setup in one go, and the box is yours once the admin password is saved.',

@@ -41,7 +41,8 @@ async fn get_wifi(State(engine): State<Arc<Engine>>) -> Result<Json<Wifi>, Rejec
     Ok(Json(engine.wifi()?.ok_or_else(no_wifi)?))
 }
 
-/// Change the household's Wi-Fi: its name, its password, the country the box is in, or more than one.
+/// Change the household's Wi-Fi: its name, its password, the country the box is in, whether the box's own
+/// radio serves it, or more than one.
 /// Live subscribers hear the saved settings. The box's own radio follows the country's rules.
 /// Managed radios start broadcasting them at activation. Later changes apply to reachable radios
 /// immediately and open or join the 90-second confirm window. Offline radios catch up on return.

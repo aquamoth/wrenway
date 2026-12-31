@@ -80,6 +80,9 @@ pub struct Desired {
     /// Whether the box's screen shows the Wi-Fi: the household's whatever serves it, the setup Wi-Fi
     /// where the box's own radio serves it. The owner's setting, on until they turn it off.
     pub wifi_on_screen: bool,
+    /// Whether the box's own radio serves the Wi-Fi: always the setup Wi-Fi, the household's until the
+    /// owner turns it off there.
+    pub wifi_on_router: bool,
     pub networks: Networks,
     /// What the plugins have some access groups refused (#383). The engine keeps it, for it may be a
     /// million names.
@@ -130,7 +133,12 @@ pub fn desired(
         onboard: false,
         wifi: state.wifi.clone().filter(|_| state.activated),
         setup_wifi: !state.activated,
-        wifi_on_screen: state.wifi.as_ref().is_none_or(|wifi| wifi.on_screen),
+        // One that nothing serves isn't shown.
+        wifi_on_screen: state.wifi.as_ref().is_none_or(|wifi| {
+            wifi.on_screen
+                && (wifi.on_router || !state.activated || !wifi_access_points(state, infrastructure).is_empty())
+        }),
+        wifi_on_router: !state.activated || state.wifi.as_ref().is_none_or(|wifi| wifi.on_router),
         // Which of the box's ports lead to a reported switch, its trunks, needs no switch's readings:
         // they only tell what is behind it.
         networks: networks(

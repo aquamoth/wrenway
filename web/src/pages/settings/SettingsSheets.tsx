@@ -23,6 +23,8 @@
 // - **Wi-Fi country** (only on a box with a radio of its own, #274) shows the country the box is in, or
 //   the one the time zone suggests, in a picker: "Change country" sends another, which the router's own
 //   radio follows at once, under the confirm window, and closes the sheet.
+// - **Router's Wi-Fi** (its switch on the Settings tab, #504) asks before it turns off what a device may
+//   reach the router by: "Turn off", under the confirm window. It turns on at the switch alone.
 // - **Install on this box** (only while the router runs live from the USB stick and a disk can take
 //   it) names the disk, or lists them to pick one (a long press or hover shows its technical line),
 //   says the current setup is kept, and asks for the admin password: a red "Erase and install". Once
@@ -59,7 +61,7 @@ import { AccountName, PasswordField } from '../../ui/PasswordField'
 import { CountryPicker } from '../../wifi/CountryPicker'
 
 /** Each action's icon, on its row and at the head of its sheet. */
-export const ICON = { download: '💾', restart: '🔄', password: '🔑', version: '📦', upgrade: '⬆️', goBack: '↩️', releases: '📡', automatic: '🌙', country: '🌍', timeZone: '🕒', traffic: '📶', install: '💽', restore: '📥', factoryReset: '🗑️' }
+export const ICON = { download: '💾', restart: '🔄', password: '🔑', version: '📦', upgrade: '⬆️', goBack: '↩️', releases: '📡', automatic: '🌙', country: '🌍', wifi: '🛜', timeZone: '🕒', traffic: '📶', install: '💽', restore: '📥', factoryReset: '🗑️' }
 
 /** A sheet's head (the action's icon and name), what the action does (unless its fields say it), its fields, and what is pinned over its action bar (`bar`). */
 function Sheet({ icon, label, says, actions, bar, open, onClose, children }: SheetProps & { icon: string; label: string; says?: ReactNode; actions: Action[]; bar?: ReactNode; children?: ReactNode }) {
@@ -280,6 +282,19 @@ export function CountrySheet({ open, onClose }: SheetProps) {
       bar={changed && <p className="text-sm text-slate-700" role="status">Devices on the router’s own Wi-Fi reconnect. Unless a signed-in device reaches Wrenway within 90 seconds, the change reverts.</p>}>
       <CountryPicker value={shown} onChange={setPicked} />
     </Sheet>
+  )
+}
+
+/** Has the router's own radio serve the Wi-Fi, or not; true once the appliance took it. */
+export async function setRouterWifi(on_router: boolean): Promise<boolean> {
+  return !!(await write(api.PATCH('/api/v1/wifi', { body: { spec: { on_router } } }))).data
+}
+
+export function WifiOffSheet({ open, onClose }: SheetProps) {
+  const off: Action = { label: 'Turn off', primary: true, onClick: async () => void ((await setRouterWifi(false)) && onClose()) }
+  return (
+    <Sheet open={open} onClose={onClose} icon={ICON.wifi} label="Turn off the router's Wi-Fi" actions={[off, CANCEL]}
+      says="Stay connected another way. Unless a signed-in device reaches Wrenway within 90 seconds, the Wi-Fi turns on again." />
   )
 }
 

@@ -34,6 +34,10 @@ pub struct WifiSpec {
     /// the owner turns it off. The access points the router adopted have nothing of it.
     #[serde(default = "on")]
     pub on_screen: bool,
+    /// Whether the box's own radio serves the Wi-Fi, on a box with one. On until the owner turns it off.
+    /// The access points serve it either way.
+    #[serde(default = "on")]
+    pub on_router: bool,
 }
 
 fn on() -> bool {
@@ -47,6 +51,7 @@ impl std::fmt::Debug for WifiSpec {
             .field("password", &"…")
             .field("country", &self.country)
             .field("on_screen", &self.on_screen)
+            .field("on_router", &self.on_router)
             .finish()
     }
 }
@@ -74,13 +79,14 @@ impl WifiSpec {
         let name = format!("{} {}", pick(NAME_FIRST), pick(NAME_SECOND));
         let words: Vec<&str> = (0..4).map(|_| pick(WORDS)).collect();
         let password = format!("{}-{}", words.join("-"), 1000 + random::below(9000));
-        WifiSpec { name, password, country: None, on_screen: true }
+        WifiSpec { name, password, country: None, on_screen: true, on_router: true }
     }
 
     /// What the access points the router adopted are set to of this Wi-Fi: its name and its password.
-    /// The country and the screen are the box's own alone: a change of either changes nothing on them.
+    /// The country, the screen and the box's own radio are the box's own alone: a change of any changes
+    /// nothing on them.
     pub fn for_access_points(&self) -> WifiSpec {
-        WifiSpec { country: None, on_screen: true, ..self.clone() }
+        WifiSpec { country: None, on_screen: true, on_router: true, ..self.clone() }
     }
 
     /// What changed from `before` to this spec, as a revision's summary says it. It never says the
@@ -108,6 +114,17 @@ impl WifiSpec {
                 false => Done { first: "Took the Wi-Fi off the screen".into(), then: "took it off the screen".into() },
             });
         }
+        if self.on_router != before.on_router {
+            done.push(match self.on_router {
+                true => {
+                    Done { first: "Turned on the router's own Wi-Fi".into(), then: "turned it on in the router".into() }
+                }
+                false => Done {
+                    first: "Turned off the router's own Wi-Fi".into(),
+                    then: "turned it off in the router".into(),
+                },
+            });
+        }
         Done::summary(&done).unwrap_or_else(|| "Changed nothing on the Wi-Fi".into())
     }
 }
@@ -132,6 +149,10 @@ pub struct WifiSpecPatch {
     /// Whether the box's screen shows the Wi-Fi as a QR code that joins it, with its name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_screen: Option<bool>,
+    /// Whether the box's own radio serves the Wi-Fi. Turning it off reverts unless a device still
+    /// reaches the router without it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_router: Option<bool>,
 }
 
 impl std::fmt::Debug for WifiSpecPatch {
@@ -142,6 +163,7 @@ impl std::fmt::Debug for WifiSpecPatch {
             .field("password", &password)
             .field("country", &self.country)
             .field("on_screen", &self.on_screen)
+            .field("on_router", &self.on_router)
             .finish()
     }
 }
@@ -187,6 +209,9 @@ impl WifiSpecPatch {
         }
         if let Some(on_screen) = self.on_screen {
             changed.on_screen = on_screen;
+        }
+        if let Some(on_router) = self.on_router {
+            changed.on_router = on_router;
         }
         Ok(changed)
     }
@@ -263,11 +288,18 @@ mod tests {
             password: "otter-maple-canyon-ember-4172".into(),
             country: None,
             on_screen: true,
+            on_router: true,
         }
     }
 
     fn patch(name: Option<&str>, password: Option<&str>) -> WifiSpecPatch {
-        WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into), country: None, on_screen: None }
+        WifiSpecPatch {
+            name: name.map(Into::into),
+            password: password.map(Into::into),
+            country: None,
+            on_screen: None,
+            on_router: None,
+        }
     }
 
     #[test]
@@ -390,6 +422,20 @@ mod tests {
         assert_eq!(saved.country, None);
         assert!(saved.on_screen, "on the screen until the owner turns it off");
         assert!(!serde_json::to_string(&saved).unwrap().contains("country"));
+    }
+
+    #[test]
+    fn the_routers_own_wifi_is_turned_off_and_on_alone_and_a_revision_says_so() {
+        let router = |on: bool| WifiSpecPatch { on_router: Some(on), ..WifiSpecPatch::default() };
+        let off = router(false).apply_to(&wifi()).unwrap();
+        assert_eq!(off, WifiSpec { on_router: false, ..wifi() });
+        assert!(!patch(Some("Attic Loft"), None).apply_to(&off).unwrap().on_router, "kept");
+        assert_eq!(off.for_access_points(), wifi(), "the access points serve it all the same");
+        assert_eq!(off.summary_since(&wifi()), "Turned off the router's own Wi-Fi");
+        assert_eq!(wifi().summary_since(&off), "Turned on the router's own Wi-Fi");
+
+        let saved: WifiSpec = serde_json::from_str(r#"{"name":"Copper Den","password":"long enough words"}"#).unwrap();
+        assert!(saved.on_router, "on until the owner turns it off");
     }
 
     #[test]

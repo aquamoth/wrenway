@@ -62,7 +62,11 @@ async fn a_trusted_access_point_brings_in_the_wifi_with_a_suggestion_and_the_wiz
         "the box has no radio of its own, and no time zone is saved"
     );
     assert!(taken(&wifi["spec"]), "{wifi}");
-    assert_eq!(wifi["spec"].as_object().unwrap().len(), 3, "a name, a password and the screen, no radio details");
+    assert_eq!(
+        wifi["spec"].as_object().unwrap().len(),
+        4,
+        "a name, a password, the screen and the router, no radio details"
+    );
     assert_eq!(wifi["spec"]["on_screen"], true, "on the box's screen until the owner turns it off");
     assert_eq!(core.get("/api/v1/wifi").await.1, wifi, "the suggestion is saved once, the same for every read");
     let (_, setup) = core.get("/api/v1/setup").await;
@@ -84,7 +88,10 @@ async fn the_wifi_is_changed_in_place_refused_when_it_cannot_be_and_survives_a_r
             .patch("/api/v1/wifi", json!({ "spec": { "name": " Attic Loft ", "password": "our own words" } }))
             .await;
         assert_eq!(status, 200, "{wifi}");
-        assert_eq!(wifi["spec"], json!({ "name": "Attic Loft", "password": "our own words", "on_screen": true }));
+        assert_eq!(
+            wifi["spec"],
+            json!({ "name": "Attic Loft", "password": "our own words", "on_screen": true, "on_router": true })
+        );
         let (status, refusal) = core.patch("/api/v1/wifi", json!({ "spec": { "password": "short" } })).await;
         assert_eq!((status, refusal["code"].as_str()), (422, Some("invalid_wifi_password")));
         let (status, refusal) = core.patch("/api/v1/wifi", json!({ "spec": { "name": "x".repeat(33) } })).await;
@@ -99,7 +106,10 @@ async fn the_wifi_is_changed_in_place_refused_when_it_cannot_be_and_survives_a_r
     core.client.session = session;
 
     let (_, wifi) = core.get("/api/v1/wifi").await;
-    assert_eq!(wifi["spec"], json!({ "name": "Attic Loft", "password": "our own words", "on_screen": true }));
+    assert_eq!(
+        wifi["spec"],
+        json!({ "name": "Attic Loft", "password": "our own words", "on_screen": true, "on_router": true })
+    );
     let (_, setup) = core.get("/api/v1/setup").await;
     assert_eq!((&setup["spec"]["step"], setup["status"]["steps"][4].as_str()), (&json!("wifi"), Some("wifi")));
 }
@@ -189,7 +199,7 @@ async fn after_activate_a_change_to_the_wifi_is_a_revision_and_goes_in_a_changes
 
     assert_eq!(
         core.get("/api/v1/wifi").await.1["spec"],
-        json!({ "name": "Attic Loft", "password": "a new secret here", "on_screen": true })
+        json!({ "name": "Attic Loft", "password": "a new secret here", "on_screen": true, "on_router": true })
     );
     let (_, revisions) = core.get("/api/v1/revisions").await;
     let summaries: Vec<&str> =

@@ -74,6 +74,10 @@ impl Engine {
             reverts_to == RevisionId(0)
                 || store.revision_state(reverts_to)?.is_some_and(|prior| prior.wifi != current.wifi)
         };
+        // A Wi-Fi the box's own radio didn't take isn't kept: the change reverts to one it took.
+        if wifi_changed && self.wifi_refused().is_some() {
+            return Err(Refusal::conflict("applying", "Wait for the router to apply the changes.").into());
+        }
         if wifi_changed && self.wifi_still_applying()? {
             return Err(Refusal::conflict("wifi_applying", "Wi-Fi is changing. Reconnect and try again.").into());
         }

@@ -10,15 +10,16 @@ pub(super) struct NetworksInterface(pub(super) Arc<dyn Hal>);
 impl NetworksInterface {
     /// Serve setup or the household network on the router's own radio, the household's by the rules of
     /// `country` (ISO 3166-1, two capital letters) once there is one; with `on_screen`, shown on the
-    /// box's screen as a QR code that joins it.
+    /// box's screen as a QR code that joins it; without `on_router`, for the screen alone.
     async fn apply_wifi(
         &self,
         name: Option<String>,
         password: Option<String>,
         country: Option<String>,
         on_screen: bool,
+        on_router: bool,
     ) -> Result<(), NetworksError> {
-        self.0.apply_wifi(name, password, country, on_screen).await.map_err(Into::into)
+        self.0.apply_wifi(name, password, country, on_screen, on_router).await.map_err(Into::into)
     }
 
     /// Converge the networks to this whole desired state.

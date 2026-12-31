@@ -41,6 +41,12 @@ pub fn radio(sys: &Path) -> std::collections::BTreeSet<String> {
         .collect()
 }
 
+/// Whether `sys` has a Wi-Fi card on its PCI bus, with an interface or without: one of class `0280`.
+pub fn wifi_card(sys: &Path) -> bool {
+    let devices = std::fs::read_dir(sys.join("bus/pci/devices")).into_iter().flatten().flatten();
+    devices.into_iter().any(|d| std::fs::read_to_string(d.path().join("class")).is_ok_and(|c| c.starts_with("0x0280")))
+}
+
 /// The link in `sys` whose cable `port` stands on: the one device under it (a built-in switch's port,
 /// [`crate::openwrt::switch_ports`]), or itself.
 pub fn under(sys: &Path, port: &str) -> String {
@@ -208,6 +214,23 @@ mod tests {
             }
             dir
         }
+    }
+
+    #[test]
+    fn a_wifi_card_is_known_by_its_pci_class_whether_or_not_its_driver_started() {
+        let sys = Sysfs::new();
+        assert!(!wifi_card(sys.path()), "no device at all");
+        let device = |address: &str, class: &str| {
+            let dir = sys.path().join("bus/pci/devices").join(address);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("class"), format!("{class}\n")).unwrap();
+        };
+
+        device("0000:00:1f.6", "0x020000");
+        assert!(!wifi_card(sys.path()), "an Ethernet NIC");
+
+        device("0000:02:00.0", "0x028000");
+        assert!(wifi_card(sys.path()));
     }
 
     #[test]

@@ -40,7 +40,13 @@ async fn on_a_one_network_radio() -> (Arc<Engine>, Arc<MockHal>) {
 }
 
 pub(super) fn wifi_patch(name: Option<&str>, password: Option<&str>) -> WifiSpecPatch {
-    WifiSpecPatch { name: name.map(Into::into), password: password.map(Into::into), country: None, on_screen: None }
+    WifiSpecPatch {
+        name: name.map(Into::into),
+        password: password.map(Into::into),
+        country: None,
+        on_screen: None,
+        on_router: None,
+    }
 }
 
 #[tokio::test]
@@ -127,7 +133,8 @@ pub(super) async fn the_wifi_is_renamed_and_given_a_new_password_and_clients_hea
             name: "Attic Loft".into(),
             password: "my own words here".into(),
             country: None,
-            on_screen: true
+            on_screen: true,
+            on_router: true
         }
     );
     assert_eq!(engine.wifi().unwrap(), Some(changed.clone()));
@@ -497,4 +504,109 @@ async fn on_a_box_with_no_radio_of_its_own_the_screen_shows_the_households_wifi_
     );
     assert!(engine.update_wifi(&on_screen(false), root()).await.is_ok());
     assert_eq!(mock.wifi_on_screen(), Some(false), "handed to the HAL at once");
+}
+
+/// Whether the box's own radio serves the Wi-Fi, as a client sends it.
+fn on_router(on: bool) -> WifiSpecPatch {
+    WifiSpecPatch { on_router: Some(on), ..WifiSpecPatch::default() }
+}
+
+/// An activated router with a radio of its own, its Activate confirmed, at 00:05.
+async fn activated_with_a_radio() -> (Arc<Engine>, Arc<MockHal>) {
+    let (engine, mock) = on_a_one_network_radio().await;
+    let activated = engine.activate(root()).await.unwrap();
+    engine.confirm(activated.id, activated.id, root()).await.unwrap();
+    clock_at(&engine, &mock, "2030-01-01T00:05:00Z").await;
+    (engine, mock)
+}
+
+#[tokio::test]
+async fn the_routers_own_wifi_turned_off_comes_back_unless_someone_reaches_the_router_without_it() {
+    let (engine, mock) = activated_with_a_radio().await;
+    assert_eq!(mock.wifi_on_router(), Some(true));
+    let name = engine.wifi().unwrap().unwrap().spec.name;
+
+    let off = engine.update_wifi(&on_router(false), root()).await.unwrap();
+
+    assert_eq!(mock.wifi_on_router(), Some(false), "handed to the radio at once");
+    assert_eq!(off.status.access_points, [], "nothing serves it");
+    assert!(off.status.built_in.is_some(), "it can be turned on again");
+    assert_eq!(mock.wifi_on_screen(), Some(false), "no code for a Wi-Fi nobody serves");
+    let window = engine.confirm_window().unwrap().expect("nobody may reach the router now");
+    assert!(window.status.revisions[0].status.summary.contains("Turned off the router's own Wi-Fi"));
+
+    // The internet's cable is the only one: nobody confirms it.
+    clock_at(&engine, &mock, "2030-01-01T00:06:31Z").await;
+
+    assert!(engine.wifi().unwrap().unwrap().spec.on_router);
+    assert_eq!((mock.wifi(), mock.wifi_on_router()), (Some(Some(name)), Some(true)), "serving again");
+    assert!(engine.revert_notice().is_some());
+}
+
+#[tokio::test]
+async fn the_routers_own_wifi_stays_off_once_confirmed_and_turning_it_on_waits_for_nobody() {
+    let (engine, mock) = activated_with_a_radio().await;
+    engine.update_wifi(&on_router(false), root()).await.unwrap();
+    let id = engine.confirm_window().unwrap().unwrap().id;
+    engine.confirm(id, id, root()).await.unwrap();
+    clock_at(&engine, &mock, "2030-01-01T01:00:00Z").await;
+    assert_eq!(mock.wifi_on_router(), Some(false));
+
+    // Nor does the country cut anyone off a radio that serves nobody.
+    engine.update_wifi(&country("NZ"), root()).await.unwrap();
+    assert!(engine.confirm_window().unwrap().is_none());
+
+    let on = engine.update_wifi(&on_router(true), root()).await.unwrap();
+
+    assert!(engine.confirm_window().unwrap().is_none());
+    assert_eq!((mock.wifi_on_router(), mock.wifi_on_screen()), (Some(true), Some(true)));
+    assert_eq!(on.status.access_points, [crate::wiring::appliance()]);
+}
+
+#[tokio::test]
+async fn a_radio_that_refuses_holds_up_no_other_change_and_isnt_asked_again_at_each_one() {
+    let (engine, mock) = activated_with_a_radio().await;
+    mock.set_refusing_wifi(Some("Failed to set beacon parameters"));
+    engine.update_wifi(&wifi_patch(Some("Attic Loft"), None), root()).await.unwrap();
+    let window = engine.confirm_window().unwrap().unwrap();
+    let newest = window.status.revisions.last().unwrap().id;
+    let Err(Error::Refused(refusal)) = engine.confirm(window.id, newest, root()).await else {
+        panic!("a Wi-Fi the radio didn't take isn't kept")
+    };
+    assert_eq!(refusal.code(), "applying");
+    // The Wi-Fi it reverts to is refused too, as by a radio that broke since.
+    clock_at(&engine, &mock, "2030-01-01T00:06:31Z").await;
+    assert!(engine.confirm_window().unwrap().is_none());
+    assert!(engine.anomalies().unwrap().iter().any(|a| a.status.kind == AnomalyKind::WifiRefused));
+    let asked = |mock: &MockHal| mock.calls().iter().filter(|c| matches!(c, Call::ApplyWifi(..))).count();
+    let before = asked(&mock);
+
+    engine.update_group(&GroupId("home".into()), &rename_group("Family"), root(), None).await.unwrap();
+    assert_eq!(asked(&mock), before, "not at every change");
+
+    // Any other risky change is confirmed all the same.
+    let patch = state::GroupSpecPatch { management: Some(true), ..Default::default() };
+    engine.update_group(&GroupId("untrusted".into()), &patch, root(), None).await.unwrap();
+    let window = engine.confirm_window().unwrap().expect("management access is risky");
+    engine.confirm(window.id, window.id, root()).await.unwrap();
+
+    // Minutes later, it is asked again.
+    mock.set_refusing_wifi(None);
+    clock_at(&engine, &mock, "2030-01-01T00:20:00Z").await;
+    engine.update_group(&GroupId("home".into()), &rename_group("House"), root(), None).await.unwrap();
+    assert!(!engine.anomalies().unwrap().iter().any(|a| a.status.kind == AnomalyKind::WifiRefused));
+}
+
+#[tokio::test]
+async fn a_restore_at_first_boot_leaves_a_router_with_one_port_its_own_wifi() {
+    let (engine, _mock) = activated_with_a_radio().await;
+    engine.update_wifi(&on_router(false), root()).await.unwrap();
+    let image = engine.store().image().unwrap();
+    let file = SqliteStore::from_image(&image).unwrap().state().unwrap();
+    let on = |image: &[u8]| SqliteStore::from_image(image).unwrap().state().unwrap().wifi.unwrap().on_router;
+    assert!(!on(&engine.reachable_after(&image, file.clone()).unwrap()), "it has other ports");
+
+    engine.ports().as_mut().unwrap().all = vec![1];
+
+    assert!(on(&engine.reachable_after(&image, file).unwrap()));
 }

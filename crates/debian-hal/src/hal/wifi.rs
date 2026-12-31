@@ -4,7 +4,7 @@
 use std::{fs, io::Write, os::unix::fs::OpenOptionsExt, path::Path};
 use tokio::process::Command;
 
-use crate::{openwrt, platform, services};
+use crate::{interfaces, openwrt, platform, services};
 
 /// The service that runs hostapd on the box's own radios.
 pub(crate) const UNIT: &str = "wrenway-wifi.service";
@@ -13,8 +13,11 @@ pub(crate) const UNIT: &str = "wrenway-wifi.service";
 /// (`CONFIGS=`).
 pub(crate) const RADIOS: &str = "/run/wrenway-hal/radios";
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Radio {
     interface: String,
+    /// The radio itself, by its name (`phy0`).
+    phy: String,
     address: String,
     /// Whether it serves two networks at once: the setup Wi-Fi's Enhanced Open pair.
     pub(super) pair: bool,
@@ -27,8 +30,74 @@ pub(super) struct Radio {
     two_four: Option<Standards>,
     /// The standards it lists on 5 GHz, `None` where it has no 5 GHz.
     five: Option<Standards>,
+    /// Whether it serves on 5 GHz: the country allows it there, and so does the radio
+    /// ([`allow_five_ghz`]).
+    on_five: bool,
+    /// Whether it goes by rules of its own, wherever it finds itself, and by no country it is told
+    /// ([`own_rules`]).
+    own_rules: bool,
     /// Whether rfkill keeps it from sending: hostapd refuses at once then.
     blocked: bool,
+}
+
+impl Radio {
+    /// The radio asked for the least a Wi-Fi needs: one network, on a fixed channel, on 2.4 GHz where it
+    /// has it, without fast handover and 802.11ac.
+    fn plainly(&self) -> Radio {
+        let least = |s: Standards| Standards { n: s.n, ac: false, wide: false };
+        Radio {
+            pair: false,
+            survey: false,
+            fast_handover: false,
+            on_five: false,
+            five: self.five.map(least),
+            ..self.clone()
+        }
+    }
+}
+
+/// What the HAL found out of a radio that didn't serve with all it says it can do, kept in its runtime
+/// directory until the box restarts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Fit {
+    /// It serves when asked plainly ([`Radio::plainly`]), by the rules of this country, or of none.
+    Plain(String),
+    /// It serves nothing, not even the setup Wi-Fi asked plainly.
+    Unusable,
+}
+
+impl Fit {
+    fn plain(country: Option<&str>) -> Fit {
+        Fit::Plain(country.unwrap_or_default().to_string())
+    }
+
+    fn path(interface: &str) -> String {
+        format!("/run/wrenway-hal/{interface}.fit")
+    }
+
+    fn of(interface: &str) -> Option<Fit> {
+        Fit::read(&fs::read_to_string(Self::path(interface)).ok()?)
+    }
+
+    fn read(kept: &str) -> Option<Fit> {
+        match kept.split_once(' ') {
+            Some(("plain", country)) => Some(Fit::Plain(country.to_string())),
+            _ => (kept == "unusable").then_some(Fit::Unusable),
+        }
+    }
+
+    fn written(&self) -> String {
+        match self {
+            Fit::Plain(country) => format!("plain {country}"),
+            Fit::Unusable => "unusable".into(),
+        }
+    }
+
+    fn keep(&self, interface: &str) {
+        if let Err(e) = fs::write(Self::path(interface), self.written()) {
+            tracing::warn!("what {interface} serves isn't kept: {e}");
+        }
+    }
 }
 
 /// The standards a radio lists for the band it runs on ([`standards`]): each is switched on.
@@ -67,13 +136,12 @@ fn simultaneous_aps(caps: &str) -> bool {
     })
 }
 
-/// The band a radio serves on, and the standards it lists there: 5 GHz where it has 5 GHz and
-/// `five` (the country allows channels 36 to 48 without radar detection, [`five_ghz_allowed`]); 2.4
-/// GHz otherwise, where every country allows a channel; 5 GHz, as before, on a radio that has no 2.4
-/// GHz.
-fn band(radio: &Radio, five: bool) -> (char, Standards) {
+/// The band a radio serves on, and the standards it lists there: 5 GHz where it has 5 GHz and may serve
+/// on it ([`allow_five_ghz`]); 2.4 GHz otherwise, where every country allows a channel; 5 GHz, as before,
+/// on a radio that has no 2.4 GHz.
+fn band(radio: &Radio) -> (char, Standards) {
     match (radio.two_four, radio.five) {
-        (_, Some(standards)) if five => ('a', standards),
+        (_, Some(standards)) if radio.on_five => ('a', standards),
         (Some(standards), _) => ('g', standards),
         (None, standards) => ('a', standards.unwrap_or_default()),
     }
@@ -128,6 +196,52 @@ async fn five_ghz(country: &str) -> bool {
     false
 }
 
+/// Whether `caps` (what `iw phy … info` says) lists channels 36 to 48, each one the radio may serve on now:
+/// not disabled, not one it may only listen on (`no IR`; `passive scan` before iw 3.17), and without
+/// radar detection.
+fn may_serve_on_five(caps: &str) -> bool {
+    ["5180", "5200", "5220", "5240"].iter().all(|mhz| {
+        caps.lines().filter_map(|l| l.trim().strip_prefix("* ")?.strip_prefix(mhz)).any(|rest| {
+            rest.starts_with([' ', '.'])
+                && !["disabled", "no IR", "passive scan", "radar detection"].iter().any(|barred| rest.contains(barred))
+        })
+    })
+}
+
+/// Whether the radio `phy` (`phy0`) goes by a regulatory domain of its own, by what `iw reg get` lists: it
+/// takes none it is told. Intel's work out where they are from the networks around them.
+fn own_rules(reg: &str, phy: &str) -> bool {
+    let heading = format!("phy#{} (self-managed)", phy.trim_start_matches("phy"));
+    reg.lines().any(|l| l.trim() == heading)
+}
+
+/// What `iw phy … info` says of the radio `phy`.
+async fn capabilities(phy: &str) -> Option<String> {
+    let info = Command::new("iw").args(["phy", phy, "info"]).output().await.ok()?;
+    Some(String::from_utf8_lossy(&info.stdout).into_owned())
+}
+
+/// Says which of `radios` serve on 5 GHz ([`Radio::on_five`]): with a `country` that allows it there
+/// ([`five_ghz`]), each whose own channels allow it too, which follow the country's within 2 seconds. A
+/// radio with rules of its own goes by those alone: most of Intel's may only listen on 5 GHz.
+async fn allow_five_ghz(radios: &mut [Radio], country: Option<&str>) {
+    let Some(country) = country else { return };
+    // The regulatory domain is the kernel's, one for every radio without its own.
+    let allowed = radios.iter().any(|r| r.five.is_some() && !r.own_rules) && five_ghz(country).await;
+    for radio in radios.iter_mut().filter(|r| r.five.is_some() && (allowed || r.own_rules)) {
+        for look in 0..8 {
+            radio.on_five = capabilities(&radio.phy).await.is_some_and(|caps| may_serve_on_five(&caps));
+            if radio.on_five || radio.own_rules || look == 7 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        if !radio.on_five {
+            tracing::info!("{} may not serve on 5 GHz here: it stays on 2.4 GHz", radio.interface);
+        }
+    }
+}
+
 /// Whether an interface serves its network, by what `iw dev … info` says of it. The `ssid` line is
 /// there only while it does: an interface is `type AP` with a channel already while hostapd selects
 /// one, and hostapd that then gives up leaves it with neither a network nor a failed unit.
@@ -171,17 +285,20 @@ fn standards(caps: &str, band: char) -> Option<Standards> {
 }
 
 /// Whether a radio surveys its channels, by what `iw dev … survey dump` lists: a radio that does
-/// lists each channel, measured yet or not. A Raspberry Pi's lists none, and hostapd's automatic
-/// channel selection then gives up.
+/// lists each channel by its frequency, measured yet or not. A Raspberry Pi's lists none, and hostapd's
+/// automatic channel selection then gives up, as it does on one of Intel's, whose only entry is of no
+/// channel.
 fn surveys(dump: &str) -> bool {
-    dump.lines().any(|l| l.starts_with("Survey data from"))
+    dump.lines().any(|l| l.trim_start().starts_with("frequency:"))
 }
 
-/// Whether devices join a radio while its network announces fast handover, by the driver its
-/// interface has: on `brcmfmac` (a Raspberry Pi's) the radio drops fast handover from its beacon
-/// while hostapd's handshake still announces it, and no device joins. Nothing in `iw` tells.
-fn fast_handover(driver: Option<&str>) -> bool {
-    driver != Some("brcmfmac")
+/// Whether hostapd runs the whole network on a radio, by the driver its interface has, or the radio's own
+/// firmware takes the devices in: the kernel's drivers that say so (`WIPHY_FLAG_HAVE_AP_SME`) and can serve
+/// a Wi-Fi. Nothing in `iw` tells. On such a one neither fast handover nor Enhanced Open is asked for: a
+/// Raspberry Pi's (`brcmfmac`) drops fast handover from its beacon while hostapd's handshake still
+/// announces it, and no device joins.
+fn hostapd_runs_it_all(driver: Option<&str>) -> bool {
+    !driver.is_some_and(|d| ["brcmfmac", "mwifiex", "ath6kl", "rtl8723bs"].iter().any(|own| d.starts_with(own)))
 }
 
 /// Whether rfkill keeps the radio whose `phy` directory in sysfs this is from sending: one of its
@@ -201,23 +318,75 @@ fn refused(log: &str) -> Option<String> {
     Some(line.chars().take(160).collect())
 }
 
+/// Whether a radio can be an access point, by what `iw phy … info` says of it (`caps`).
+fn serves(caps: &str) -> bool {
+    caps.lines().any(|l| l.trim() == "* AP")
+}
+
+/// The box's own radio as the handshake tells of it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Told {
+    /// One serves a Wi-Fi.
+    pub(super) radio: bool,
+    /// None does, though the box has a Wi-Fi card.
+    pub(super) unusable: bool,
+    pub(super) pair: bool,
+    pub(super) fast_handover: bool,
+    pub(super) survey: bool,
+}
+
+/// What the handshake tells of the box's own radios now. A Wi-Fi card counts without an interface too:
+/// its driver found no firmware, or Debian has none for it.
+pub(super) async fn told(sys: &Path) -> Told {
+    let radios = radios(sys).await;
+    let radio = !radios.is_empty();
+    Told {
+        radio,
+        unusable: !radio && (!interfaces::radio(sys).is_empty() || interfaces::wifi_card(sys)),
+        pair: radios.first().is_some_and(|r| r.pair),
+        fast_handover: radio && radios.iter().all(|r| r.fast_handover),
+        survey: radio && radios.iter().all(|r| r.survey),
+    }
+}
+
+/// How often the HAL looks whether a radio came or went ([`DebianHal::watch_radios`]).
+pub(super) const LOOK_AT_RADIOS_EVERY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Every radio the box has in `sys` now, and each interface on one, with what the HAL found out of it: when
+/// this changes, so may what the handshake tells.
+pub(super) fn there(sys: &Path) -> Vec<String> {
+    let phys = fs::read_dir(sys.join("class/ieee80211")).into_iter().flatten().flatten();
+    let mut there: Vec<String> = phys.map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    for interface in interfaces::radio(sys).into_iter().filter(|i| !i.starts_with("wwowe")) {
+        there.push(match Fit::of(&interface) {
+            Some(Fit::Unusable) => format!("{interface}, unusable"),
+            _ => interface,
+        });
+    }
+    there.sort();
+    there
+}
+
 pub(super) async fn radios(sys: &Path) -> Vec<Radio> {
     if platform::openwrt() {
         openwrt::radio::make_missing(sys).await;
     }
     let mut found = Vec::new();
     let Ok(entries) = fs::read_dir(sys.join("class/net")) else { return found };
+    let reg = Command::new("iw").args(["reg", "get"]).output().await;
+    let reg = reg.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()).unwrap_or_default();
     for entry in entries.flatten() {
         let path = entry.path();
         let Ok(phy) = fs::canonicalize(path.join("phy80211")) else { continue };
-        let Some(id) = phy.file_name() else { continue };
+        let Some(id) = phy.file_name().map(|id| id.to_string_lossy().into_owned()) else { continue };
         let name = entry.file_name().to_string_lossy().to_string();
         if name.starts_with("wwowe") || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)) {
             continue;
         }
-        let Ok(info) = Command::new("iw").arg("phy").arg(id).arg("info").output().await else { continue };
-        let caps = String::from_utf8_lossy(&info.stdout);
-        if !caps.lines().any(|l| l.trim() == "* AP") {
+        let Some(caps) = capabilities(&id).await else { continue };
+        let (two_four, five) = (standards(&caps, 'g'), standards(&caps, 'a'));
+        // One that only joins others' networks, one for neither band (60 GHz), or one that was tried.
+        if !serves(&caps) || (two_four.is_none() && five.is_none()) || Fit::of(&name) == Some(Fit::Unusable) {
             continue;
         }
         let Ok(address) = fs::read_to_string(path.join("address")) else { continue };
@@ -229,15 +398,19 @@ pub(super) async fn radios(sys: &Path) -> Vec<Radio> {
         let survey = dump.is_ok_and(|d| d.status.success() && surveys(&String::from_utf8_lossy(&d.stdout)));
         let driver = fs::canonicalize(path.join("device/driver")).ok();
         let driver = driver.as_ref().and_then(|d| d.file_name()).map(|d| d.to_string_lossy().to_string());
+        let hostapds = hostapd_runs_it_all(driver.as_deref());
         found.push(Radio {
             interface: name,
             address,
-            pair: simultaneous_aps(&caps),
+            pair: hostapds && simultaneous_aps(&caps),
             survey,
-            fast_handover: fast_handover(driver.as_deref()),
-            two_four: standards(&caps, 'g'),
-            five: standards(&caps, 'a'),
+            fast_handover: hostapds,
+            two_four,
+            five,
+            on_five: false,
+            own_rules: own_rules(&reg, &id),
             blocked: blocked(&phy),
+            phy: id,
         });
     }
     found.sort_by_key(|r| (!r.pair, r.interface.clone()));
@@ -277,25 +450,26 @@ pub(super) async fn drop_station(sys: &Path, address: &str) -> bool {
 /// them, a fixed one where it doesn't ([`fixed_channel`]); the fastest standards it lists for its band;
 /// the setup Wi-Fi as the Enhanced Open pair where it serves two networks, as one open network where
 /// it serves one; the household's with fast handover where devices join it so, plain WPA2 where not.
-/// With a `country`, by that country's rules, which the beacon carries, and on 5 GHz where `five`
-/// ([`band`]); a channel the radio picks itself there is never one that needs radar detection.
+/// With a `country`, by that country's rules, which the beacon carries, but on a radio with rules of its
+/// own, and on 5 GHz where it may ([`band`]); a channel the radio picks itself there is never one that needs radar detection.
 fn configuration(
     radio: &Radio,
     name: Option<&str>,
     password: Option<&str>,
     country: Option<&str>,
-    five: bool,
 ) -> Result<String, String> {
     let interface = &radio.interface;
-    let (band, Standards { n, ac, wide }) = band(radio, five);
+    let (band, Standards { n, ac, wide }) = band(radio);
     let channel = match (radio.survey, band) {
         (true, 'a') => "channel=acs_survey\nacs_num_scans=1\nacs_exclude_dfs=1\n".to_string(),
         (true, _) => "channel=acs_survey\nacs_num_scans=1\n".to_string(),
         (false, _) => format!("channel={}\n", fixed_channel(band)),
     };
     let rules = match country {
-        Some(country) if country_code(country) => format!("country_code={country}\nieee80211d=1\n"),
-        Some(country) => return Err(format!("{country:?} is not a country code")),
+        Some(country) if !country_code(country) => return Err(format!("{country:?} is not a country code")),
+        // hostapd would wait 5 seconds for the radio to take the country, which it never does.
+        Some(_) if radio.own_rules => String::new(),
+        Some(country) => format!("country_code={country}\nieee80211d=1\n"),
         None => String::new(),
     };
     let mut standards = String::new();
@@ -355,20 +529,21 @@ fn setup_name(radio: &Radio) -> String {
 }
 
 /// What hostapd said since `since` (seconds since the epoch), from the journal: its own lines, not
-/// systemd's about its unit.
+/// systemd's about its unit, and not an earlier run's of the same second.
 async fn hostapd_said(since: u64) -> String {
     if platform::openwrt() {
         return openwrt::log::said_since("hostapd", since).await;
     }
     let since = format!("@{since}");
-    let args = ["_SYSTEMD_UNIT=wrenway-wifi.service", "--since", &since, "-o", "cat", "--no-pager", "-q"];
+    let run = format!("_SYSTEMD_INVOCATION_ID={}", services::invocation(UNIT).await.unwrap_or_default());
+    let args = ["_SYSTEMD_UNIT=wrenway-wifi.service", &run, "--since", &since, "-o", "cat", "--no-pager", "-q"];
     match Command::new("journalctl").args(args).output().await {
         Ok(out) => String::from_utf8_lossy(&out.stdout).into_owned(),
         Err(_) => String::new(),
     }
 }
 
-/// Serves the Wi-Fi asked ([`serve`]), and shows it on the box's screen where `on_screen`
+/// Serves the Wi-Fi asked ([`serve`]), or none of the household's without `on_router`, and shows it on the box's screen where `on_screen`
 /// ([`crate::screen`], [`on_the_screen`]).
 pub(super) async fn apply(
     sys: &Path,
@@ -376,8 +551,13 @@ pub(super) async fn apply(
     password: Option<&str>,
     country: Option<&str>,
     on_screen: bool,
+    on_router: bool,
 ) -> Result<(), String> {
-    let served = serve(sys, name, password, country).await;
+    let served = match name.is_some() && !on_router {
+        // Turned off (#504): the household's Wi-Fi is for the screen alone.
+        true => services::stop(UNIT).await.map(|()| None),
+        false => serve(sys, name, password, country).await,
+    };
     let shown = on_the_screen(name, &served, on_screen).map(|ssid| (ssid, crate::screen::join_code(ssid, password)));
     let shown = shown.as_ref().map(|(ssid, code)| (*ssid, code.as_str()));
     if let Err(e) = crate::screen::show(Path::new(crate::screen::PICTURE), shown) {
@@ -405,6 +585,11 @@ fn on_the_screen<'a>(
 
 /// Brings the box's own radios to the Wi-Fi asked, and tells which network they serve now, by its
 /// name: none where the setup Wi-Fi didn't come up, which is no failure.
+///
+/// A card may say it can do what it then refuses to start with (#504), so each radio is asked for all it
+/// says first, and plainly ([`Radio::plainly`]) when it doesn't come up. One that doesn't come up plainly
+/// either is left out while another serves: hostapd stops for all of them when one fails. What worked is
+/// kept until the box restarts ([`Fit`]), so that the Wi-Fi isn't dropped to find it out again.
 async fn serve(
     sys: &Path,
     name: Option<&str>,
@@ -415,10 +600,6 @@ async fn serve(
         return Err(format!("{country:?} is not a country code"));
     }
     let mut radios = radios(sys).await;
-    if name.is_none() {
-        // The setup Wi-Fi on one radio: one that serves the pair, before one that serves one network.
-        radios.truncate(1);
-    }
     if radios.is_empty() {
         let stopped = services::stop(UNIT).await;
         if stopped.is_err() || name.is_some() {
@@ -427,30 +608,100 @@ async fn serve(
         tracing::warn!("No radio of its own serves the setup Wi-Fi. Use a cable for setup.");
         return Ok(None);
     }
-    if let Some(radio) = radios.iter().find(|r| r.blocked) {
-        let _ = services::stop(UNIT).await;
-        let refused = format!("{} is switched off (rfkill)", radio.interface);
-        if name.is_none() {
-            tracing::warn!("Setup Wi-Fi did not start: {refused}. Use a cable for setup.");
-            return Ok(None);
+    // One that is switched off is left alone while another serves.
+    let switched_off = |r: &Radio| format!("{} is switched off (rfkill)", r.interface);
+    let mut refused = radios.iter().find(|r| r.blocked).map(switched_off);
+    radios.retain(|r| !r.blocked);
+
+    let Some((name, password)) = name.zip(password) else {
+        // The setup Wi-Fi on one radio: one that serves the pair, before one that serves one network.
+        for radio in radios {
+            let ask = Ask { household: None, country: None };
+            match bring_up_or_plainly(&[radio.clone()], &ask).await? {
+                Ok(()) => return Ok(Some(setup_name(&radio))),
+                Err(why) => {
+                    tracing::warn!("{} doesn't serve a Wi-Fi: {why}", radio.interface);
+                    Fit::Unusable.keep(&radio.interface);
+                    refused = Some(why);
+                }
+            }
         }
-        return Err(refused);
-    }
-    // The regulatory domain is the kernel's, one for every radio.
-    let five = match country {
-        Some(country) if radios.iter().any(|r| r.five.is_some()) => five_ghz(country).await,
-        _ => false,
+        let _ = services::stop(UNIT).await;
+        let refused = refused.unwrap_or_else(|| "it did not come up".into());
+        tracing::warn!("Setup Wi-Fi did not start: {refused}. Use a cable for setup.");
+        return Ok(None);
     };
-    // The household's by its name; the setup Wi-Fi by its open network's, its one radio's.
-    let ssid = name.map_or_else(|| setup_name(&radios[0]), str::to_string);
+    if radios.is_empty() {
+        let _ = services::stop(UNIT).await;
+        return Err(refused.unwrap_or_else(|| "no usable local radio".into()));
+    }
+
+    allow_five_ghz(&mut radios, country).await;
+    let ask = Ask { household: Some((name, password)), country };
+    let served = || Ok(Some(name.to_string()));
+    let why = match bring_up_or_plainly(&radios, &ask).await? {
+        Ok(()) => return served(),
+        Err(why) => why,
+    };
+    if radios.len() > 1 {
+        // Each alone, to find the ones that come up, then those together.
+        let mut fit = Vec::new();
+        for radio in radios {
+            match bring_up_or_plainly(std::slice::from_ref(&radio), &ask).await? {
+                Ok(()) => fit.push(radio),
+                Err(why) => tracing::warn!("{} doesn't serve the Wi-Fi: {why}", radio.interface),
+            }
+        }
+        if !fit.is_empty() && bring_up_or_plainly(&fit, &ask).await?.is_ok() {
+            return served();
+        }
+    }
+    Err(why)
+}
+
+/// What the radios are asked to serve: the household's Wi-Fi by its name and password, by the rules of the
+/// country, or the setup Wi-Fi.
+struct Ask<'a> {
+    household: Option<(&'a str, &'a str)>,
+    country: Option<&'a str>,
+}
+
+/// Whether `radios` serve what is asked, each with all it says it can do or, when they don't come up so,
+/// plainly; why not otherwise. A radio that only comes up plainly is kept so ([`Fit::Plain`]).
+async fn bring_up_or_plainly(radios: &[Radio], ask: &Ask<'_>) -> Result<Result<(), String>, String> {
+    let fit = Some(Fit::plain(ask.country));
+    let as_kept: Vec<Radio> =
+        radios.iter().map(|r| if Fit::of(&r.interface) == fit { r.plainly() } else { r.clone() }).collect();
+    let why = match bring_up(&as_kept, ask).await? {
+        Ok(()) => return Ok(Ok(())),
+        Err(why) => why,
+    };
+    let plain: Vec<Radio> = radios.iter().map(Radio::plainly).collect();
+    if plain == as_kept {
+        return Ok(Err(why));
+    }
+    tracing::warn!("the Wi-Fi didn't start with all the radio says it can do ({why}): trying it plainly");
+    if bring_up(&plain, ask).await?.is_err() {
+        return Ok(Err(why));
+    }
+    for radio in &plain {
+        Fit::plain(ask.country).keep(&radio.interface);
+    }
+    Ok(Ok(()))
+}
+
+/// Has hostapd serve what is asked on `radios`, and tells whether every network of it came up; what
+/// hostapd refused otherwise. hostapd starts again only when its configuration changed or it doesn't run.
+async fn bring_up(radios: &[Radio], ask: &Ask<'_>) -> Result<Result<(), String>, String> {
     let mut expected = Vec::new();
     let mut configs = Vec::new();
     let mut changed = false;
     for radio in radios {
         let path = format!("/run/wrenway-hal/{}.hostapd", radio.interface);
-        let config = configuration(&radio, name, password, country, five)?;
+        let (name, password) = ask.household.unzip();
+        let config = configuration(radio, name, password, ask.country)?;
         expected.push(radio.interface.clone());
-        if name.is_none() && radio.pair {
+        if ask.household.is_none() && radio.pair {
             expected.push(format!("wwowe{}", &radio.address[6..]));
         }
         if fs::read_to_string(&path).ok().as_ref() != Some(&config) {
@@ -474,7 +725,6 @@ async fn serve(
         true => services::restart(UNIT).await,
         false => Ok(()),
     };
-    let mut up = false;
     if started.is_ok() {
         for _ in 0..28 {
             let mut ready = true;
@@ -483,25 +733,19 @@ async fn serve(
                 ready &= serving(&String::from_utf8_lossy(&info.stdout));
             }
             if ready {
-                up = true;
+                for iface in &expected {
+                    set_hairpin(iface).await;
+                }
+                return Ok(Ok(()));
+            }
+            // hostapd that gave up isn't waited for. procd tells nothing of one it starts again.
+            if !platform::openwrt() && services::state(UNIT).await? != "active" {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(250)).await;
         }
     }
-    if up {
-        for iface in &expected {
-            set_hairpin(iface).await;
-        }
-        return Ok(Some(ssid));
-    }
-    let refused = refused(&hostapd_said(since).await).unwrap_or_else(|| "it did not come up".into());
-    if name.is_none() {
-        let _ = services::stop(UNIT).await;
-        tracing::warn!("Setup Wi-Fi did not start: {refused}. Use a cable for setup.");
-        return Ok(None);
-    }
-    Err(refused)
+    Ok(Err(refused(&hostapd_said(since).await).unwrap_or_else(|| "it did not come up".into())))
 }
 
 /// Lets the LAN bridge send back out of `iface` ([`hairpin`]). Without it the devices on that network
@@ -588,6 +832,9 @@ mod tests {
     fn capable() -> Radio {
         Radio {
             interface: "wlan0".into(),
+            phy: "phy0".into(),
+            on_five: false,
+            own_rules: false,
             address: "020000ba5412".into(),
             pair: true,
             survey: true,
@@ -611,14 +858,14 @@ mod tests {
     #[test]
     fn setup_and_household_never_share_a_configuration() {
         let radio = capable();
-        let setup = configuration(&radio, None, None, None, false).unwrap();
+        let setup = configuration(&radio, None, None, None).unwrap();
         assert!(setup.contains("ssid=wrenway-ba5412\n"));
         assert!(setup.contains("wpa_key_mgmt=OWE"));
         assert_eq!(setup.matches("owe_transition_ifname=").count(), 2);
-        let live = configuration(&radio, Some("Den"), Some("example pass"), None, false).unwrap();
+        let live = configuration(&radio, Some("Den"), Some("example pass"), None).unwrap();
         assert!(live.contains("ssid2=44656e"));
         assert!(!live.contains("wrenway-"));
-        assert!(configuration(&radio, Some("Den"), Some("bad\npassword"), None, false).is_err());
+        assert!(configuration(&radio, Some("Den"), Some("bad\npassword"), None).is_err());
     }
     #[test]
     fn each_network_of_the_radio_keeps_its_devices_apart() {
@@ -633,13 +880,13 @@ mod tests {
             }
             parts
         };
-        let setup = networks(&configuration(&capable(), None, None, None, false).unwrap());
+        let setup = networks(&configuration(&capable(), None, None, None).unwrap());
         assert_eq!(setup.len(), 2, "the open network and its Enhanced Open one");
-        let household = networks(&configuration(&capable(), Some("Den"), Some("example pass"), None, false).unwrap());
+        let household = networks(&configuration(&capable(), Some("Den"), Some("example pass"), None).unwrap());
         assert_eq!(household.len(), 1);
-        let single = networks(&configuration(&one_network(), None, None, None, false).unwrap());
+        let single = networks(&configuration(&one_network(), None, None, None).unwrap());
         assert_eq!(single.len(), 1, "one open network");
-        let plain = networks(&configuration(&one_network(), Some("Den"), Some("example pass"), None, false).unwrap());
+        let plain = networks(&configuration(&one_network(), Some("Den"), Some("example pass"), None).unwrap());
         for network in setup.iter().chain(&household).chain(&single).chain(&plain) {
             assert!(network.lines().any(|l| l == "ap_isolate=1"), "{network}");
             assert!(network.lines().any(|l| l == "bridge=lan"), "{network}");
@@ -647,8 +894,8 @@ mod tests {
     }
     #[test]
     fn a_capable_radio_picks_its_own_channel_and_announces_fast_handover_as_before() {
-        let setup = configuration(&capable(), None, None, None, false).unwrap();
-        let household = configuration(&capable(), Some("Den"), Some("example pass"), None, false).unwrap();
+        let setup = configuration(&capable(), None, None, None).unwrap();
+        let household = configuration(&capable(), Some("Den"), Some("example pass"), None).unwrap();
         for config in [&setup, &household] {
             let lines = lines(config);
             assert!(lines.contains(&"channel=acs_survey") && lines.contains(&"acs_num_scans=1"), "{config}");
@@ -664,7 +911,7 @@ mod tests {
 
     #[test]
     fn a_radio_that_serves_one_network_serves_the_setup_wifi_as_one_open_network() {
-        let setup = configuration(&one_network(), None, None, None, false).unwrap();
+        let setup = configuration(&one_network(), None, None, None).unwrap();
         let lines = lines(&setup);
 
         assert_eq!(lines.iter().filter(|l| l.starts_with("interface=") || l.starts_with("bss=")).count(), 1);
@@ -677,17 +924,17 @@ mod tests {
     #[test]
     fn a_radio_without_a_channel_survey_runs_on_a_fixed_channel() {
         for (name, password) in [(None, None), (Some("Den"), Some("example pass"))] {
-            let config = configuration(&one_network(), name, password, None, false).unwrap();
+            let config = configuration(&one_network(), name, password, None).unwrap();
             assert!(lines(&config).contains(&"channel=6"), "{config}");
             assert!(!config.contains("acs"), "{config}");
         }
         let five = Radio { two_four: None, five: Some(Standards::default()), ..one_network() };
-        assert!(lines(&configuration(&five, None, None, None, false).unwrap()).contains(&"channel=36"));
+        assert!(lines(&configuration(&five, None, None, None).unwrap()).contains(&"channel=36"));
     }
 
     #[test]
     fn a_radio_without_fast_handover_serves_plain_wpa2() {
-        let household = configuration(&one_network(), Some("Den"), Some("example pass"), None, false).unwrap();
+        let household = configuration(&one_network(), Some("Den"), Some("example pass"), None).unwrap();
         let lines = lines(&household);
 
         assert!(lines.contains(&"wpa_key_mgmt=WPA-PSK") && lines.contains(&"wpa=2"), "{household}");
@@ -697,24 +944,27 @@ mod tests {
         }
         // Fast handover goes with the driver, not with how many networks the radio serves.
         let pair_without = Radio { fast_handover: false, ..capable() };
-        assert!(
-            !configuration(&pair_without, Some("Den"), Some("example pass"), None, false).unwrap().contains("FT-PSK")
-        );
+        assert!(!configuration(&pair_without, Some("Den"), Some("example pass"), None).unwrap().contains("FT-PSK"));
         let one_with = Radio { fast_handover: true, ..one_network() };
-        assert!(configuration(&one_with, Some("Den"), Some("example pass"), None, false).unwrap().contains("FT-PSK"));
+        assert!(configuration(&one_with, Some("Den"), Some("example pass"), None).unwrap().contains("FT-PSK"));
     }
 
     #[test]
-    fn fast_handover_is_left_out_on_brcmfmac_alone() {
-        assert!(!fast_handover(Some("brcmfmac")));
-        assert!(fast_handover(Some("ath9k")));
-        assert!(fast_handover(Some("mt7921e")));
-        assert!(fast_handover(None));
+    fn a_radio_whose_firmware_takes_the_devices_in_is_told_by_its_driver() {
+        for own in ["brcmfmac", "mwifiex_pcie", "mwifiex_usb", "ath6kl_sdio", "rtl8723bs"] {
+            assert!(!hostapd_runs_it_all(Some(own)), "{own}");
+        }
+        for driver in ["ath9k", "mt7921e", "iwlwifi", "rtw89_8852be", "brcmsmac"] {
+            assert!(hostapd_runs_it_all(Some(driver)), "{driver}");
+        }
+        assert!(hostapd_runs_it_all(None));
     }
 
     #[test]
     fn a_radio_surveys_its_channels_when_its_survey_dump_lists_any() {
         assert!(!surveys(""), "a Raspberry Pi's lists none");
+        let intel = "Survey data from wlan0\n\tchannel active time:\t\t4011 ms\n\tchannel receive time:\t\t37 ms\n";
+        assert!(!surveys(intel), "times of no channel");
         let dump =
             "Survey data from wlan0\n\tfrequency:\t\t\t2412 MHz\nSurvey data from wlan0\n\tfrequency:\t\t\t2417 MHz\n";
         assert!(surveys(dump), "measured yet or not");
@@ -732,15 +982,14 @@ mod tests {
         let legacy = "Wiphy phy1\n\tBand 1:\n\t\tBitrates (non-HT):\n\t\t\t* 1.0 Mbps\n\t\tFrequencies:\n\t\t\t* 2412 MHz [1] (20.0 dBm)\n";
         assert_eq!(standards(legacy, 'g'), Some(Standards::default()));
         let config =
-            configuration(&Radio { two_four: Some(Standards::default()), ..capable() }, None, None, None, false)
-                .unwrap();
+            configuration(&Radio { two_four: Some(Standards::default()), ..capable() }, None, None, None).unwrap();
         assert!(!config.contains("ieee80211n") && !config.contains("ieee80211ac"), "{config}");
     }
 
     #[test]
     fn on_5_ghz_a_radio_with_vht_is_80_mhz_wide() {
         let fixed = Radio { two_four: None, five: standards(PI5, 'a'), ..one_network() };
-        let config = configuration(&fixed, Some("Den"), Some("example pass"), None, false).unwrap();
+        let config = configuration(&fixed, Some("Den"), Some("example pass"), None).unwrap();
         let lines = lines(&config);
         for line in
             ["hw_mode=a", "channel=36", "ieee80211n=1", "ieee80211ac=1", "ht_capab=[HT40+]", "vht_oper_chwidth=1"]
@@ -749,7 +998,7 @@ mod tests {
         }
         assert!(lines.contains(&"vht_oper_centr_freq_seg0_idx=42"), "around channel 42: {config}");
         // Where it picks its channel itself, it picks the centre too.
-        let surveying = configuration(&Radio { survey: true, ..fixed }, None, None, None, false).unwrap();
+        let surveying = configuration(&Radio { survey: true, ..fixed }, None, None, None).unwrap();
         assert!(surveying.contains("vht_oper_chwidth=1") && !surveying.contains("seg0"), "{surveying}");
     }
 
@@ -758,10 +1007,77 @@ mod tests {
         Radio { two_four: standards(PI5, 'g'), five: standards(PI5, 'a'), ..one_network() }
     }
 
+    /// `radio` where it may serve on 5 GHz.
+    fn on_five(radio: Radio) -> Radio {
+        Radio { on_five: true, ..radio }
+    }
+
+    #[test]
+    fn a_radio_asked_plainly_serves_one_network_on_a_fixed_channel_on_2_4_ghz() {
+        let all = Radio { five: standards(PI5, 'a'), ..on_five(capable()) };
+        for (name, password) in [(None, None), (Some("Den"), Some("example pass"))] {
+            let config = configuration(&all.plainly(), name, password, Some("NZ")).unwrap();
+            let lines = lines(&config);
+            assert!(lines.contains(&"hw_mode=g") && lines.contains(&"channel=6"), "{config}");
+            for none in ["owe", "acs", "FT-PSK", "ieee80211ac", "HT40"] {
+                assert!(!config.contains(none), "{none}: {config}");
+            }
+        }
+        let five_only = Radio { two_four: None, ..all };
+        let config = configuration(&five_only.plainly(), Some("Den"), Some("example pass"), None).unwrap();
+        assert!(lines(&config).contains(&"channel=36") && !config.contains("HT40"), "{config}");
+        assert_eq!(five_only.plainly().plainly(), five_only.plainly());
+    }
+
+    #[test]
+    fn what_a_radio_was_found_to_serve_reads_back_as_it_was_kept() {
+        for fit in [Fit::plain(None), Fit::plain(Some("NZ")), Fit::Unusable] {
+            assert_eq!(Fit::read(&fit.written()), Some(fit));
+        }
+        assert_eq!(Fit::read(""), None);
+    }
+
+    #[test]
+    fn a_radio_that_may_only_listen_on_5_ghz_doesnt_serve_on_it() {
+        let listing = |after: &str| {
+            ["5180.0 MHz [36]", "5200.0 MHz [40]", "5220.0 MHz [44]", "5240.0 MHz [48]"]
+                .map(|channel| format!("\t\t\t* {channel} {after}\n"))
+                .concat()
+        };
+        assert!(may_serve_on_five(&listing("(22.0 dBm)")));
+        assert!(may_serve_on_five(&listing("(22.0 dBm)").replace(".0 MHz", " MHz")), "as iw printed it before");
+        // As one of Intel's lists them.
+        assert!(!may_serve_on_five(&listing("(22.0 dBm) (no IR)")));
+        assert!(!may_serve_on_five(&listing("(22.0 dBm) (no IR, radar detection)")));
+        assert!(!may_serve_on_five(&listing("(20.0 dBm) (radar detection)")));
+        assert!(!may_serve_on_five(&listing("(disabled)")));
+        assert!(!may_serve_on_five("\t\t\t* 5180.0 MHz [36] (22.0 dBm)\n"), "80 MHz takes all four");
+        assert!(!may_serve_on_five(""));
+    }
+
+    #[test]
+    fn a_radio_with_rules_of_its_own_is_told_no_country() {
+        let reg = "global\ncountry NZ: DFS-UNSET\n\t(2402 - 2482 @ 40), (N/A, 36), (N/A)\n\nphy#1 (self-managed)\ncountry 00: DFS-UNSET\n\nphy#2\ncountry NZ: DFS-UNSET\n";
+        assert!(own_rules(reg, "phy1"));
+        assert!(!own_rules(reg, "phy0") && !own_rules(reg, "phy2") && !own_rules(reg, "phy11"));
+
+        let intel = Radio { own_rules: true, ..one_network() };
+        let config = configuration(&intel, Some("Den"), Some("example pass"), Some("NZ")).unwrap();
+        assert!(!config.contains("country_code") && !config.contains("ieee80211d"), "{config}");
+        assert!(configuration(&intel, Some("Den"), Some("example pass"), Some("nz")).is_err());
+    }
+
+    #[test]
+    fn a_card_serves_a_wifi_when_it_lists_access_point_as_a_mode_of_its_own() {
+        assert!(serves(PI5));
+        assert!(!serves("\tSupported interface modes:\n\t\t * managed\n\t\t * AP/VLAN\n\t\t * monitor\n"));
+        assert!(!serves(""));
+    }
+
     #[test]
     fn without_a_country_a_radio_with_5_ghz_stays_on_2_4_ghz_on_a_channel_every_country_allows() {
         for (name, password) in [(None, None), (Some("Den"), Some("example pass"))] {
-            let config = configuration(&pi5(), name, password, None, false).unwrap();
+            let config = configuration(&pi5(), name, password, None).unwrap();
             let lines = lines(&config);
             assert!(lines.contains(&"hw_mode=g") && lines.contains(&"channel=6"), "{config}");
             assert!(!config.contains("country_code") && !config.contains("ieee80211d"), "{config}");
@@ -771,7 +1087,7 @@ mod tests {
 
     #[test]
     fn with_a_country_a_radio_with_5_ghz_serves_on_channel_36_by_its_rules() {
-        let config = configuration(&pi5(), Some("Den"), Some("example pass"), Some("NZ"), true).unwrap();
+        let config = configuration(&on_five(pi5()), Some("Den"), Some("example pass"), Some("NZ")).unwrap();
         let lines = lines(&config);
         for line in ["country_code=NZ", "ieee80211d=1", "hw_mode=a", "channel=36", "ieee80211ac=1"] {
             assert!(lines.contains(&line), "{line}: {config}");
@@ -779,7 +1095,7 @@ mod tests {
         assert!(lines.contains(&"vht_oper_centr_freq_seg0_idx=42"), "channels 36 to 48: {config}");
         // One that picks its own channel picks none that needs radar detection.
         let surveying = Radio { five: standards(PI5, 'a'), ..capable() };
-        let config = configuration(&surveying, Some("Den"), Some("example pass"), Some("CL"), true).unwrap();
+        let config = configuration(&on_five(surveying), Some("Den"), Some("example pass"), Some("CL")).unwrap();
         let lines = self::lines(&config);
         for line in ["country_code=CL", "hw_mode=a", "channel=acs_survey", "acs_exclude_dfs=1"] {
             assert!(lines.contains(&line), "{line}: {config}");
@@ -788,7 +1104,7 @@ mod tests {
 
     #[test]
     fn with_a_country_that_allows_no_5_ghz_without_radar_the_radio_stays_on_2_4_ghz_by_its_rules() {
-        let config = configuration(&pi5(), Some("Den"), Some("example pass"), Some("KE"), false).unwrap();
+        let config = configuration(&pi5(), Some("Den"), Some("example pass"), Some("KE")).unwrap();
         let lines = lines(&config);
         for line in ["country_code=KE", "ieee80211d=1", "hw_mode=g", "channel=6"] {
             assert!(lines.contains(&line), "{line}: {config}");
@@ -798,15 +1114,15 @@ mod tests {
     #[test]
     fn with_a_country_a_radio_without_5_ghz_stays_on_2_4_ghz_by_its_rules() {
         for radio in [capable(), one_network()] {
-            let config = configuration(&radio, Some("Den"), Some("example pass"), Some("JP"), true).unwrap();
+            let config = configuration(&radio, Some("Den"), Some("example pass"), Some("JP")).unwrap();
             let lines = lines(&config);
             assert!(lines.contains(&"country_code=JP") && lines.contains(&"hw_mode=g"), "{config}");
             assert!(!config.contains("acs_exclude_dfs") && !config.contains("ieee80211ac"), "{config}");
         }
         // One with 5 GHz alone stays there, with a country or without.
         let five_only = Radio { two_four: None, five: standards(PI5, 'a'), ..one_network() };
-        for (country, five) in [(None, false), (Some("JP"), true)] {
-            let config = configuration(&five_only, Some("Den"), Some("example pass"), country, five).unwrap();
+        for (country, radio) in [(None, five_only.clone()), (Some("JP"), on_five(five_only))] {
+            let config = configuration(&radio, Some("Den"), Some("example pass"), country).unwrap();
             assert!(lines(&config).contains(&"hw_mode=a"), "{config}");
         }
     }
@@ -816,7 +1132,7 @@ mod tests {
         assert!(country_code("NZ") && country_code("CL"));
         for country in ["nz", "N", "NZL", "N\n", "1Z", "ÅZ"] {
             assert!(!country_code(country), "{country:?}");
-            assert!(configuration(&pi5(), Some("Den"), Some("example pass"), Some(country), false).is_err());
+            assert!(configuration(&pi5(), Some("Den"), Some("example pass"), Some(country)).is_err());
         }
     }
 

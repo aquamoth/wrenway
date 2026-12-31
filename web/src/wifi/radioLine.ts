@@ -14,6 +14,9 @@ export function builtInLine(radio: Pick<Schemas['BuiltInRadio'], 'one_network' |
   return `Built-in Wi-Fi ${network}${radio && !radio.fast_handover ? ', without fast roaming' : ''}.`
 }
 
+/** What the router's page and the Wi-Fi's say on a box whose Wi-Fi card can't serve a Wi-Fi (#504). */
+export const UNUSABLE = "This router's Wi-Fi card can't serve a Wi-Fi. Use an access point."
+
 export function radioLine(radio: Pick<Schemas['RadioStatus'], 'current' | 'failure'>): RadioLine {
   if (radio.current) return { tone: 'running', text: 'Shared Wi-Fi running.' }
   if (radio.failure) return { tone: 'failed', text: `Couldn't update the Wi-Fi: ${/[.!?]$/.test(radio.failure) ? radio.failure : `${radio.failure}.`}` }

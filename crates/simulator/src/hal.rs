@@ -33,7 +33,8 @@ impl Hal for SimHal {
         println!("core connected");
         let radio = self.world.radio();
         Ok(Handshake {
-            radio: radio != Radio::None,
+            radio: radio.serves(),
+            radio_unusable: radio == Radio::Unusable,
             setup_radio: radio == Radio::Pair,
             fast_handover: radio == Radio::Pair,
             channel_survey: radio == Radio::Pair,
@@ -73,13 +74,17 @@ impl Hal for SimHal {
         _password: Option<String>,
         country: Option<String>,
         on_screen: bool,
+        on_router: bool,
     ) -> Result<(), HalError> {
         match (&name, self.world.radio()) {
+            (Some(name), _) if !on_router => {
+                println!("core handed Wi-Fi: the household's, {name:?}, off in the router")
+            }
             (Some(name), _) => println!("core handed Wi-Fi: the household's, {name:?}, country {country:?}"),
             (None, Radio::Pair) => println!("core handed Wi-Fi: the setup Wi-Fi, the Enhanced Open pair"),
             (None, _) => println!("core handed Wi-Fi: the setup Wi-Fi, one open network"),
         }
-        self.world.handed_wifi(name, country, on_screen);
+        self.world.handed_wifi(name, country, on_screen, on_router);
         Ok(())
     }
 
@@ -407,10 +412,12 @@ mod tests {
         let says = async |radio| {
             hal.world.set_radio(radio);
             let h = hal.handshake().await.unwrap();
+            assert_eq!(h.radio_unusable, radio == Radio::Unusable);
             (h.radio, h.setup_radio, h.fast_handover, h.channel_survey)
         };
 
         assert_eq!(says(Radio::None).await, (false, false, false, false));
+        assert_eq!(says(Radio::Unusable).await, (false, false, false, false));
         assert_eq!(says(Radio::Pair).await, (true, true, true, true));
         assert_eq!(says(Radio::OneNetwork).await, (true, false, false, false), "one network, as a Raspberry Pi's")
     }
@@ -421,16 +428,19 @@ mod tests {
         hal.world.set_radio(Radio::OneNetwork);
         assert_eq!(hal.world.areas().wifi, None);
 
-        hal.apply_wifi(None, None, None, true).await.unwrap();
-        let setup = crate::world::HandedWifi { name: None, country: None, on_screen: true };
+        hal.apply_wifi(None, None, None, true, true).await.unwrap();
+        let setup = crate::world::HandedWifi { name: None, country: None, on_screen: true, on_router: true };
         assert_eq!(hal.world.areas().wifi, Some(setup), "the setup Wi-Fi");
 
-        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), None, true).await.unwrap();
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), None, true, true).await.unwrap();
         assert_eq!(hal.world.areas().wifi.unwrap().name.as_deref(), Some("Attic Loft"));
 
-        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), Some("CA".into()), false).await.unwrap();
+        hal.apply_wifi(Some("Attic Loft".into()), Some("a password".into()), Some("CA".into()), false, false)
+            .await
+            .unwrap();
         assert_eq!(hal.world.areas().wifi.unwrap().country.as_deref(), Some("CA"), "the country it follows");
         assert!(!hal.world.areas().wifi.unwrap().on_screen, "off the screen");
+        assert!(!hal.world.areas().wifi.unwrap().on_router, "off in the router");
 
         hal.world.booted();
         assert_eq!(hal.world.areas().wifi, None, "a fresh HAL has been handed nothing");

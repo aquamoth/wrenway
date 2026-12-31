@@ -14,7 +14,7 @@ pub struct Wifi {
 /// What the appliance knows about the Wi-Fi. Only the appliance writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 pub struct WifiStatus {
-    /// The appliance if it has a radio, followed by trusted access points outside the Black hole
+    /// The appliance if it has a radio that isn't turned off (`on_router`), followed by trusted access points outside the Black hole
     /// in discovery order. Check each access point's adoption status for managed radio progress.
     pub access_points: Vec<InfrastructureId>,
     /// What the box's own radio can do, on a box with one; null on one without.

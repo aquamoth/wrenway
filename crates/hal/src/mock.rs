@@ -57,8 +57,8 @@ pub enum Call {
     HeardNow,
     ApplyNetworks(Networks),
     /// The Wi-Fi handed to the box's own radio: the household's name (none for the setup Wi-Fi), and
-    /// the country it was handed with, and whether the screen shows it.
-    ApplyWifi(Option<String>, Option<String>, bool),
+    /// the country it was handed with, whether the screen shows it, and whether the radio serves it.
+    ApplyWifi(Option<String>, Option<String>, bool, bool),
     ApplyReachability(Reachability),
     ApplyRateLimits(RateLimits),
     ApplyDhcp(Dhcp),
@@ -153,6 +153,8 @@ struct Inner {
     /// Whether the box has a radio of its own that can be an access point, and whether that radio can
     /// serve the setup Wi-Fi's two networks at once, as the handshake says.
     radio: (bool, bool),
+    /// Whether the box has a Wi-Fi card that can't serve a Wi-Fi, as the handshake says.
+    radio_unusable: bool,
     /// What the radio says when it refuses the household's Wi-Fi, while it does
     /// ([`MockHal::set_refusing_wifi`]).
     refusing_wifi: Option<String>,
@@ -213,6 +215,7 @@ impl MockHal {
                 device_counters: vec![],
                 server_counters: vec![],
                 radio: (false, false),
+                radio_unusable: false,
                 refusing_wifi: None,
                 box_id: MOCK_BOX.into(),
                 model: MOCK_MODEL.into(),
@@ -269,6 +272,11 @@ impl MockHal {
     /// Raspberry Pi's is `(true, false)`: one network at a time, with neither.
     pub fn set_radio(&self, radio: bool, setup_radio: bool) {
         self.lock().radio = (radio, setup_radio);
+    }
+
+    /// Whether the box has a Wi-Fi card that can't serve a Wi-Fi, as the handshake says from now on.
+    pub fn set_radio_unusable(&self, unusable: bool) {
+        self.lock().radio_unusable = unusable;
     }
 
     /// Makes the radio refuse the household's Wi-Fi from now on, saying `refused`, or take it again
@@ -512,7 +520,7 @@ impl MockHal {
     /// none for the setup Wi-Fi, and for the household's before the owner answered it.
     pub fn wifi_country(&self) -> Option<Option<String>> {
         self.lock().calls.iter().rev().find_map(|c| match c {
-            Call::ApplyWifi(_, country, _) => Some(country.clone()),
+            Call::ApplyWifi(_, country, ..) => Some(country.clone()),
             _ => None,
         })
     }
@@ -521,7 +529,15 @@ impl MockHal {
     /// handed any.
     pub fn wifi_on_screen(&self) -> Option<bool> {
         self.lock().calls.iter().rev().find_map(|c| match c {
-            Call::ApplyWifi(.., on_screen) => Some(*on_screen),
+            Call::ApplyWifi(_, _, on_screen, _) => Some(*on_screen),
+            _ => None,
+        })
+    }
+
+    /// Whether the box's own radio is to serve the Wi-Fi the core last handed it, if it handed any.
+    pub fn wifi_on_router(&self) -> Option<bool> {
+        self.lock().calls.iter().rev().find_map(|c| match c {
+            Call::ApplyWifi(.., on_router) => Some(*on_router),
             _ => None,
         })
     }
@@ -616,6 +632,7 @@ impl Hal for MockHal {
         inner.calls.push(Call::Handshake);
         Ok(Handshake {
             radio: inner.radio.0,
+            radio_unusable: inner.radio_unusable,
             setup_radio: inner.radio.1,
             fast_handover: inner.radio.0 && inner.radio.1,
             channel_survey: inner.radio.0 && inner.radio.1,
@@ -661,9 +678,10 @@ impl Hal for MockHal {
         _password: Option<String>,
         country: Option<String>,
         on_screen: bool,
+        on_router: bool,
     ) -> Result<(), HalError> {
-        let refused = name.as_ref().and_then(|_| self.lock().refusing_wifi.clone());
-        self.applied(Call::ApplyWifi(name, country, on_screen))?;
+        let refused = name.as_ref().filter(|_| on_router).and_then(|_| self.lock().refusing_wifi.clone());
+        self.applied(Call::ApplyWifi(name, country, on_screen, on_router))?;
         refused.map_or(Ok(()), |refused| Err(HalError::Failed(refused)))
     }
 

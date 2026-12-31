@@ -114,7 +114,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 60;
+pub const CONTRACT_VERSION: u32 = 61;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -127,6 +127,10 @@ pub struct Handshake {
     // and the household's from then on.
     #[serde(default)]
     pub radio: bool,
+    // The box has a Wi-Fi card, but none that serves a Wi-Fi (#504): it only joins others', or it doesn't
+    // start. Never with `radio`.
+    #[serde(default)]
+    pub radio_unusable: bool,
     // That radio serves two networks at once, so the setup Wi-Fi is the Enhanced Open transition
     // pair. One that serves a single network serves the setup Wi-Fi as one open network.
     #[serde(default)]
@@ -232,12 +236,16 @@ pub trait Hal: Send + Sync {
     /// so the core hands it on a box with no radio of its own too, for the screen alone, and the
     /// refusal that brings is no fault; the setup Wi-Fi's, open, while the radio serves it. Without,
     /// the screen shows neither.
+    ///
+    /// Without `on_router` the radio serves nothing (#504), and the household's Wi-Fi is for the screen
+    /// alone, which is no fault. The setup Wi-Fi always comes with it.
     async fn apply_wifi(
         &self,
         _name: Option<String>,
         _password: Option<String>,
         _country: Option<String>,
         _on_screen: bool,
+        _on_router: bool,
     ) -> Result<(), HalError> {
         Ok(())
     }

@@ -59,7 +59,8 @@ import { HubDisc } from '../pages/network/art'
 import { itemNode } from '../pages/network/tree'
 import { INTERNET } from '../speed/line'
 import { SpeedSection } from '../speed/Speed'
-import { radioLine } from '../wifi/radioLine'
+import { radioLine, UNUSABLE } from '../wifi/radioLine'
+import { useSystem } from '../system/install'
 import { Adopt, Adopting } from './Adopt'
 import { CheckSettings } from './CheckSettings'
 import { DetailList, Details } from './Details'
@@ -202,6 +203,7 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
     if (onSettings) setTimeout(onSettings, SLIDE_AWAY)
   }
   const inferred = item.spec.kind === 'inferred_switch'
+  const unusable = useSystem()?.wifi_unusable && item.spec.kind === 'appliance'
   const rows: [string, ReactNode][] = []
   if (inferred) rows.push(['Setup', 'Not managed'], ['Model', 'An unmanaged switch, or virtual machines'])
   else if (item.status.ip_address) rows.push(['Address', <Address address={item.status.ip_address} />])
@@ -215,6 +217,7 @@ function WorkedOutSheet({ item, open, onClose, onSettings, port, follow }: Sheet
       <ItemAnomalies item={item} />
       {!hasPanel(item) && <ItemLinks item={item} follow={follow} />}
       {rows.length > 0 && <DetailList rows={rows} />}
+      {unusable && <p className="mt-4 px-1 text-sm text-slate-600">{UNUSABLE}</p>}
       {item.spec.kind === 'appliance' && <SpeedSection id={INTERNET} title="Internet speed" />}
       {onSettings && (
         <button type="button" onClick={settings} className="mt-6 flex min-h-14 w-full items-center gap-3 rounded-2xl bg-white px-4 text-left shadow-sm active:bg-slate-50">
