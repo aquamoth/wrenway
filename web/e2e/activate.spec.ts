@@ -21,9 +21,9 @@ async function toReady(page: Page, password?: string) {
 
 /** Chooses port `port` as the internet port on the Ready page, which asks for one while the router has found none (#488). */
 async function choosePort(page: Page, port: number) {
-  const ports = page.getByRole('radiogroup', { name: 'Choose the port for the internet cable.' })
-  await ports.getByRole('radio', { name: `Port ${port}` }).click()
-  await expect(ports.getByRole('radio', { name: `Port ${port}` })).toBeChecked()
+  const ports = page.getByRole('group', { name: 'Choose the port for the internet cable.' })
+  await ports.getByRole('checkbox', { name: `Port ${port}` }).click()
+  await expect(ports.getByRole('checkbox', { name: `Port ${port}` })).toBeChecked()
 }
 
 /** The warning card at the top of Ready that says what to do before Activate (#318, #319). */

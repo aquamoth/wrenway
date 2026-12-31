@@ -76,7 +76,7 @@ impl Phones {
         self.0.values().filter(|phone| phone.lease.is_some()).map(Phone::upstream).collect()
     }
 
-    /// Every phone plugged in now, as the HAL tells it.
+    /// Every phone plugged in now, in the order of their numbers, as the HAL tells it.
     pub fn connections(&self) -> MobileConnections {
         let told = |(name, phone): (&String, &Phone)| {
             let how = phone.plugged_in.as_ref()?;
@@ -88,7 +88,9 @@ impl Phones {
                 home_address: how.at_home.clone().filter(|_| phone.seen_at_home),
             })
         };
-        MobileConnections { connections: self.0.iter().filter_map(told).collect() }
+        let mut connections: Vec<MobileConnection> = self.0.iter().filter_map(told).collect();
+        connections.sort_by_key(|c| c.number);
+        MobileConnections { connections }
     }
 
     /// The numbers of those plugged in and sharing their internet.
@@ -109,6 +111,16 @@ mod tests {
 
     fn at(second: i64) -> Timestamp {
         Timestamp::from_second(second).unwrap()
+    }
+
+    #[test]
+    fn phones_are_told_in_the_order_they_were_plugged_in() {
+        let mut phones = Phones::default();
+        for name in ["Pixel 7a", "Fairphone 5"] {
+            phones.plug(name, Some(PluggedIn::default()));
+        }
+        let told: Vec<u32> = phones.connections().connections.iter().map(|c| c.number).collect();
+        assert_eq!(told, [101, 102]);
     }
 
     #[test]

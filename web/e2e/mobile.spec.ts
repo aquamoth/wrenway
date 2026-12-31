@@ -201,6 +201,63 @@ test('a home with no internet cable is set up on a phone, and every port is its 
   await expect(card(page)).toContainText('Plug in the mobile modem')
 })
 
+test('several phones on the router’s USB are one choice, each on the map, and the choice stays once they are unplugged', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await testbed.sim('internet', '1', 'down')
+  await testbed.sim('phone', 'Pixel 7a', '--shares')
+  await testbed.sim('phone', 'Galaxy S24')
+  await testbed.sim('phone', 'Fairphone 5', '--shares')
+  const page = await testbed.phone({ signedIn: true })
+  await page.goto('/')
+  await tab(page, 'Network').click()
+  await expect(onMap(page, 'Pixel 7a In use')).toBeVisible()
+  await expect(onMap(page, 'Fairphone 5 Waiting')).toBeVisible()
+  await expect(onMap(page, 'Galaxy S24 Not sharing')).toBeVisible()
+  await expect(usb(page)).toHaveCount(3)
+  await expect(globes(page), 'the cable’s and those of the two that share').toHaveCount(3)
+  await expect(lines(page, GREEN)).toHaveCount(1)
+  await page.screenshot({ path: test.info().outputPath('several-map.png') })
+
+  const internet = page.getByRole('dialog', { name: 'Internet' })
+  await onMap(page, 'Internet').click()
+  await expect(modem(page)).toHaveCount(1)
+  await expect(modem(page)).toHaveAccessibleDescription('Internet 2, in use')
+  await expect(internet).toContainText('Pixel 7a · Connected')
+
+  // The one in use loses its own internet: the next takes over.
+  await testbed.sim('phone', 'Pixel 7a', '--shares', '--no-internet')
+  await expect(internet).toContainText('Fairphone 5 · Connected')
+  await expect(modem(page)).toHaveAccessibleDescription('Internet 2, in use')
+
+  // Mobile alone: the phone in use is the Internet, and the others stay on the map.
+  const port = internet.getByRole('checkbox', { name: 'Port 1' })
+  await port.click()
+  await expect(port).not.toBeChecked()
+  await expect(modem(page)).toHaveAccessibleDescription('Internet, in use')
+  await page.screenshot({ path: test.info().outputPath('several-sheet.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await expect(internet).toBeHidden()
+  await expect(onMap(page, 'Internet Fairphone 5')).toBeVisible()
+  await expect(map(page).getByRole('button', { name: /^(Pixel 7a|Galaxy S24) / })).toHaveCount(2)
+  await expect(usb(page)).toHaveCount(3)
+  await page.screenshot({ path: test.info().outputPath('several-alone.png') })
+
+  // Unplugged, all of them: Mobile is still there, on, and can be turned off.
+  for (const phone of ['Pixel 7a', 'Galaxy S24', 'Fairphone 5']) await testbed.sim('phone', phone, '--unplug')
+  await expect(usb(page)).toHaveCount(0)
+  await onMap(page, 'Internet').click()
+  await expect(modem(page)).toBeChecked()
+  await expect(modem(page)).toHaveAccessibleDescription('Internet')
+  await port.click()
+  await expect(port).toBeChecked()
+  await expect(modem(page)).toHaveAccessibleDescription('Internet 2')
+  await modem(page).click()
+  await expect(modem(page)).not.toBeChecked()
+  await expect(modem(page)).toBeVisible()
+})
+
 test('Ready offers mobile internet beside the ports, before a phone is plugged in', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('lease', TABLET, '--hostname', 'tablet', '--port', '2')
