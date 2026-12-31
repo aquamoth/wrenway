@@ -72,7 +72,7 @@ test('the WAN row names its port, and shows its address and upstream gateway onl
 
   // Without a lease the details are empty, and the box's ports are there to choose the WAN from.
   await wan.click()
-  await expect(sheet.getByRole('radio')).toHaveText(['1', '2', '3', '4'])
+  await expect(sheet.getByRole('radio')).toHaveText(['1', '2', '3', '4', 'Use a 4G modem'])
   await expect(sheet.getByRole('radio', { checked: true })).toHaveCount(0)
   await expect(sheet.getByText('—')).toHaveCount(2)
   await page.keyboard.press('Escape')
