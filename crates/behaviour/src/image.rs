@@ -159,11 +159,15 @@ fn arch() -> &'static str {
     }
 }
 
+/// Where CI keeps the lab's OpenWrt images (`crates/behaviour/openwrt/publish`, #513), before `-<build>:<hash>`.
+const REGISTRY: &str = "ghcr.io/aquamoth/wrenway-openwrt";
+
 /// The lab's OpenWrt images (#209), each built from `crates/behaviour/openwrt/Containerfile` with
 /// `build` as its `BUILD`: `switch`, OpenWrt's x86-64 root filesystem made into its switch build, or
 /// `router`, that root filesystem kept whole, OpenWrt's router build, as an access point runs it
-/// (#316), or `switch-reader`, the switch build with the packages an adopted one gets (#214). Each is tagged by a hash of that file, so it is built once and kept, and built again only
-/// when the file changes. The first build downloads OpenWrt's image; podman keeps it.
+/// (#316), or `switch-reader`, the switch build with the packages an adopted one gets (#214). Each is
+/// tagged by a hash of that file, and podman keeps it. The first time it is fetched from the registry
+/// ([`REGISTRY`]), and built here only when it isn't there, as while the file is being changed.
 pub(crate) fn openwrt(root: &Path, build: &str) -> Result<String, String> {
     let dir = root.join("crates/behaviour/openwrt");
     let recipe = read(&dir.join("Containerfile"))?;
@@ -172,6 +176,11 @@ pub(crate) fn openwrt(root: &Path, build: &str) -> Result<String, String> {
     let tag = format!("localhost/wrenway-openwrt-{build}:{hex}");
     if podman(&["image", "exists", &tag]).is_ok() {
         return Ok(tag);
+    }
+    let kept = format!("{REGISTRY}-{build}:{hex}");
+    match podman(&["pull", "--quiet", &kept]).and_then(|_| podman(&["tag", &kept, &tag])) {
+        Ok(_) => return Ok(tag),
+        Err(e) => eprintln!("behaviour: {kept} can't be fetched, so it is built here: {e}"),
     }
     let built = crate::podman::command()
         .args(["build", "--quiet", "--build-arg", &format!("BUILD={build}"), "--tag", &tag])
@@ -244,6 +253,13 @@ mod tests {
                     \x20       not-a-package\n";
 
         assert_eq!(packages(conf), ["systemd", "dnsmasq-base", "unbound", "nftables"]);
+    }
+
+    #[test]
+    fn the_openwrt_images_are_kept_where_the_suite_fetches_them() {
+        let publish = include_str!("../openwrt/publish");
+
+        assert!(publish.contains(&format!("image={REGISTRY}-$build:$hash\n")));
     }
 
     #[test]
