@@ -69,6 +69,10 @@ pub const MAIN_FIRST: u32 = 1000;
 /// The one rule that picks the WAN: its lease's table, right after [`MAIN_FIRST`].
 pub const WAN_PICK: u32 = 1001;
 
+/// The rule for what stays on the line the box is leaving, by its mark ([`nftables::LEAVING_MARK`]):
+/// that line's table, before every other rule. Only what goes to the internet has the mark.
+pub const LEAVING: u32 = 999;
+
 /// The rule for the box's own sockets bound to port N's interface is `BOUND + N`: it looks up that
 /// port's table, so the internet check over a port that isn't the WAN goes out through the port's
 /// own lease. Without it the kernel would take every address as on the port's link.
@@ -105,6 +109,10 @@ pub struct Desired {
     /// Neighbour reachable time on the LAN side in milliseconds; `None` uses
     /// [`crate::presence::REACHABLE_FOR_MS`]. Only overridden by the behaviour suite.
     pub reachable_for_ms: Option<u32>,
+    /// The box's address on each line, by its number, as last leased.
+    pub leased: BTreeMap<u32, Ipv4Addr>,
+    /// The box's addresses on the lines it has just left ([`nftables::Lines::left`]).
+    pub left: Vec<Ipv4Addr>,
     /// Optional DHCP T1 renewal and T2 rebinding times in seconds; `None` leaves them to dnsmasq.
     /// Only overridden by the behaviour suite.
     pub dhcp_t1_t2: Option<(u32, u32)>,
@@ -162,19 +170,20 @@ pub struct Bridge {
 
 /// A routing rule: from any source, at `priority`, look up `table`, ignoring routes whose prefix
 /// is no longer than `suppress_prefixlength` when it is set. With `oif`, it matches only the box's
-/// own sockets bound to that interface.
+/// own sockets bound to that interface; with `mark`, only packets with that bit among their marks.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rule {
     pub priority: u32,
     pub table: u32,
     pub suppress_prefixlength: Option<u8>,
     pub oif: Option<String>,
+    pub mark: Option<u32>,
 }
 
 impl Rule {
     /// From any source, at `priority`, look up `table`.
     pub fn lookup(priority: u32, table: u32) -> Self {
-        Rule { priority, table, suppress_prefixlength: None, oif: None }
+        Rule { priority, table, suppress_prefixlength: None, oif: None, mark: None }
     }
 }
 
@@ -184,6 +193,9 @@ impl std::fmt::Display for Rule {
         write!(f, "priority {}: ", self.priority)?;
         if let Some(oif) = &self.oif {
             write!(f, "oif {oif} ")?;
+        }
+        if let Some(mark) = self.mark {
+            write!(f, "fwmark {mark:#x}/{mark:#x} ")?;
         }
         write!(f, "lookup {}", self.table)?;
         match self.suppress_prefixlength {
@@ -312,7 +324,8 @@ pub fn group_vlans(networks: &Networks) -> Result<Vec<(String, networkd::Vlan)>,
     Ok(vlans)
 }
 
-/// The OS configuration for `desired`, on a box with these `ports`. Refuses a networks area whose
+/// The OS configuration for `desired`, on a box with these `ports`, the phones plugged into it since the
+/// HAL started among them ([`crate::phones`]): a phone is a port that is never served. Refuses a networks area whose
 /// LAN address isn't an IPv4 address with a prefix length from 1 to 30 ([`lan`]), or whose group
 /// subnets or VLANs the box can't carry ([`group_vlans`]).
 pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
@@ -341,6 +354,13 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
     if let Some(wan) = networks.wan {
         rules.insert(Rule::lookup(WAN_PICK, TABLES + wan));
     }
+    let leaving = networks.leaving.filter(|line| Some(*line) != networks.wan).and_then(|line| {
+        let port = ports.iter().find(|p| p.number == line)?;
+        Some((port, port.name.clone()?, *desired.leased.get(&line)?))
+    });
+    if let Some((port, ..)) = &leaving {
+        rules.insert(Rule { mark: Some(nftables::LEAVING_MARK), ..Rule::lookup(LEAVING, TABLES + port.number) });
+    }
     // By name, so a rule stays while its port's NIC is gone, and holds for the NIC when it is back.
     for port in ports.iter().filter(|p| !served(p)) {
         if let Some(interface) = &port.name {
@@ -351,14 +371,21 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         }
     }
 
-    // The WAN's interface by name, for the rules that match it by name; and the one there now, which
-    // shaping needs.
-    let wan_name = wan.and_then(|p| p.name.as_deref());
-    let wan_interface = wan.and_then(|p| p.interface.as_deref());
+    // The WAN's interface by name, for the rules that match it by name; and the ones there now, of it and
+    // of the line being left, which shaping needs.
+    let lines = nftables::Lines {
+        wan: wan.and_then(|p| p.name.clone()),
+        leaving: leaving.as_ref().map(|(_, name, address)| (name.clone(), *address)),
+        left: desired.left.clone(),
+        changes: ports.iter().any(|p| p.number >= wrenway_hal::MOBILE_FROM),
+    };
+    let lines_out: Vec<&str> =
+        wan.into_iter().chain(leaving.map(|(port, ..)| port)).filter_map(|p| p.interface.as_deref()).collect();
+    let two_lines = lines.leaving.is_some().then(|| lines.interfaces());
     let throttled = desired.rate_limits.as_ref().map(rate_limits::throttled).transpose()?;
     let firewall = match &desired.reachability {
         Some(reachability) => {
-            let mut ruleset = nftables::ruleset(wan_name, &lan_side, reachability)?;
+            let mut ruleset = nftables::ruleset(lines, &lan_side, reachability)?;
             if let Some(inet) = ruleset.tables.iter_mut().find(|t| t.family == nftables::Family::Inet) {
                 internet_off::add(inet, &lan_side, &desired.internet_off);
                 let captive = reachability.groups.iter().filter(|g| g.captive).map(|g| g.id.as_str()).collect();
@@ -380,6 +407,9 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
             ruleset.tables.push(netdev);
             if let Some(throttled) = &throttled {
                 rate_limits::firewall(&mut ruleset, throttled, &lan_side);
+                if let Some(lines) = &two_lines {
+                    rate_limits::on_both_lines(&mut ruleset, throttled, lines);
+                }
             }
             if desired.ssh {
                 ruleset.admit_ssh();
@@ -406,7 +436,7 @@ pub fn render(desired: &Desired, ports: &[Port]) -> Result<Os, String> {
         },
         rules,
         firewall,
-        shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, wan_interface, &interfaces)),
+        shaping: throttled.map(|throttled| rate_limits::shaping(&throttled, &lines_out, &interfaces)),
         dnsmasq: dnsmasq::config(&lan, &groups, &vlans, newcomers, leases, dnsmasq::Quiet::of(&desired.dhcp)),
         dnsmasq_hosts: dnsmasq::hosts(&desired.dhcp, &served_groups)?,
         sysctls: sysctls(ports, &lan_side, reachable_for_ms),
@@ -476,6 +506,7 @@ pub(crate) mod tests {
                 lan_prefix: 24,
                 groups: vec![],
                 trunks: vec![],
+                ..Networks::default()
             },
             dhcp: Dhcp { ports: served.to_vec(), ..Dhcp::default() },
             reachability: None,
@@ -485,6 +516,8 @@ pub(crate) mod tests {
             rate_limits: None,
             ssh: false,
             reachable_for_ms: None,
+            leased: BTreeMap::new(),
+            left: vec![],
             dhcp_t1_t2: None,
         }
     }
@@ -560,6 +593,56 @@ pub(crate) mod tests {
                 "priority 1103: oif wp3 lookup 103",
             ]
         );
+    }
+
+    /// The ports and a phone, as [`crate::phones::Phones::lines`] has it.
+    fn ports_and_a_phone() -> Vec<Port> {
+        let mut lines = ports();
+        lines.push(Port {
+            number: 101,
+            nic: Nic::Name("usb0".into()),
+            interface: Some("usb0".into()),
+            name: Some("usb0".into()),
+        });
+        lines
+    }
+
+    #[test]
+    fn a_phone_is_a_line_with_a_table_of_its_own_and_never_joins_the_lan() {
+        let os = render(&desired(Some(101), &[2, 3]), &ports_and_a_phone()).unwrap();
+
+        assert_eq!(
+            rules(&os)[1..],
+            ["priority 1001: lookup 201", "priority 1101: oif wp1 lookup 101", "priority 1201: oif usb0 lookup 201",]
+        );
+        assert_eq!(os.bridge.members, ["wp2".to_string(), "wp3".into()].into());
+        assert!(os.networkd.files.keys().any(|name| name.contains("port-101")), "{:?}", os.networkd.files.keys());
+    }
+
+    #[test]
+    fn what_is_open_on_the_line_being_left_goes_on_there_once_its_address_is_known() {
+        let mut desired = desired(Some(1), &[2, 3]);
+        desired.networks.leaving = Some(101);
+        let unknown = render(&desired, &ports_and_a_phone()).unwrap();
+        desired.leased = [(101, "192.0.2.150".parse().unwrap())].into();
+
+        let os = render(&desired, &ports_and_a_phone()).unwrap();
+
+        assert_eq!(rules(&os)[0], "priority 999: fwmark 0x40000/0x40000 lookup 201");
+        assert!(!rules(&unknown).iter().any(|r| r.contains("fwmark")));
+    }
+
+    #[test]
+    fn an_upload_limit_holds_on_the_line_being_left_as_on_the_one_in_use() {
+        let mut desired = Desired { rate_limits: Some(Default::default()), ..desired(Some(1), &[2, 3]) };
+        let shaped = |desired: &Desired| {
+            let shaping = render(desired, &ports_and_a_phone()).unwrap().shaping.unwrap();
+            shaping.shapers.into_iter().filter(|(_, shaper)| shaper.marked).map(|(line, _)| line).collect::<Vec<_>>()
+        };
+        assert_eq!(shaped(&desired), ["wp1"]);
+        desired.networks.leaving = Some(101);
+        desired.leased = [(101, "192.0.2.150".parse().unwrap())].into();
+        assert_eq!(shaped(&desired), ["usb0", "wp1"]);
     }
 
     #[test]

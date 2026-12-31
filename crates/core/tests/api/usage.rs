@@ -409,6 +409,16 @@ async fn the_appliances_ports_are_counted_too_and_have_a_history() {
     assert_eq!(sums_of(&core, "/api/v1/infrastructure/appliance/ports/2").await, one(carried.0, carried.1));
     assert_eq!(sums_of(&core, "/api/v1/infrastructure/appliance/ports/1").await, one(0, 0));
     assert_eq!(used(&core, "/api/v1").await, (0, 0), "a port isn't the internet");
+    let (_, wan) = core.get("/api/v1/wans/1/usage?period=day").await;
+    assert_eq!(wan["lines"], json!([]), "nor the cable's");
+
+    // The internet cable goes into it.
+    let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 2 } })).await;
+    assert_eq!(status, 200, "{wan}");
+    the_box.carry(&core, 10, &[]).await;
+    let through = |wan: &Value| wan["lines"][0]["usage"]["total"]["received_bytes"].as_u64() > Some(0);
+    let wan = core.get_until("/api/v1/wans/1/usage?period=day", through).await;
+    assert_eq!((&wan["lines"][0]["id"], &wan["lines"][0]["name"]), (&json!("cable"), &Value::Null));
 }
 
 /// A household whose store and usage are files in `dir`, as [`a_household`].

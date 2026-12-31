@@ -26,6 +26,7 @@ async fn a_port_runs_at_its_speed_once_a_client_is_plugged_in_and_a_port_with_no
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

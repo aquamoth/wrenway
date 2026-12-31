@@ -86,6 +86,7 @@ pub mod likely_os;
 pub mod lldp;
 pub mod locating;
 pub mod measuring;
+pub mod mobile;
 pub mod moves;
 pub mod name_lists;
 pub mod observations;

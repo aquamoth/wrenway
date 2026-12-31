@@ -1,5 +1,5 @@
 // The Home tab, grown from variant A of prototype/daily-phone-ui: the internet port first, while the
-// router doesn't know it (InternetPortCard.tsx), the router's own version, while there is something to
+// router doesn't know it (InternetPortCard.tsx), or the internet, while it is down (InternetCard.tsx, #507), the router's own version, while there is something to
 // say or do (FirmwareCards.tsx), a card for the devices, one for the switches and access points to
 // trust (#487) and one for the devices in Untrusted, each while there are any, one for the traffic
 // (#386), one for the speed tests (#417), and tiles for daily jobs, all live, the devices those the
@@ -12,6 +12,7 @@ import { useShownDevices } from '../../devices/shown'
 import { DevicesCard } from './DevicesCard'
 import { FirmwareCards } from './FirmwareCards'
 import { HistoryTile } from './HistoryTile'
+import { InternetCard } from './InternetCard'
 import { InternetPortCard } from './InternetPortCard'
 import { SpeedCard } from './SpeedCard'
 import { ToTrustCard } from './ToTrustCard'
@@ -25,6 +26,7 @@ export function HomeTab({ go }: TabProps) {
     <div>
       <h1 className="mt-10 text-center text-3xl font-bold">Home</h1>
       <InternetPortCard />
+      <InternetCard />
       <FirmwareCards />
       {devices && <DevicesCard devices={devices} go={go} />}
       <ToTrustCard />

@@ -191,11 +191,12 @@ test('going back from a kept version warns that settings changed since are lost'
 
 const LONG_AGO = ['--published-at', '2029-12-01T10:00:00Z']
 
-/** An activated box running 1.1.0, kept, with these releases published. */
+/** An activated box running 1.1.0, kept, with these releases published. It is noon there: at night the box would take one by itself. */
 async function boxWithReleases(testbed: Testbed, ...versions: string[]) {
   await testbed.startSimulator(['--firmware', '1.1.0'])
   await testbed.startCore()
   await testbed.activate()
+  await testbed.sim('clock', '2030-01-07T12:00:00Z')
   for (const version of versions) await testbed.sim('release', 'publish', version, ...LONG_AGO)
 }
 
@@ -259,7 +260,6 @@ test('a release whose file is damaged is not written, and the page says why', as
 test('at night the router takes a new release by itself, and one that failed its trial only once', async ({ testbed }) => {
   test.setTimeout(60_000)
   await boxWithReleases(testbed, '1.2.0')
-  await testbed.sim('clock', '2030-01-07T12:00:00Z')
   expect(await spec(testbed)).toEqual({ ring: 'stable', automatic: true })
 
   await testbed.sim('clock', '2030-01-08T03:30:00Z')
@@ -285,7 +285,6 @@ test('at night the router takes a new release by itself, and one that failed its
 
 test('with Automatic updates off, the router stays as it is at night', async ({ testbed }) => {
   await boxWithReleases(testbed, '1.2.0')
-  await testbed.sim('clock', '2030-01-07T12:00:00Z')
   const page = await settingsTab(testbed)
   const automatic = page.getByRole('switch', { name: 'Automatic updates' })
   await expect(automatic).toBeChecked()
@@ -310,7 +309,6 @@ test.describe('in a browser in New York', () => {
 
   test('the router updates itself at the time of day the owner chooses, in the time zone they choose', async ({ testbed }) => {
     await boxWithReleases(testbed, '1.2.0')
-    await testbed.sim('clock', '2030-01-07T12:00:00Z')
     const page = await settingsTab(testbed)
     const automatic = page.getByRole('switch', { name: 'Automatic updates' })
     const time = page.getByLabel('Update at')

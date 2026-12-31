@@ -33,8 +33,11 @@ pub async fn converge(ours: &BTreeSet<Rule>) -> Result<(), String> {
     let plan = plan(&ip::rules(&tools::run("ip", &["-j", "-N", "rule", "show"]).await?)?, ours);
     for rule in &plan.add {
         tracing::info!("adding rule {rule}");
-        let oif = rule.oif.as_deref();
-        tools::run("ip", &args("add", rule.priority, oif, Some(rule.table), rule.suppress_prefixlength)).await?;
+        let mut args = args("add", rule.priority, rule.oif.as_deref(), Some(rule.table), rule.suppress_prefixlength);
+        if let Some(mark) = rule.mark {
+            args.extend(["fwmark".into(), format!("{mark:#x}/{mark:#x}")]);
+        }
+        tools::run("ip", &args).await?;
     }
     for rule in &plan.delete {
         tracing::info!("deleting rule {rule}");
@@ -106,6 +109,22 @@ mod tests {
         let deleted: Vec<u32> = plan.delete.iter().map(|r| r.priority).collect();
         assert_eq!(deleted, [1001, 1101, 1103, 500]);
         assert!(plan.add.is_empty());
+    }
+
+    #[test]
+    fn the_rule_for_a_line_being_left_is_told_by_its_mark() {
+        let leaving = Rule { mark: Some(0x4_0000), ..rule(999, 201) };
+        let mut seen = ip::rules(RECORDED).unwrap();
+        seen.extend(
+            ip::rules(r#"[{"priority":999,"src":"all","fwmark":"0x40000","fwmask":"0x40000","table":"201"}]"#).unwrap(),
+        );
+        let others = [main_first(), rule(1001, 101), bound(1), bound(3)];
+
+        let kept = plan(&seen, &others.iter().cloned().chain([leaving]).collect());
+        let over = plan(&seen, &others.into());
+
+        assert_eq!(kept, Plan::default());
+        assert_eq!(over.delete.iter().map(|r| r.priority).collect::<Vec<_>>(), [999]);
     }
 
     #[test]

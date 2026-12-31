@@ -41,6 +41,7 @@ async fn the_box() -> (Testbed, Core) {
         black_hole: vec![],
         black_hole_ports: vec![],
         paused: vec![],
+        ..Reachability::default()
     };
     core.apply_reachability(rules).await.expect("the reachability area converges");
     core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.expect("the DHCP area converges");

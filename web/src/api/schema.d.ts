@@ -1919,12 +1919,34 @@ export interface paths {
         options?: never;
         head?: never;
         /**
-         * Set the WAN by hand: make any port of the box the WAN, with a lease or not. From then on the
+         * Set the WAN by hand: make any port of the box the WAN, with a lease or not, or mobile internet over
+         *     USB the home's only internet; and set how long the internet cable must have worked again before what is
+         *     still open on mobile internet is ended. Once a port or mobile internet is set, the
          *     appliance no longer picks the WAN by itself, so no lease on another port moves it. It applies
          *     at once, and every live subscriber hears the WAN as it is now. Before Activate, the port the device
          *     the request comes from is on is refused: it would cut that device off (`cuts_your_own_access`).
          */
         patch: operations["update_wan"];
+        trace?: never;
+    };
+    "/api/v1/wans/{id}/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read how much went over the internet cable and over each phone in a day, a month or a year, what the
+         *     appliance itself sent and received too. One that never carried anything is left out.
+         */
+        get: operations["wan_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/v1/wifi": {
@@ -3270,6 +3292,13 @@ export interface components {
             /** @example otter-maple-canyon-ember-417 */
             password: string;
         };
+        /**
+         * @description How long the internet cable must have worked again before what is still open on a phone's mobile
+         *     internet is ended, so that it opens again on the cable (#507). New connections go out through the cable from the
+         *     first moment it works.
+         * @enum {string}
+         */
+        EndMobileAfter: "at_once" | "one_minute" | "five_minutes" | "fifteen_minutes" | "never";
         /** @description The admin password, typed again for a factory reset. */
         FactoryReset: {
             /** @example otter-maple-canyon-ember-417 */
@@ -4131,6 +4160,17 @@ export interface components {
          * @enum {string}
          */
         LikelyOs: "windows" | "macos" | "ios" | "android" | "linux" | "ubuntu" | "debian";
+        /** @description How much went over the internet cable, or one phone. */
+        LineUsage: {
+            /**
+             * @description `cable`, or the phone's id ([`MobileInternet::id`]).
+             * @example cable
+             */
+            id: string;
+            /** @description The phone's model. Null for the cable. */
+            name?: string | null;
+            usage: components["schemas"]["Usage"];
+        };
         /**
          * @description A link: a cable between two ports, each on an item of infrastructure, the appliance included, or
          *     an access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by
@@ -4257,6 +4297,29 @@ export interface components {
         /** @description Where the phone that asks stands. */
         MeasuringUpdate: {
             place?: components["schemas"]["Spot"] | null;
+        };
+        /** @description A phone plugged into the box's USB, which may share its mobile internet. */
+        MobileInternet: {
+            /**
+             * @description The same each time the phone is plugged in.
+             * @example EXAMPLE0001
+             */
+            id: string;
+            /** @description Whether the home's internet goes over it now. */
+            in_use: boolean;
+            /**
+             * @description Whether the internet check passes over it. False for one that waits too: it isn't checked, since a
+             *     check uses its data.
+             */
+            internet: boolean;
+            lease?: components["schemas"]["WanLease"] | null;
+            /**
+             * @description Its model, as it names itself.
+             * @example Pixel 7a
+             */
+            name: string;
+            /** @description Whether it shares its internet now (USB tethering is on). */
+            sharing: boolean;
         };
         /**
          * Format: date-time
@@ -6041,26 +6104,48 @@ export interface components {
             items: components["schemas"]["Wan"][];
         };
         /**
-         * @description Which port the WAN is on: the one the owner set by hand, on any port of the box. Until the owner
+         * @description Which port the WAN is on, or mobile internet over USB: the one the owner set by hand, on any port of the box. Until the owner
          *     does, the appliance picks it by itself: the first port whose lease reaches the internet, or, with
          *     no internet anywhere, the first port that got a lease.
          */
         WanSpec: {
             /**
+             * @description How long the internet cable must have worked again before what is still open on mobile internet
+             *     is ended, so that it opens again on the cable.
+             */
+            end_mobile_after: components["schemas"]["EndMobileAfter"];
+            /**
+             * @description Whether the home uses the mobile internet of a phone on USB: while the internet port has none, or
+             *     alone where `port` is null. With neither, the home goes without internet on purpose, and nothing is
+             *     reported as down. Without a port every port belongs to the home. Null while there is no WAN: nobody
+             *     chose anything, and no port had a lease until Activate. An activated appliance then serves only
+             *     the ports its owner's devices are on. Before Activate the appliance picks mobile internet by itself
+             *     while a phone shares its own and no port has any.
+             */
+            mobile?: boolean | null;
+            /**
              * Format: int32
-             * @description The port, by the number printed on the box, from 1. Null while there is no WAN: nobody set
-             *     one by hand, and no port had a lease until Activate. An activated appliance then serves only
-             *     the ports its owner's devices are on.
+             * @description The port, by the number printed on the box, from 1. Null without one: `mobile` then says whether
+             *     that was chosen.
              * @example 2
              */
             port?: number | null;
         };
         /** @description A change to the WAN's spec, as a client writes it. A field left out stays as it is. */
         WanSpecPatch: {
+            end_mobile_after?: components["schemas"]["EndMobileAfter"] | null;
+            /**
+             * @description Whether the home uses the mobile internet of a phone on USB: while the internet port has none, or
+             *     alone where there is no internet port. With neither, the home goes without internet, and nothing
+             *     is reported as down.
+             */
+            mobile?: boolean | null;
             /**
              * Format: int32
              * @description Makes this port the WAN by hand, by the number printed on the box: any port the box has,
-             *     with a lease or not. From then on the appliance no longer picks the WAN by itself.
+             *     with a lease or not. From then on the appliance no longer picks the WAN by itself. `null` has the
+             *     home go without an internet port, so that every port belongs to the home. Chosen while there was
+             *     neither a port nor `mobile`, a port has a phone stand in for it too, unless `mobile` says otherwise.
              * @example 4
              */
             port?: number | null;
@@ -6079,9 +6164,14 @@ export interface components {
              *     until the appliance's lease there ends.
              */
             held_addresses: components["schemas"]["HeldAddress"][];
-            /** @description Whether the internet check passes over the WAN: DNS resolves and HTTPS opens. */
+            /** @description Whether the internet check passes over the WAN port: DNS resolves and HTTPS opens. */
             internet: boolean;
             lease?: components["schemas"]["WanLease"] | null;
+            /**
+             * @description The phones plugged into the box's USB, whose mobile internet the home uses while the WAN port
+             *     has none.
+             */
+            mobile: components["schemas"]["MobileInternet"][];
             /**
              * @description The ports, other than the WAN's, where another router hands out addresses, such as an old
              *     router left on the LAN side, or an access point at its factory settings. Until Activate the
@@ -6114,6 +6204,14 @@ export interface components {
         /** @description A change to a WAN: the fields of its `spec` to change. Fields left out stay as they are. */
         WanUpdate: {
             spec: components["schemas"]["WanSpecPatch"];
+        };
+        /**
+         * @description How much went over each way the home reaches the internet in a day, a month or a year, everything the
+         *     appliance itself sent and received too.
+         */
+        WanUsage: {
+            /** @description The internet cable first, then each phone that was ever used, by name. */
+            lines: components["schemas"]["LineUsage"][];
         };
         /** @description A reason a change is risky: something it may cut off from the appliance's management. */
         Warning: {
@@ -10506,6 +10604,62 @@ export interface operations {
                 };
             };
             /** @description The change can't be made, such as a port the box doesn't have, or before Activate the port the device the request comes from is on (`cuts_your_own_access`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    wan_usage: {
+        parameters: {
+            query: {
+                /** @description A day, a calendar month or a calendar year. */
+                period: "day" | "month" | "year";
+                /**
+                 * @description Any day in it, in the appliance's time zone. Today when left out.
+                 * @example 2030-01-07
+                 */
+                date?: string;
+            };
+            header?: never;
+            path: {
+                /** @description The WAN's id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WanUsage"];
+                };
+            };
+            /** @description No such period or date */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description Nobody can tell the time yet */
             422: {
                 headers: {
                     [name: string]: unknown;

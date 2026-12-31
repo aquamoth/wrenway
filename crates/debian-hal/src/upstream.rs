@@ -77,11 +77,24 @@ struct First {
     internet: bool,
     #[serde(default)]
     reached_internet: Option<Time>,
+    /// How many checks have failed in a row.
+    #[serde(default)]
+    failed: u32,
 }
+
+/// How many checks in a row fail before the internet is down: one may be a lost packet.
+pub const DOWN_AFTER: u32 = 3;
 
 impl First {
     fn new(lease: LeaseId, now: Time) -> Self {
-        First { address: lease.address, server: lease.server, obtained: now, internet: false, reached_internet: None }
+        First {
+            address: lease.address,
+            server: lease.server,
+            obtained: now,
+            internet: false,
+            reached_internet: None,
+            failed: 0,
+        }
     }
 
     fn id(&self) -> LeaseId {
@@ -142,13 +155,21 @@ impl Obtained {
     }
 
     /// The internet check over `lease` on `port` ended at `now`, and `passed` or not. A result for a
-    /// lease the port no longer holds is dropped. Says whether the port's internet changed.
+    /// lease the port no longer holds is dropped. The internet is there from the first check that passes,
+    /// and gone from the [`DOWN_AFTER`]th in a row that fails. Says whether the port's internet changed.
     pub fn checked(&mut self, port: u32, lease: LeaseId, passed: bool, now: Time) -> bool {
         let Some(first) = self.0.get_mut(&port).filter(|f| f.id() == lease) else { return false };
         if passed && first.reached_internet.is_none() {
             first.reached_internet = Some(now);
         }
-        std::mem::replace(&mut first.internet, passed) != passed
+        first.failed = if passed { 0 } else { first.failed.saturating_add(1) };
+        let internet = passed || (first.internet && first.failed < DOWN_AFTER);
+        std::mem::replace(&mut first.internet, internet) != internet
+    }
+
+    /// Nobody checks the lines `which` names now: none of them is said to have internet.
+    pub fn unchecked(&mut self, which: impl Fn(u32) -> bool) {
+        self.0.iter_mut().filter(|(line, _)| which(**line)).for_each(|(_, first)| first.internet = false);
     }
 }
 
@@ -338,18 +359,23 @@ mod tests {
     }
 
     #[test]
-    fn a_check_that_passes_brings_internet_and_when_it_first_passed_which_stays_while_it_fails() {
+    fn a_check_that_passes_brings_internet_and_when_it_first_passed_which_stays_until_three_in_a_row_fail() {
         let mut obtained = Obtained::default();
         obtained.upstreams(&ports(), &recorded(), &no_offers(), at(0));
 
         let passed = obtained.checked(1, wp1(), true, at(3));
         let up = obtained.upstreams(&ports(), &recorded(), &no_offers(), at(4));
         let passed_again = obtained.checked(1, wp1(), true, at(33));
+        let once = [obtained.checked(1, wp1(), false, at(38)), obtained.checked(1, wp1(), true, at(39))];
+        let twice = [40, 41].map(|second| obtained.checked(1, wp1(), false, at(second)));
+        let still_up = obtained.upstreams(&ports(), &recorded(), &no_offers(), at(42));
         let failed = obtained.checked(1, wp1(), false, at(43));
         let down = obtained.upstreams(&ports(), &recorded(), &no_offers(), at(44));
 
         assert_eq!((passed, passed_again, failed), (true, false, true), "whether the internet changed");
+        assert_eq!((once, twice), ([false; 2], [false; 2]), "a check that fails now and then is a lost packet");
         assert_eq!(internet(&up), (true, Some(at(3))));
+        assert_eq!(internet(&still_up), (true, Some(at(3))));
         assert_eq!(internet(&down), (false, Some(at(3))));
     }
 

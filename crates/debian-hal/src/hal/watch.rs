@@ -1,8 +1,9 @@
 //! What the HAL does on its own, for as long as it runs: it looks at what each port sees upstream
 //! and what it runs at, probes for another router, hears every hardware address on the ports and the
 //! tagged frames the bridge drops on them, refuses a renewal with a DHCP server the box isn't, and
-//! follows the DHCP server's leases, the neighbour table, the WAN lease's DNS servers and the RADIUS
-//! requests FreeRADIUS accepted.
+//! follows the DHCP server's leases, the neighbour table, the WAN lease's DNS servers, the RADIUS
+//! requests FreeRADIUS accepted, and the phones plugged in: whether each shares its internet, and whether
+//! it is on the home's own network too.
 
 use std::{
     collections::BTreeMap,
@@ -13,16 +14,20 @@ use std::{
 use futures_util::{StreamExt, future::BoxFuture, stream::FuturesUnordered};
 use wrenway_hal::RadiusRequest;
 
-use super::{DebianHal, LOOK_UPSTREAM_EVERY};
+use super::{AskedOfPhones, DebianHal, LOOK_UPSTREAM_EVERY};
 use crate::{
-    announced,
+    announced, at_home, changeover,
+    drift::Part,
     hearing::{self, Frame, Hearing},
     holding::{self, Holding},
+    interfaces,
     internet::{self, Schedule},
     link_speed::{self, LinkSettings},
     links,
     listening::{self, Listening},
-    openwrt, platform,
+    openwrt,
+    phones::{self, Phones},
+    platform,
     ports::Port,
     probe::{self, Heard, OnVlans},
     radius_requests, readback,
@@ -50,7 +55,7 @@ impl DebianHal {
         let mut every = tokio::time::interval(LOOK_UPSTREAM_EVERY);
         loop {
             tokio::select! {
-                _ = every.tick() => {}
+                _ = every.tick() => self.look_at_phones().await,
                 Some((held, result)) = checks.next(), if !checks.is_empty() => {
                     let lease = LeaseId::from(&held.lease);
                     let passed = result.is_ok();
@@ -58,9 +63,9 @@ impl DebianHal {
                     let changed = obtained.checked(held.port, lease, passed, self.clock.now().now);
                     // Each pass after a failure is logged, and each new reason for a failure.
                     match &result {
-                        Ok(()) if changed => tracing::info!("port {}: the internet check passes", held.port),
+                        Ok(()) if changed => tracing::info!("line {}: the internet check passes", held.port),
                         Err(e) if failing.get(&held.port) != Some(e) => {
-                            tracing::info!("port {}: the internet check fails: {e}", held.port);
+                            tracing::info!("line {}: the internet check fails: {e}", held.port);
                         }
                         _ => {}
                     }
@@ -95,14 +100,24 @@ impl DebianHal {
                 link_speed::port_speed(port.number, link.is_some_and(|l| l.carrier), settings.as_ref())
             });
             self.observations.speeds(speeds.collect());
-            for held in schedule.due(&upstream::held(&ports, &links), Instant::now()) {
+            let lines = self.lines();
+            let held = upstream::held(&lines, &links);
+            self.follow_leaving(&held).await;
+            // Each port with a lease is checked, and of the phones only those the core asks for.
+            let checked: Vec<Held> = {
+                let asked = self.asked_of_phones();
+                let is_asked = |line: u32| line < wrenway_hal::MOBILE_FROM || asked.checked.contains(&line);
+                obtained.unchecked(|line| !is_asked(line));
+                held.into_iter().filter(|h| is_asked(h.port)).collect()
+            };
+            for held in schedule.due(&checked, Instant::now()) {
                 checks.push(Box::pin(async move {
                     let result = internet::check(&held).await;
                     (held, result)
                 }));
             }
             let offers = self.heard().offers(Instant::now());
-            let mut upstreams = obtained.upstreams(&ports, &links, &offers, self.clock.now().now);
+            let mut upstreams = obtained.upstreams(&lines, &links, &offers, self.clock.now().now);
             self.listening().mark(&mut upstreams, now);
             if let Some(path) = kept.as_ref().filter(|_| obtained != saved) {
                 saved = obtained.clone();
@@ -112,8 +127,135 @@ impl DebianHal {
                 }
             }
             self.observations.upstreams(upstreams);
-            self.follow_wan_dns(&ports, &links).await;
+            self.follow_wan_dns(&lines, &links).await;
         }
+    }
+
+    /// Looks which phones are plugged in, reports them, and gives each that shares its internet for the
+    /// first time a DHCP client. It looks again a second later when an area is being converged, since the
+    /// drift loop may not read the box back between the two.
+    async fn look_at_phones(&self) {
+        let sys = &self.sysfs;
+        let mut now = if platform::openwrt() { Vec::new() } else { phones::plugged_in(sys) };
+        now.extend(self.phone_stand_in.as_deref().and_then(|value| phones::stand_in(sys, value)));
+        let Ok(mut areas) = self.areas.try_lock() else { return };
+        let (changed, report) = {
+            let mut phones = self.phones();
+            let before = phones.lines();
+            phones.see(now);
+            (phones.lines() != before, phones.report())
+        };
+        self.observations.mobile(report);
+        if changed {
+            // A failure is logged, and the drift loop converges it again.
+            let _ = self.converge(&mut areas, &[Part::Networks, Part::Firewall, Part::Shaping]).await;
+        }
+    }
+
+    /// Follows the box's address on each line by the leases `held`, and ends what is open on a line it has
+    /// just left ([`changeover`]). A call converging now is waited for by looking again a second later.
+    async fn follow_leaving(&self, held: &[Held]) {
+        let Ok(mut areas) = self.areas.try_lock() else { return };
+        let lines = areas.networks.as_ref().map(|n| [n.wan, n.leaving]).unwrap_or_default();
+        let readdressed = areas.changeover.leases(held, lines);
+        let due = areas.changeover.due(Instant::now());
+        #[cfg(target_os = "linux")]
+        if due != changeover::Due::default()
+            && let Err(e) = changeover::end(&due).await
+        {
+            tracing::warn!("can't end the connections of a line the box left: {e}");
+        }
+        if readdressed || !due.everything.is_empty() {
+            let _ = self.converge(&mut areas, &[Part::Networks, Part::Firewall]).await;
+        }
+    }
+
+    /// Tells whether the phone in use, and each other one that is tried during an outage, is on the home's
+    /// own network too, for as long as the HAL runs ([`at_home`]).
+    #[cfg(target_os = "linux")]
+    pub async fn find_the_phone_at_home(&self) {
+        use std::hash::BuildHasher;
+
+        use crate::packet::PacketSocket;
+
+        /// How often it asks: until it knows, and from then on, as the phone may join under another
+        /// hardware address.
+        const EVERY: Duration = Duration::from_secs(2);
+        const KNOWN_EVERY: Duration = Duration::from_secs(10);
+
+        let run = std::hash::RandomState::new().hash_one(Instant::now());
+        let mut heard: Option<PacketSocket> = None;
+        // When each was asked last, by its line, and the interface it is on by index: what comes back in
+        // on one of those was never at home.
+        let mut asked: BTreeMap<u32, (Instant, Option<String>)> = BTreeMap::new();
+        let mut every = tokio::time::interval(EVERY);
+        loop {
+            // The socket is there only while a phone is in use or tried.
+            let received = async {
+                match &heard {
+                    Some(socket) => socket.receive().await,
+                    None => std::future::pending().await,
+                }
+            };
+            tokio::select! {
+                _ = every.tick() => {}
+                received = received => {
+                    match received {
+                        Ok((received, frame)) if !received.outgoing => {
+                            let on = Some(received.index.to_string());
+                            let outside = asked.values().any(|(_, interface)| *interface == on);
+                            if let Some((from, line)) = at_home::sender(&frame, run).filter(|_| !outside) {
+                                let mut phones = self.phones();
+                                if phones.is_at_home(line, from.to_string()) {
+                                    tracing::info!("the phone of line {line} is on the home's own network, as {from}");
+                                    self.observations.mobile(phones.report());
+                                }
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(e) => {
+                            tracing::warn!("the packet socket the phones are looked for on: {e}");
+                            heard = None;
+                        }
+                    }
+                    continue;
+                }
+            }
+            let checked = self.asked_of_phones().checked.clone();
+            let tried: Vec<(u32, String, bool)> = {
+                let phones = self.phones();
+                let lines = phones.lines().into_iter().filter(|phone| checked.contains(&phone.number));
+                lines.filter_map(|p| Some((p.number, p.interface?, phones.known_at_home(p.number)))).collect()
+            };
+            asked.retain(|line, _| tried.iter().any(|(tried, ..)| tried == line));
+            if tried.is_empty() {
+                heard = None;
+                continue;
+            }
+            if heard.is_none() {
+                match PacketSocket::open(&at_home::FILTER) {
+                    Ok(socket) => heard = Some(socket),
+                    Err(e) => tracing::warn!("can't open the packet socket to look for the phones on: {e}"),
+                }
+            }
+            for (line, interface, known) in tried {
+                if known && asked.get(&line).is_some_and(|(at, _)| at.elapsed() < KNOWN_EVERY) {
+                    continue;
+                }
+                asked.insert(line, (Instant::now(), interfaces::index(&self.sysfs, &interface)));
+                if let Err(e) = ask_through(&interface, &at_home::payload(run, line)).await {
+                    tracing::debug!("can't send through {interface}: {e}");
+                }
+            }
+        }
+    }
+
+    pub(super) fn phones(&self) -> std::sync::MutexGuard<'_, Phones> {
+        self.phones.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    pub(super) fn asked_of_phones(&self) -> std::sync::MutexGuard<'_, AskedOfPhones> {
+        self.asked_of_phones.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// Asks for an address on each served port every [`probe::ASK_EVERY`], and at once when the
@@ -667,6 +809,15 @@ impl DebianHal {
         // A failure is logged; the next change, or the core's next call, converges it again.
         let _ = self.converge_resolver(&mut areas).await;
     }
+}
+
+/// Sends `payload` to [`at_home::TO`] out of `interface`.
+#[cfg(target_os = "linux")]
+async fn ask_through(interface: &str, payload: &[u8]) -> std::io::Result<()> {
+    let socket = tokio::net::UdpSocket::bind((std::net::Ipv4Addr::UNSPECIFIED, 0)).await?;
+    socket.bind_device(Some(interface.as_bytes()))?;
+    socket.set_ttl(at_home::HOPS)?;
+    socket.send_to(payload, at_home::TO).await.map(drop)
 }
 
 /// How often the HAL reads which VLANs each served port carries, for the dropped VLANs.

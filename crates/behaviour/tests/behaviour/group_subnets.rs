@@ -45,6 +45,7 @@ pub fn networks() -> Networks {
         lan_prefix: 24,
         groups: vec![group("home", HOME, 10), group("visitors", VISITORS, 20)],
         trunks: vec![],
+        ..Networks::default()
     }
 }
 
@@ -74,6 +75,7 @@ pub fn reachability(home: &[&str], visitors: &[&str]) -> Reachability {
         black_hole: vec![],
         black_hole_ports: vec![],
         paused: vec![],
+        ..Reachability::default()
     }
 }
 

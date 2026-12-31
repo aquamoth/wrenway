@@ -29,6 +29,7 @@ async fn the_box() -> (Testbed, Core) {
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

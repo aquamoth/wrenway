@@ -669,7 +669,13 @@ impl Hal for MockHal {
     async fn heard_now(&self) -> Result<Heard, HalError> {
         let mut inner = self.lock();
         inner.calls.push(Call::HeardNow);
-        Ok(inner.reported.iter().rev().find_map(|o| o.heard.clone()).unwrap_or_default())
+        let mut heard = inner.reported.iter().rev().find_map(|o| o.heard.clone()).unwrap_or_default();
+        heard.phones = inner.reported.iter().rev().find_map(|o| o.mobile.clone()).unwrap_or_default().connections;
+        if !heard.phones.is_empty() {
+            let upstream = inner.reported.iter().filter_map(|o| o.upstream.clone()).map(|u| (u.port, u));
+            heard.upstream = upstream.collect::<std::collections::BTreeMap<_, _>>().into_values().collect();
+        }
+        Ok(heard)
     }
 
     async fn apply_wifi(

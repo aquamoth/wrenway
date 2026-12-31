@@ -13,9 +13,9 @@ import { useLive } from '../../api/live'
 import { cx } from '../../ui/cx'
 import { StepActions, type StepProps } from '../step'
 import { FirmwareRow } from './FirmwareRow'
-import { internetState } from './internet'
+import { internetState, online } from '../../wan/internet'
+import { InternetSheet } from '../../wan/InternetSheet'
 import { row, RowContent } from './RowContent'
-import { WanSheet } from './WanSheet'
 
 export function CheckStep({ next }: StepProps) {
   const wan = useLive('wans')?.[0]
@@ -31,7 +31,6 @@ export function CheckStep({ next }: StepProps) {
   // "Checking…", so the page never claims there is no cable when nobody knows.
   if (!wan) return null
   const state = internetState(wan)
-  const online = wan.status.checking || (!!wan.status.lease && wan.status.internet)
   const content = <RowContent icon="🌐" name="Internet" status={state.text} color={state.color} />
 
   return (
@@ -46,8 +45,8 @@ export function CheckStep({ next }: StepProps) {
       )}
       {state.hint && <div className="mt-3 rounded-2xl bg-blue-50 p-4 text-center font-semibold text-blue-900">{state.hint}</div>}
       <FirmwareRow />
-      <WanSheet wan={wan} open={open} onClose={close} />
-      <StepActions actions={[{ label: online ? 'Next' : 'Continue without internet', primary: true, leaves: true, onClick: next }]} />
+      <InternetSheet open={open} onClose={close} />
+      <StepActions actions={[{ label: wan.status.checking || online(wan) ? 'Next' : 'Continue without internet', primary: true, leaves: true, onClick: next }]} />
     </div>
   )
 }

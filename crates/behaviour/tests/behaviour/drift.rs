@@ -46,6 +46,7 @@ async fn the_box(bed: &Testbed, core: &Core, period: Option<u64>, reachability: 
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();

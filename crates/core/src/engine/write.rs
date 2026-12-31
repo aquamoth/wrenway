@@ -243,7 +243,10 @@ impl Engine {
             *clock = reading.map(|r| Reading { now: r.now.timestamp().to_zoned(after.time_zone()), ..r });
             earlier
         };
-        self.state_changed((before, earlier.as_ref()), (after, self.now().as_ref()))
+        // The WAN may be another port now, so the line is settled before what clients hear is worked out.
+        let mut changed = self.settle_line()?;
+        changed.extend(self.state_changed((before, earlier.as_ref()), (after, self.now().as_ref()))?);
+        Ok(changed)
     }
 
     /// What clients must hear when the state changed from `before` to `after`, each with the time it

@@ -12,7 +12,8 @@ use crate::ports::{Found, Nic};
 pub const SYSFS: &str = "/sys";
 
 /// Every Ethernet interface in `sys` (normally [`SYSFS`]), with where it sits when it is on a bus.
-/// Wi-Fi, loopback and other kinds of link are left out.
+/// Wi-Fi, loopback and other kinds of link are left out, and a phone's, which is no port
+/// ([`crate::phones`]).
 pub fn found(sys: &Path) -> io::Result<Vec<Found>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(sys.join("class/net"))? {
@@ -21,6 +22,9 @@ pub fn found(sys: &Path) -> io::Result<Vec<Found>> {
         // ARPHRD_ETHER; Wi-Fi is Ethernet too, but has a `wireless` or `phy80211` entry.
         let ethernet = std::fs::read_to_string(dir.join("type")).is_ok_and(|t| t.trim() == "1");
         if !ethernet || dir.join("wireless").exists() || dir.join("phy80211").exists() {
+            continue;
+        }
+        if crate::phones::is_a_phones(&dir) {
             continue;
         }
         found.push(Found { name, bus: bus(sys, &dir) });
@@ -57,6 +61,12 @@ pub fn under(sys: &Path, port: &str) -> String {
         1 => lower.remove(0),
         _ => port.to_string(),
     }
+}
+
+/// The kernel's number for `interface` in `sys`, as text; `None` when it is gone.
+pub fn index(sys: &Path, interface: &str) -> Option<String> {
+    let index = std::fs::read_to_string(sys.join("class/net").join(interface).join("ifindex")).ok()?;
+    Some(index.trim().to_string())
 }
 
 /// The bytes `interface` in `sys` (normally [`SYSFS`]) received and sent, as the kernel counts them

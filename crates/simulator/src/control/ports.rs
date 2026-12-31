@@ -4,10 +4,11 @@ use std::{net::Ipv4Addr, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use wrenway_hal::{
-    DroppedVlan, LldpCapability, LldpNeighbour, PortSpeed, Upstream, UpstreamLease, VlanServer, VlanServers,
+    DroppedVlan, LldpCapability, LldpNeighbour, MobileConnection, MobileConnections, PortSpeed, Upstream,
+    UpstreamLease, VlanServer, VlanServers,
 };
 
-use crate::world::World;
+use crate::{phones::PluggedIn, world::World};
 
 pub struct PortsInterface(pub Arc<World>);
 
@@ -44,9 +45,28 @@ pub struct HeardOnPort {
     pub dropped_vlan: Option<DroppedVlan>,
 }
 
+/// How a phone is from now on.
+#[derive(Debug, Clone, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct PhoneNow {
+    // Whether it is plugged into the box; the rest says nothing for one that isn't.
+    pub plugged_in: bool,
+    // Whether it shares its internet.
+    pub shares: bool,
+    // Whether its mobile internet works.
+    pub internet: bool,
+    // Its hardware address on the home's own Wi-Fi, for one that is on it.
+    pub at_home: Option<String>,
+}
+
+/// The phones plugged into the box now, as the simulator reported them to the core.
+#[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
+pub struct Phones {
+    pub phones: MobileConnections,
+}
+
 #[zlink::interface(
     "org.wrenway.simulator.Ports",
-    types = [Upstream, UpstreamLease, PortSpeed, LldpNeighbour, LldpCapability, DroppedVlan, VlanServers, VlanServer]
+    types = [Upstream, UpstreamLease, PortSpeed, LldpNeighbour, LldpCapability, DroppedVlan, VlanServers, VlanServer, MobileConnections, MobileConnection, PhoneNow]
 )]
 impl PortsInterface {
     /// A cable to an upstream (a modem, or another router) is in this port, and its DHCP server
@@ -91,6 +111,17 @@ impl PortsInterface {
     async fn unplug(&self, port: u32) -> Result<Reported, PortsError> {
         check_port(&self.0, port)?;
         Ok(self.reported(self.0.unplug(port)))
+    }
+
+    /// The phone named `name` is plugged into the box's USB (#507) as `how` says from now on, or pulled out,
+    /// and carries this many bits per second while it shares its internet.
+    async fn phone(&self, name: String, how: PhoneNow, in_bps: u64, out_bps: u64) -> Result<Phones, PortsError> {
+        let PhoneNow { plugged_in, shares, internet, at_home } = how;
+        let at_home = at_home.map(|address| address.to_ascii_lowercase());
+        let phones =
+            self.0.phone(&name, plugged_in.then_some(PluggedIn { shares, internet, at_home }), [in_bps, out_bps]);
+        println!("reported phones: {}", serde_json::to_string(&phones).unwrap_or_default());
+        Ok(Phones { phones })
     }
 
     /// The internet beyond this port's upstream comes up or goes down.
@@ -183,6 +214,13 @@ pub trait PortsProxy {
         server: Option<String>,
     ) -> zlink::Result<Result<OnVlans, PortsError>>;
     async fn unplug(&mut self, port: u32) -> zlink::Result<Result<Reported, PortsError>>;
+    async fn phone(
+        &mut self,
+        name: &str,
+        how: PhoneNow,
+        in_bps: u64,
+        out_bps: u64,
+    ) -> zlink::Result<Result<Phones, PortsError>>;
     async fn internet(&mut self, port: u32, up: bool) -> zlink::Result<Result<Reported, PortsError>>;
     async fn speed(
         &mut self,

@@ -72,8 +72,8 @@ test('the WAN row names its port, and shows its address and upstream gateway onl
 
   // Without a lease the details are empty, and the box's ports are there to choose the WAN from.
   await wan.click()
-  await expect(sheet.getByRole('radio')).toHaveText(['1', '2', '3', '4'])
-  await expect(sheet.getByRole('radio', { checked: true })).toHaveCount(0)
+  await expect(sheet.getByRole('checkbox')).toHaveText(['1', '2', '3', '4', 'Mobile'])
+  await expect(sheet.getByRole('checkbox', { checked: true })).toHaveCount(0)
   await expect(sheet.getByText('—')).toHaveCount(2)
   await page.keyboard.press('Escape')
   await expect(sheet).toBeHidden()
@@ -85,7 +85,7 @@ test('the WAN row names its port, and shows its address and upstream gateway onl
   await wan.click()
   await expect(sheet.getByText('198.51.100.102', { exact: true })).toBeVisible()
   await expect(sheet.getByText('198.51.100.1', { exact: true })).toBeVisible()
-  await expect(sheet.getByRole('radio', { name: 'Port 2' })).toBeChecked()
+  await expect(sheet.getByRole('checkbox', { name: 'Port 2' })).toBeChecked()
   // Each with the copy icon after it, which copies the bare address.
   await page.context().grantPermissions(['clipboard-read', 'clipboard-write'], { origin: testbed.url })
   await sheet.getByRole('button', { name: 'Copy address' }).click()
@@ -142,9 +142,9 @@ test('the owner makes a port with no lease the WAN; a later lease elsewhere does
   // The owner corrects the pick: the internet is to come in on port 4, where there is no cable yet.
   await wan.click()
   const sheet = page.getByRole('dialog', { name: 'Internet' })
-  await sheet.getByRole('radio', { name: 'Port 4' }).click()
-  await expect(sheet.getByRole('radio', { name: 'Port 4' })).toBeChecked()
-  await expect(sheet.getByRole('radio', { name: 'Port 2' })).not.toBeChecked()
+  await sheet.getByRole('checkbox', { name: 'Port 4' }).click()
+  await expect(sheet.getByRole('checkbox', { name: 'Port 4' })).toBeChecked()
+  await expect(sheet.getByRole('checkbox', { name: 'Port 2' })).not.toBeChecked()
   await expect(sheet.getByText('Port 4 · No internet cable')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(wan).toContainText('Port 4 · No internet cable')
@@ -243,11 +243,11 @@ test('the WAN sheet refuses the port the phone driving setup is on, with one lin
   const sheet = page.getByRole('dialog', { name: 'Internet' })
   const why = sheet.getByRole('alert')
 
-  await sheet.getByRole('radio', { name: 'Port 2' }).click()
+  await sheet.getByRole('checkbox', { name: 'Port 2' }).click()
   await expect(why).toHaveText('You are connected through port 2. Pick another port.')
-  await expect(sheet.getByRole('radio', { name: 'Port 2' })).not.toBeChecked()
+  await expect(sheet.getByRole('checkbox', { name: 'Port 2' })).not.toBeChecked()
 
-  await sheet.getByRole('radio', { name: 'Port 3' }).click()
-  await expect(sheet.getByRole('radio', { name: 'Port 3' })).toBeChecked()
+  await sheet.getByRole('checkbox', { name: 'Port 3' }).click()
+  await expect(sheet.getByRole('checkbox', { name: 'Port 3' })).toBeChecked()
   await expect(why).toBeHidden()
 })

@@ -164,7 +164,7 @@ pub(super) async fn a_hal_that_starts_again_keeps_the_trunk_until_it_hears_the_s
 pub(super) async fn the_boxs_own_address_is_known_across_a_hals_restart_and_from_the_hal_as_the_core_starts() {
     let (engine, mock) = connected_engine().await;
     let knows = |engine: &Engine| engine.ports().as_ref().and_then(|p| p.box_address.clone());
-    let told = |address: &str| Observation::heard(Heard { addresses: vec![], box_address: Some(address.into()) });
+    let told = |address: &str| Observation::heard(Heard { box_address: Some(address.into()), ..Heard::default() });
     engine.observed(told("02:00:00:00:00:FE")).await.unwrap();
     assert_eq!(knows(&engine).as_deref(), Some("02:00:00:00:00:fe"));
 

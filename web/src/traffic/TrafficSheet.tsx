@@ -8,10 +8,10 @@ import { Section } from '../ui/Section'
 import type { SheetProps } from '../ui/sheets'
 import { DOWNLOAD, partsOf } from './groups'
 import { LiveChart } from './LiveChart'
-import type { UsageOf } from './sources'
+import type { SheetOf } from './sources'
 import { UsageCards } from './UsageCards'
 
-export function TrafficSheet({ of, open, onClose }: SheetProps & { of: UsageOf }) {
+export function TrafficSheet({ of, open, onClose }: SheetProps & { of: SheetOf }) {
   const devices = useLive('devices')
   const groups = useGroups()
   const name = of.kind === 'home' ? undefined : of.kind === 'device' ? devices?.find((d) => d.id === of.id)?.spec.name : groups?.find((g) => g.id === of.id)?.spec.name

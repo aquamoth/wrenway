@@ -75,6 +75,8 @@
 //!   handshake names every port in it, plugged in or not. A USB NIC unplugged stays its port.
 //! - **No more is observed than the contract carries**: a port's link shows only as its speed, and
 //!   the clock says nothing of whether it is synced.
+//! - **A phone plugged into the box is no port** ([`MobileConnections`]): it is told by its name and
+//!   serial number, sharing its internet or not, and never joins the LAN.
 //! - **The DHCP server may keep its own lease file on `/var`**, so leases outlive a reboot.
 //! - **A plugin's files and what it keeps stay on `/var`** until the core has them erased ([`Plugins`])
 //!   or a factory reset does.
@@ -107,9 +109,9 @@ pub use firmware::{FileRefusal, Firmware, OtherSlot, OtherState, UpgradeFile, Up
 pub use install::{Disk, InstallPhase, InstallProgress, SMALLEST_DISK_BYTES, Transport};
 pub use observation::{
     Announced, AnnouncedKind, DeviceCounters, DhcpClient, Drift, DroppedVlan, DroppedVlans, Heard, HeardAddress,
-    HeldAddress, HeldAddresses, Lease, LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PortCounters,
-    PortSpeed, Presence, RadiusRequest, ServerCounters, Upstream, UpstreamLease, VlanServer, VlanServers,
-    live_until_behind,
+    HeldAddress, HeldAddresses, Lease, LldpCapability, LldpNeighbour, LldpNeighbours, MOBILE_FROM, MobileConnection,
+    MobileConnections, Observation, PortCounters, PortSpeed, Presence, RadiusRequest, ServerCounters, Upstream,
+    UpstreamLease, VlanServer, VlanServers, live_until_behind,
 };
 pub use plugins::{PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates};
 pub use speed::{SpeedPhase, SpeedProgress};
@@ -120,7 +122,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 62;
+pub const CONTRACT_VERSION: u32 = 63;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.

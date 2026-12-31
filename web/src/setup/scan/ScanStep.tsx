@@ -25,6 +25,9 @@ import { useMark } from '../../pages/network/mark'
 import { NetworkMap } from '../../pages/network/NetworkMap'
 import { ONLINE_ONLY, ROUTER, tree, type Node } from '../../pages/network/tree'
 import { useOpenSheet } from '../../ui/sheets'
+import { reached as internetThere } from '../../wan/internet'
+import { InternetSheet } from '../../wan/InternetSheet'
+import { PhoneSheet } from '../../wan/PhoneSheet'
 import { StepActions, type StepProps } from '../step'
 
 export function ScanStep({ next }: StepProps) {
@@ -36,12 +39,15 @@ export function ScanStep({ next }: StepProps) {
   const openSheet = useOpenSheet()
   const mark = useMark()
 
-  const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, ONLINE_ONLY), [infrastructure, links, devices])
+  const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, ONLINE_ONLY, [], wan), [infrastructure, links, devices, wan])
 
   const reach = (node: Node): Reach => (!reached ? 'unknown' : node.id === ROUTER || node.online ? 'reachable' : 'unreachable')
-  const internet: Reach = !reached || !wan || wan.status.checking ? 'unknown' : wan.status.lease && wan.status.internet ? 'reachable' : 'unreachable'
+  const there = reached && wan ? internetThere(wan) : undefined
+  const internet: Reach = there === undefined ? 'unknown' : there ? 'reachable' : 'unreachable'
   const onOpen = (node: Node) => {
-    if (node.kind === 'device') openSheet((sheet) => <DeviceSheet id={node.id} firstBoot {...sheet} />)
+    if (node.kind === 'internet') openSheet((sheet) => <InternetSheet {...sheet} />)
+    else if (node.kind === 'phone') openSheet((sheet) => <PhoneSheet id={node.id} {...sheet} />)
+    else if (node.kind === 'device') openSheet((sheet) => <DeviceSheet id={node.id} firstBoot {...sheet} />)
     else if (node.id !== ROUTER) openSheet((sheet) => <InfrastructureSheet id={node.id} {...sheet} />)
   }
 

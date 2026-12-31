@@ -154,7 +154,7 @@ use crate::{
     derive::{self, Desired},
     disks, factory_reset, group_addressing,
     kept_password::{self, Answer, KeptPassword},
-    lan_pick,
+    lan_pick, mobile,
     moves::{self, Bounce},
     observations::{Checks, Online, Ports, Readings, SeenDevice, SeenInfrastructure},
     radius, random,
@@ -474,6 +474,9 @@ struct HalConnection {
     /// The box's own hardware address on the LAN, as the HAL that went away told it
     /// ([`Ports::box_address`]). In memory only.
     box_address: Option<String>,
+    /// The phones the home's internet goes over that were taken off its Wi-Fi for it (#507), by hardware
+    /// address: once each, until the internet goes over something else.
+    off_wifi: BTreeSet<String>,
 }
 
 impl Engine {
@@ -514,6 +517,7 @@ impl Engine {
                 why_moved: BTreeMap::new(),
                 heard_before: Vec::new(),
                 box_address: None,
+                off_wifi: BTreeSet::new(),
             }),
             ports: Mutex::new(None),
             online: Mutex::new(Online::new()),
@@ -709,6 +713,7 @@ impl Engine {
     fn handing(&self) -> Result<Handing<'_>, Error> {
         self.note_over_wifi()?;
         self.hold_links()?;
+        self.announce_all(self.settle_line()?);
         // Copied before the store is locked: the readings' lock is never held with another, nor is
         // when each device was handed over, nor the door's.
         let readings = self.readings().clone();
@@ -953,7 +958,7 @@ impl Shown {
         // Another DHCP server on the LAN (#318), or on a VLAN the appliance uses (#319), before
         // Activate carries the warning itself.
         let on_vlans = derive::servers_on_vlans(state, ports).into_iter().map(|s| s.hardware_address);
-        let on_the_lan = derive::servers_on_the_lan(state, ports.map(|p| &p.leases));
+        let on_the_lan = derive::servers_on_the_lan(state, ports);
         let servers: BTreeSet<String> = on_the_lan.into_iter().filter_map(|(_, a)| a).chain(on_vlans).collect();
         let serves = |address: &String| servers.contains(&address.to_ascii_lowercase());
         for item in &mut items {
@@ -1170,20 +1175,33 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
     fn serving(desired: &Desired) -> moves::Serving<'_> {
         moves::Serving { networks: &desired.networks, dhcp: &desired.dhcp }
     }
-    let bounces = was
+    let moved = was
         .map(|was| moves::bounces(serving(was), serving(&desired), &devices, &wiring, &doing_radius))
         .unwrap_or_default();
-    for bounce in bounces {
+    let sharing = &desired.reachability.sharing;
+    conn.off_wifi.retain(|address| sharing.contains(address));
+    let mut shares = Vec::new();
+    for address in sharing.iter().filter(|address| !conn.off_wifi.contains(*address)).cloned().collect::<Vec<_>>() {
+        // Where it is may be heard later than that it shares.
+        let bounces = moves::off_wifi(&address, &devices, &wiring, &doing_radius);
+        if !bounces.is_empty() {
+            conn.off_wifi.insert(address);
+        }
+        shares.extend(bounces);
+    }
+    let moved = moved.into_iter().map(|bounce| (bounce, "moved to another group subnet"));
+    let shares = shares.into_iter().map(|bounce| (bounce, "gives the home its internet"));
+    for (bounce, why) in moved.chain(shares) {
         match bounce {
             Bounce::Port(port) => {
-                tracing::info!("a device alone on port {port} moved to another group subnet: bouncing the port");
+                tracing::info!("a device alone on port {port} {why}: bouncing the port");
                 if let Err(e) = hal.bounce_port(port).await {
                     tracing::warn!("the HAL didn't bounce port {port}; the device follows at its next renewal: {e}");
                 }
             }
             Bounce::Radius { client, hardware_address } => {
                 tracing::info!(
-                    "{hardware_address} on the switch at {client} moved to another group subnet: a RADIUS Disconnect"
+                    "{hardware_address} on the switch or access point at {client} {why}: a RADIUS Disconnect"
                 );
                 if let Err(e) = hal.radius_disconnect(client.clone(), hardware_address.clone()).await {
                     tracing::warn!(
@@ -1192,9 +1210,7 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
                 }
             }
             Bounce::Wifi { hardware_address } => {
-                tracing::info!(
-                    "{hardware_address} on the box's own Wi-Fi moved to another group subnet: taking it off the Wi-Fi"
-                );
+                tracing::info!("{hardware_address} on the box's own Wi-Fi {why}: taking it off the Wi-Fi");
                 if let Err(e) = hal.drop_from_wifi(hardware_address.clone()).await {
                     tracing::warn!(
                         "the HAL didn't take {hardware_address} off the box's Wi-Fi; it follows at its next renewal: {e}"

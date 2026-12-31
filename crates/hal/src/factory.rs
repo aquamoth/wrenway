@@ -108,6 +108,7 @@ mod tests {
             lan_prefix: prefix,
             groups: vec![],
             trunks: vec![],
+            ..Networks::default()
         };
         assert_eq!(probable_factory_address(Ipv4Addr::new(192, 168, 1, 1), None), Ok(()));
         assert_eq!(probable_factory_address(Ipv4Addr::new(192, 168, 0, 239), None), Ok(()));

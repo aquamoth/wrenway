@@ -45,7 +45,12 @@
 //! - `factory`: finding devices at a factory address from the probe namespace, and the core's
 //!   relays to them (Linux).
 
-use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeSet,
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use async_trait::async_trait;
 use futures_util::stream::BoxStream;
@@ -67,7 +72,9 @@ use crate::{
     links,
     listening::Listening,
     observations::Observations,
-    openwrt, platform,
+    openwrt,
+    phones::Phones,
+    platform,
     ports::{Port, PortTable},
     power::{self, Power},
     probe::OnVlans,
@@ -127,6 +134,11 @@ pub struct DebianHal {
     ports: std::sync::Mutex<Vec<Port>>,
     /// What the last handshake told of the box's own radio, once there was one.
     told_radio: std::sync::Mutex<Option<wifi::Told>>,
+    /// The phones plugged in, and what the core last said of them.
+    phones: std::sync::Mutex<Phones>,
+    asked_of_phones: std::sync::Mutex<AskedOfPhones>,
+    /// The behaviour suite's stand-in for a phone ([`crate::phones::STAND_IN_VARIABLE`]).
+    phone_stand_in: Option<String>,
     clock: Clock,
     areas: Arc<Mutex<Areas>>,
     observations: Arc<Observations>,
@@ -176,6 +188,19 @@ pub struct DebianHal {
     factory: Arc<factory::Factory>,
 }
 
+/// What the networks area says of the phones: which get the internet check, the one in use among them.
+#[derive(Debug, Default)]
+struct AskedOfPhones {
+    checked: BTreeSet<u32>,
+}
+
+impl From<&Networks> for AskedOfPhones {
+    fn from(networks: &Networks) -> Self {
+        let in_use = networks.wan.filter(|line| *line >= wrenway_hal::MOBILE_FROM);
+        AskedOfPhones { checked: networks.checked.iter().copied().chain(in_use).collect() }
+    }
+}
+
 impl DebianHal {
     /// The HAL of a box with the ports in `table`, whose interfaces it finds in `sysfs` (normally
     /// [`interfaces::SYSFS`]). Making it changes nothing on the box: the HAL waits for the core.
@@ -189,6 +214,9 @@ impl DebianHal {
             sysfs,
             ports: std::sync::Mutex::new(ports),
             told_radio: Default::default(),
+            phones: std::sync::Mutex::default(),
+            asked_of_phones: std::sync::Mutex::default(),
+            phone_stand_in: None,
             clock: Clock::default(),
             areas: Arc::default(),
             observations: Arc::default(),
@@ -255,6 +283,20 @@ impl DebianHal {
     /// Used by the behaviour suite only.
     pub fn with_dhcp_t1_t2(self, t1_t2: Option<(u32, u32)>) -> Self {
         DebianHal { dhcp_t1_t2: t1_t2, ..self }
+    }
+
+    /// The same HAL, taking an interface for a phone's ([`crate::phones::STAND_IN_VARIABLE`]).
+    /// Used by the behaviour suite only.
+    pub fn with_phone_stand_in(self, phone_stand_in: Option<String>) -> Self {
+        DebianHal { phone_stand_in, ..self }
+    }
+
+    /// Every line the internet may come in on: the ports, and each phone plugged in since the HAL started
+    /// ([`crate::phones`]). A phone is no port, so whatever is about the LAN side takes [`Self::ports`].
+    pub fn lines(&self) -> Vec<Port> {
+        let mut lines = self.ports();
+        lines.extend(self.phones().lines());
+        lines
     }
 
     /// Each port with the interface that is it now, found again each time: a NIC unplugged and
@@ -401,14 +443,15 @@ impl Hal for DebianHal {
         self.converge(&mut areas, &[Part::Firewall]).await
     }
 
-    /// Each port's byte counters, from its NIC's kernel statistics: a port whose NIC is gone has none.
+    /// Each port's byte counters, and each phone's, from its NIC's kernel statistics: one whose NIC is gone
+    /// has none.
     async fn port_counters(&self) -> Result<Vec<PortCounters>, HalError> {
         let counted = |port: &Port| {
             let cable = interfaces::under(&self.sysfs, port.interface.as_ref()?);
             let (received_bytes, sent_bytes) = interfaces::counters(&self.sysfs, &cable)?;
             Some(PortCounters { port: port.number, received_bytes, sent_bytes })
         };
-        Ok(self.ports().iter().filter_map(counted).collect())
+        Ok(self.lines().iter().filter_map(counted).collect())
     }
 
     /// Each device's byte counts, from the sets the firewall counts them in ([`render::counters`]).
@@ -457,12 +500,15 @@ impl Hal for DebianHal {
     async fn apply_networks(&self, desired: Networks) -> Result<(), HalError> {
         render::group_vlans(&desired).map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
-        areas.networks = Some(desired);
+        *self.asked_of_phones() = AskedOfPhones::from(&desired);
+        let Areas { networks, changeover, .. } = &mut *areas;
+        changeover.handed(networks.as_ref(), &desired, Instant::now());
+        *networks = Some(desired);
         self.converge(&mut areas, &WITH_THE_NETWORKS).await?;
         // The resolver follows the LAN address, and the DNS servers the WAN lease names now.
         if let Ok(links) = links::list().await {
             let wan = areas.networks.as_ref().and_then(|n| n.wan);
-            areas.forwarders = upstream::wan_dns(&self.ports(), wan, &links);
+            areas.forwarders = upstream::wan_dns(&self.lines(), wan, &links);
         }
         self.converge_resolver(&mut areas).await?;
         self.bounce(&mut areas).await;
@@ -477,7 +523,7 @@ impl Hal for DebianHal {
     /// A device this call puts in the black hole is then taken off the box's own Wi-Fi, if it is on
     /// it.
     async fn apply_reachability(&self, desired: Reachability) -> Result<(), HalError> {
-        render::nftables::ruleset(None, &Default::default(), &desired).map_err(HalError::Failed)?;
+        render::nftables::ruleset(None::<&str>, &Default::default(), &desired).map_err(HalError::Failed)?;
         render::black_hole::table(&Default::default(), &desired.black_hole, &Default::default())
             .map_err(HalError::Failed)?;
         let mut areas = self.areas.lock().await;
@@ -708,13 +754,13 @@ impl Hal for DebianHal {
             }
         }
     }
-    /// Measures the internet over the lease on the WAN port ([`crate::speed`]).
+    /// Measures the internet over the lease on the line in use ([`crate::speed`]).
     async fn internet_speed(&self) -> Result<BoxStream<'static, Result<SpeedProgress, HalError>>, HalError> {
         let wan = self.areas.lock().await.networks.as_ref().and_then(|n| n.wan);
         let links = links::list().await.map_err(failed)?;
-        let held = upstream::held(&self.ports(), &links).into_iter().find(|h| Some(h.port) == wan);
-        let held = held.ok_or_else(|| HalError::Failed("no_internet: the WAN port has no address".into()))?;
-        tracing::info!("measuring the internet over port {}, as the core asked", held.port);
+        let held = upstream::held(&self.lines(), &links).into_iter().find(|h| Some(h.port) == wan);
+        let held = held.ok_or_else(|| HalError::Failed("no_internet: the line in use has no address".into()))?;
+        tracing::info!("measuring the internet over line {}, as the core asked", held.port);
         #[cfg(target_os = "linux")]
         return Ok(crate::speed::internet(held.interface, held.dns));
         #[cfg(not(target_os = "linux"))]

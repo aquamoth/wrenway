@@ -7,7 +7,7 @@
 //   ends at its interface, or, where the appliance can't tell the port (or on Wi-Fi), at the rim
 //   facing the line; at a device, at its centre.
 // - **Lines.** As thick as the speed the cable runs at, by the focus's size where it runs; orange where
-//   an open anomaly is, the Internet's blue, Wi-Fi light blue, a cable grey; faded to an offline device,
+//   an open anomaly is, green for the internet connection in use, red for one with no internet and blue for one that waits (#507), Wi-Fi light blue, a cable grey; faded to an offline device,
 //   and greyed to a switch or an access point that waits for trust (`greyed`, #175). A device on the
 //   network in several places at once has a line from each (#256), keyed by `elsewhereKey`.
 // - **Badges.** A Wi-Fi device's signal and a slow cable's speed go on a free stretch of their line:
@@ -16,11 +16,11 @@
 // - **Labels.** A device's name and group mark show while it is drawn at half its size or more; a
 //   hub's name while it is the selected one or at 0.42 or more; the Internet's above 0.45.
 import { badged, lens, type Drawn, type Lens, type Placed, type Pt } from './layout'
-import { IFACE, ICON, isHub, lineColour, lineWidth, shapeOf, type Shape } from './shapes'
+import { IFACE, ICON, isHub, lineColour, lineWidth, shapeOf, slotOf, type Shape } from './shapes'
 import type { Attach, Node } from './tree'
 
-/** An interface circle: a port in use, on a hub's rim, from its centre at full size. */
-export type Iface = { port: number; x: number; y: number; attention: boolean }
+/** An interface circle: a port in use, or the router's USB with a phone on it, on a hub's rim, from its centre at full size. */
+export type Iface = { port: number; usb: boolean; x: number; y: number; attention: boolean; down: boolean }
 
 /** A box, from an item's centre at full size, or on screen. */
 export type Box = { x0: number; x1: number; y0: number; y1: number }
@@ -38,11 +38,11 @@ export const DEVICE_LABEL = { size: 11.5, name: 35, mark: 47 }
 /** A quiet mark's type size: a device's access group, or the group of a switch or an access point apart. */
 export const MARK = 9.5
 
-/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves; orange (`warn`) for a device still on an old IP (#321), and that it is. */
-export type Mark = { group: string; text: string; warn?: boolean }
+/** A quiet mark: the access group's icon (drawn as `GroupIcon` draws it, by the group's id) and words after it, its name and, for a device on its way to the group's subnet, that it moves; orange (`warn`) for a device still on an old IP (#321), and that it is; of a phone on the router's USB no icon, and whether its internet is used (#507). */
+export type Mark = { group?: string; text: string; warn?: boolean }
 
 /** A quiet mark's width: its icon, a gap, its words. */
-export const markWidth = (mark: Mark) => MARK + 2 + textWidth(mark.text, MARK)
+export const markWidth = (mark: Mark) => (mark.group ? MARK + 2 : 0) + textWidth(mark.text, MARK)
 
 /**
  * What a hub's label says on the map: its name; an inferred switch's how many devices are behind it
@@ -179,7 +179,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
   for (const p of list) {
     for (const e of p.node.elsewhere ?? []) want(e.parent.key, e.attach.port, p.node.key)
     if (!p.parent || !p.attach) continue
-    want(p.parent.key, p.attach.port, p.node.key)
+    want(p.parent.key, slotOf(p.attach), p.node.key)
     want(p.node.key, p.attach.uplink, p.parent.key)
   }
   const angles = new Map([...wants].map(([key, w]) => [key, spread(w, 2 * Math.asin(Math.min(1, (IFACE + 1.5) / shapes.get(key)!.round!)))]))
@@ -199,7 +199,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     const parent = p.parent && placed.get(p.parent.key)
     if (!parent || !p.attach || !screen.has(parent.node.key)) continue
     const a = p.attach
-    const from = end(parent, a.port, screen.get(p.node.key)!)
+    const from = end(parent, slotOf(a), screen.get(p.node.key)!)
     const to = end(p, a.uplink, screen.get(parent.node.key)!)
     const k = (from.scale + to.scale) / 2
     const offline = p.node.kind === 'device' && !p.node.online
@@ -221,12 +221,14 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
       const s = screen.get(p.node.key)!
       const shape = shapes.get(p.node.key)!
       const r = shape.round
-      const portAttention = (port: number) => p.node.ports.some((q) => q.port === port && q.attention) || p.node.children.some((c) => c.port === port && !!c.attention)
-      const ifaces = r === undefined ? [] : [...(angles.get(p.node.key) ?? [])].map(([port, a]) => ({ port, x: Math.cos(a) * r, y: Math.sin(a) * r, attention: portAttention(port) }))
+      const portAttention = (port: number) => p.node.ports.some((q) => q.port === port && q.attention) || p.node.children.some((c) => slotOf(c) === port && !!c.attention)
+      const down = (port: number) => p.node.children.some((c) => slotOf(c) === port && !!c.down) || (!!p.node.internetDown && (p.node.internet?.usb === port || p.node.ports.some((q) => q.port === port && q.wan)))
+      const usb = new Set([p.node.internet?.usb, ...p.node.children.map((c) => c.usb)])
+      const ifaces = r === undefined ? [] : [...(angles.get(p.node.key) ?? [])].map(([port, a]) => ({ port, usb: usb.has(port), x: Math.cos(a) * r, y: Math.sin(a) * r, attention: portAttention(port), down: down(port) }))
       const isSelected = p.node.key === selected
       return { placed: p, at: s, shape, ifaces, selected: isSelected, labels: isSelected || s.scale >= 0.42 }
     })
-  const devices: DeviceDrawn[] = list.filter((p) => p.node.kind === 'device').map((p) => ({ placed: p, at: screen.get(p.node.key)!, labels: screen.get(p.node.key)!.scale >= 0.5 }))
+  const devices: DeviceDrawn[] = list.filter((p) => p.node.kind === 'device' || p.node.kind === 'phone').map((p) => ({ placed: p, at: screen.get(p.node.key)!, labels: screen.get(p.node.key)!.scale >= 0.5 }))
   const internetPlaced = list.find((p) => p.node.kind === 'internet')
   const internet = internetPlaced && { placed: internetPlaced, at: screen.get(internetPlaced.node.key)!, labels: screen.get(internetPlaced.node.key)!.scale > 0.45 }
 
@@ -236,7 +238,9 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
   for (const d of devices) for (const b of deviceBoxes(d.placed.node, d.labels, mark(d.placed.node))) keepOff.push(boxAt(d.at, b))
   if (internet) {
     keepOff.push({ cx: internet.at.x, cy: internet.at.y, r: ICON * internet.at.scale })
-    if (internet.labels) keepOff.push(boxAt(internet.at, { x0: -36, x1: 36, y0: -38, y1: -22 }))
+    const via = internetPlaced!.node.via
+    const w = Math.max(72, via ? markWidth({ text: via }) + 4 : 0)
+    if (internet.labels) keepOff.push(boxAt(internet.at, { x0: -w / 2, x1: w / 2, y0: 23, y1: via ? 50 : 38 }))
   }
   for (const h of hubs) {
     keepOff.push({ cx: h.at.x, cy: h.at.y, r: ((h.shape.round ?? h.shape.w / 2) + IFACE + 2) * h.at.scale })

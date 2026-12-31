@@ -11,7 +11,7 @@ use super::{
     room::{self, MONTH, WEEK, YEAR},
     slots::{DAY, HOUR, Slot, Speed},
 };
-use crate::{own_file, resources::Amount};
+use crate::{derive::CABLE, own_file, resources::Amount};
 
 /// The file's name, beside the store.
 pub const FILE: &str = "traffic.sqlite";
@@ -33,6 +33,34 @@ pub(super) enum Counted {
     Address { address: String, group: String },
     /// What a port of the appliance carried.
     Port(u32),
+    /// What a way to the internet carried.
+    Line(Line),
+}
+
+/// A way to the internet (#507): the internet cable, whichever port it is on, or a phone. A phone keeps its
+/// name here, so that what it carried can be told once it is unplugged.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Line(String);
+
+impl Line {
+    pub fn cable() -> Line {
+        Line(CABLE.into())
+    }
+
+    /// The phone with this id, which names itself `name`.
+    pub fn phone(id: &str, name: &str) -> Line {
+        Line(format!("{id}\n{name}"))
+    }
+
+    /// [`CABLE`], or the phone's id.
+    pub fn id(&self) -> &str {
+        self.0.split_once('\n').map_or(&self.0, |(id, _)| id)
+    }
+
+    /// The phone's name; `None` for the cable.
+    pub fn name(&self) -> Option<&str> {
+        self.0.split_once('\n').map(|(_, name)| name)
+    }
 }
 
 impl Counted {
@@ -43,6 +71,8 @@ impl Counted {
             Counted::Group(group) => (group, "", 0),
             Counted::Address { address, group } => (group, address, 0),
             Counted::Port(port) => ("", "", *port),
+            // An address with no group is no device's.
+            Counted::Line(line) => ("", &line.0, 0),
         }
     }
 
@@ -51,6 +81,7 @@ impl Counted {
             (true, true, 0) => Counted::Home,
             (true, true, port) => Counted::Port(port),
             (false, true, _) => Counted::Group(group),
+            (true, false, _) => Counted::Line(Line(address)),
             _ => Counted::Address { address, group },
         }
     }

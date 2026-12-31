@@ -82,6 +82,12 @@ impl Tally {
                 .map(|(_, id)| *id)
                 .collect()),
             Whose::Port(port) => one(of(Counted::Port(*port))),
+            Whose::Line(id) => one(self
+                .series
+                .iter()
+                .filter(|(c, _)| matches!(c, Counted::Line(line) if line.id() == id))
+                .map(|(_, series)| *series)
+                .collect()),
             Whose::PortOf(..) => vec![],
         }
     }

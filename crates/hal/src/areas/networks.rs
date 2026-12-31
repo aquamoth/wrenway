@@ -10,6 +10,11 @@ use serde::{Deserialize, Serialize};
 /// The DHCP server serves from the rest of the LAN subnet, and from the rest of each group subnet
 /// (see [`crate::Dhcp`]).
 ///
+/// **A phone as a line** (contract version 63, #507): a phone plugged into the box that shares its
+/// mobile internet over USB gets a DHCP client like a port with no WAN, and never joins the LAN. The
+/// core names it as `wan` while the internet port has no internet, and the box routes, masquerades,
+/// shapes and asks its DNS servers there as it did on the port.
+///
 /// The group subnets share the LAN's ports with the LAN subnet, untagged: a device's frames reach
 /// the appliance the same way whichever subnet its address is in, and traffic between two of them
 /// is routed through the appliance, as traffic to the internet is.
@@ -35,8 +40,9 @@ use serde::{Deserialize, Serialize};
 /// group VLAN. Before Activate the access groups have no VLAN, so the trunks carry it alone.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize, zlink::introspect::CustomType)]
 pub struct Networks {
-    // The WAN port, by the number printed on the box (from 1): where the internet comes in, and
-    // what the appliance routes out through. Null while there is no WAN.
+    // The line in use, where the internet comes in and what the appliance routes out through: the
+    // WAN port, by the number printed on the box (from 1), or a phone sharing its mobile internet,
+    // by the number the HAL gave it ([`crate::MobileConnection::number`]). Null while there is none.
     pub wan: Option<u32>,
     // The appliance's own IPv4 address on the LAN, such as "192.168.37.1": the LAN subnet's first.
     pub lan_address: String,
@@ -52,6 +58,15 @@ pub struct Networks {
     // port carries the LAN untagged only.
     #[serde(default)]
     pub trunks: Vec<u32>,
+    // The line the appliance is leaving (contract version 63, #507), numbered as `wan`: what is
+    // open on it goes on there, and everything new goes out through `wan`. A line that is neither
+    // of the two has its open connections ended, so that each device opens them again on `wan`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaving: Option<u32>,
+    // The phones, besides the line in use, that the HAL runs the internet check over (contract
+    // version 63): a check uses mobile data, so no other phone gets one. Every port gets them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checked: Vec<u32>,
 }
 
 /// One access group's group subnet, with the appliance's own address in it, and its group VLAN.

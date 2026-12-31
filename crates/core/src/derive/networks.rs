@@ -1,13 +1,15 @@
 use wrenway_hal::{GroupNetwork, Networks};
 
-use super::wan_port;
+use super::line;
 use crate::{
-    observations::PortLeases,
+    mobile,
+    observations::Ports,
     state::{GroupId, LanSubnet, State},
     wiring::Wiring,
 };
 
-/// The networks area: the WAN port, the one set by hand or else the one the WAN pick chose; the
+/// The networks area: the line the internet goes over, the WAN port (the one set by hand or else the
+/// one the WAN pick chose) or a phone, with the phone it is leaving and those to check (#507); the
 /// LAN subnet the appliance picked, with its own address in it, the subnet's first; each access
 /// group's group subnet, with the appliance on its first address too (Home's is the LAN subnet itself
 /// from first boot, #203), before Activate as well (no
@@ -20,7 +22,7 @@ use crate::{
 /// can't leave the setup group: a frame on the Infrastructure VLAN gets the Infrastructure network's
 /// rules, which reach nothing but the appliance. The engine picks the subnets before it hands the
 /// HAL anything; until then the LAN fields are empty and there are no groups.
-pub fn networks(state: &State, leases: &PortLeases, wiring: &Wiring) -> Networks {
+pub fn networks(state: &State, ports: &Ports, wiring: &Wiring) -> Networks {
     let (lan_address, lan_prefix) = state.lan.map(|lan| (lan.address().to_string(), lan.prefix)).unwrap_or_default();
     let network = |id: GroupId, subnet: LanSubnet, vlan: Option<u16>| GroupNetwork {
         id: id.0,
@@ -36,7 +38,15 @@ pub fn networks(state: &State, leases: &PortLeases, wiring: &Wiring) -> Networks
         })
         .chain(state.infrastructure_network.map(|i| network(GroupId::infrastructure(), i.subnet, Some(i.vlan))))
         .collect();
-    Networks { wan: wan_port(state, Some(leases)), lan_address, lan_prefix, groups, trunks: wiring.trunks.clone() }
+    Networks {
+        wan: line(state, Some(ports)),
+        lan_address,
+        lan_prefix,
+        groups,
+        trunks: wiring.trunks.clone(),
+        leaving: ports.line.leaving.map(|leaving| leaving.phone),
+        checked: mobile::checked(state, ports),
+    }
 }
 
 #[cfg(test)]
@@ -46,7 +56,7 @@ mod tests {
     use super::*;
     use crate::state::{GroupId, GroupSpec, LanSubnet};
 
-    fn modem_on(port: u32) -> PortLeases {
+    fn modem_on(port: u32) -> Ports {
         let now = Time("2030-01-01T10:00:00Z".parse().unwrap());
         let lease = UpstreamLease {
             address: "198.51.100.102".into(),
@@ -56,13 +66,13 @@ mod tests {
             reached_internet: Some(now),
             server_hardware_address: None,
         };
-        PortLeases::from([(port, lease)])
+        Ports { leases: [(port, lease)].into(), ..Ports::default() }
     }
 
     #[test]
     fn the_wan_is_the_port_the_wan_pick_chose_until_one_is_set_by_hand() {
         assert_eq!(networks(&State::default(), &modem_on(2), &Wiring::default()).wan, Some(2));
-        assert_eq!(networks(&State::default(), &PortLeases::new(), &Wiring::default()).wan, None);
+        assert_eq!(networks(&State::default(), &Ports::default(), &Wiring::default()).wan, None);
     }
 
     #[test]

@@ -43,9 +43,9 @@ pub fn speed_tests(
             failure: tests.failures.get(id).cloned(),
         },
     };
-    let leases = ports.map(|p| &p.leases);
-    let wan = super::wan_port(state, leases);
-    let leased = wan.is_some_and(|port| leases.is_some_and(|l| l.contains_key(&port)));
+    // Over whichever the internet goes now, a phone too.
+    let wan = super::line(state, ports);
+    let leased = wan.is_some_and(|line| ports.is_some_and(|p| p.all_leases().contains_key(&line)));
     let wan_mbps = wan.and_then(|port| ports?.speeds.get(&port)?.speed_mbps);
     let internet =
         test(INTERNET, Some(SPEED_SERVER.into()), wan_mbps, (!leased).then_some(SpeedTestCannot::NoInternet));

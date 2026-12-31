@@ -389,7 +389,7 @@ pub fn wiring(
         .collect();
     let facts = Facts {
         ports: &ports.all,
-        wan: super::wan_port(state, Some(&ports.leases)),
+        wan: super::wan_port(state, Some(ports)),
         heard: &heard,
         box_address: ports.box_address.as_deref(),
         speeds: &ports.speeds,

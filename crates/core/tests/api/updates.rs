@@ -406,6 +406,21 @@ async fn a_release_just_out_one_that_failed_here_and_one_the_owner_didnt_ask_for
 }
 
 #[tokio::test]
+async fn an_update_comes_over_a_phones_mobile_internet_too() {
+    let router = Router::new().await;
+    router.core.patch("/api/v1/wans/1", json!({ "spec": { "port": 1 } })).await;
+    let (_, window) = router.core.get("/api/v1/changesets/pending").await;
+    router.core.post("/api/v1/changesets/pending/confirm", json!({ "id": window["id"] })).await;
+    router.core.report_upstream(1, false);
+    router.core.report_phone();
+    let in_use = |wan: &Value| wan["status"]["mobile"][0]["in_use"] == true;
+    router.core.get_until("/api/v1/wans/1", in_use).await;
+    router.releases.publishes("1.2.0", LONG_AGO).unwrap();
+    router.falls(NIGHT);
+    router.upgrade(|job| job["version"] == "1.2.0").await;
+}
+
+#[tokio::test]
 async fn a_download_that_fails_at_night_is_tried_again_and_a_cancelled_one_isnt() {
     let router = Router::new().await;
     router.set(json!({ "ring": "nightly" })).await;

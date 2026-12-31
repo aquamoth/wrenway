@@ -17,6 +17,10 @@
 // (devices/moving.ts); one still on an old IP (#321) says that, orange (mark.ts). First boot's
 // Your network step draws the same map (setup/scan/ScanStep.tsx).
 //
+// A tap on the Internet opens its sheet, and one on a phone on the router's USB that phone's (#507,
+// ../../wan/). While the internet port has no internet, the Internet's line is red; a phone's that
+// doesn't share its internet is orange while the home has none.
+//
 // Arrange, beside the funnel, lets the owner put the home's floor plans behind the map and drag items to
 // where they are (#419, ArrangeMap.tsx). Meanwhile Done and Cancel stand in its place: Done saves it all
 // at once, Cancel drops it. Where an access point that was measured is placed elsewhere, Done first asks whether
@@ -30,7 +34,7 @@
 // ends the measuring first, and then the coverage.
 //
 // The Internet, the router and each switch and access point have a dot before their names that says
-// whether they are reachable, live (the Internet while the WAN's lease reaches it, the router while
+// whether they are reachable, live (the Internet by its own cable, or its phone where there is no cable, the router while
 // this page reaches it, the rest while the appliance sees them). While this page can't reach the
 // appliance nothing else can be known, so the other dots turn grey.
 import { useMemo, useState, type ReactNode } from 'react'
@@ -46,6 +50,9 @@ import { cx } from '../../ui/cx'
 import { blocked, useSend } from '../../ui/send'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
 import { Spinner } from '../../ui/Spinner'
+import { reached as internetThere } from '../../wan/internet'
+import { InternetSheet } from '../../wan/InternetSheet'
+import { PhoneSheet } from '../../wan/PhoneSheet'
 import { ArrangeMap } from './ArrangeMap'
 import { arrange, useDraft } from './arranging'
 import type { Reach } from './art'
@@ -74,7 +81,7 @@ export function NetworkTab({ go }: TabProps) {
   const [focus, setFocus] = useState<{ key: string }>()
   const [coverage, setCoverage] = useState<'shown' | 'measuring'>()
 
-  const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, coverage ? [] : devices, filter, anomalies), [infrastructure, links, devices, filter, anomalies, coverage])
+  const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, coverage ? [] : devices, filter, anomalies, coverage || draft ? undefined : wan), [infrastructure, links, devices, filter, anomalies, coverage, draft, wan])
 
   const known = (reach: Reach): Reach => (reached ? reach : 'unknown')
   const reach = (node: Node): Reach => (node.id === ROUTER ? state(reached) : known(state(node.online)))
@@ -87,7 +94,12 @@ export function NetworkTab({ go }: TabProps) {
     }
     return kind === 'device' ? <DeviceSheet id={id} follow={follow} {...sheet} /> : <InfrastructureSheet id={id} port={port} onSettings={id === ROUTER ? () => go('settings') : undefined} follow={follow} {...sheet} />
   }
-  const onOpen = (node: Node) => openSheet((sheet) => draw({ kind: node.kind === 'device' ? 'device' : 'item', id: node.id }, sheet))
+  const onOpen = (node: Node) =>
+    openSheet((sheet) => {
+      if (node.kind === 'internet') return <InternetSheet daily {...sheet} />
+      if (node.kind === 'phone') return <PhoneSheet daily id={node.id} {...sheet} />
+      return draw({ kind: node.kind === 'device' ? 'device' : 'item', id: node.id }, sheet)
+    })
 
   const drawMap = (root: Node, floorPlans: FloorPlans, wan: Wan) => {
     const all = { root, reach, internet: known(internet(wan)), mark }
@@ -203,10 +215,10 @@ function HeadButton({ onClick, primary, why, busy, children }: { onClick: () => 
   )
 }
 
-/** Whether the internet is reachable: the WAN has a lease, and the internet comes through it. */
-function internet(wan: Wan): Reach {
-  if (wan.status.checking) return 'unknown'
-  return state(!!wan.status.lease && wan.status.internet)
+/** Whether the internet is reachable, over the cable or a phone. */
+const internet = (wan: Wan): Reach => {
+  const there = internetThere(wan)
+  return there === undefined ? 'unknown' : state(there)
 }
 
 const state = (reachable: boolean): Reach => (reachable ? 'reachable' : 'unreachable')

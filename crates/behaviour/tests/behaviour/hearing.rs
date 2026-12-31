@@ -46,6 +46,7 @@ async fn the_box() -> (Testbed, Core) {
         lan_prefix: 24,
         groups: vec![],
         trunks: vec![],
+        ..Networks::default()
     })
     .await
     .unwrap();
@@ -149,6 +150,7 @@ async fn a_black_holed_client_is_heard_though_the_box_answers_it_nothing() {
         black_hole: vec![LAPTOP.into()],
         black_hole_ports: vec![],
         paused: vec![],
+        ..Reachability::default()
     };
     core.apply_reachability(reachability).await.expect("the black hole");
     let laptop = bed.plug_client(2, "laptop", LAPTOP, "192.168.37.10/24", LAN).await;

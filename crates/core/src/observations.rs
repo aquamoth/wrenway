@@ -4,9 +4,12 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use wrenway_hal::{DroppedVlan, HeardAddress, HeldAddress, LldpNeighbour, PortSpeed, UpstreamLease, VlanServer};
+use wrenway_hal::{
+    DroppedVlan, HeardAddress, HeldAddress, LldpNeighbour, MobileConnection, PortSpeed, UpstreamLease, VlanServer,
+};
 
 use crate::{
+    mobile::Line,
     recovery::Hearing,
     state::{DeviceId, InfrastructureId, InfrastructureKind},
 };
@@ -222,6 +225,12 @@ pub struct Ports {
     /// The DHCP servers the HAL hears tagged, on a VLAN the DHCP area has it listen on, on a served
     /// port (#319), as it last reported them.
     pub vlan_servers: Vec<VlanServer>,
+    /// The phones plugged into the box (#507), as the HAL last reported them.
+    pub phones: Vec<MobileConnection>,
+    /// The lease on each phone that shares its internet, by its number.
+    pub phone_leases: PortLeases,
+    /// Which of the internet cable and the phones the home's internet goes over ([`crate::mobile`]).
+    pub line: Line,
 }
 
 impl Ports {
@@ -231,6 +240,11 @@ impl Ports {
     pub fn heard(&self) -> Vec<HeardAddress> {
         let now = self.hearing.as_ref().map(|h| h.addresses.as_slice()).unwrap_or_default();
         heard_over(&self.heard_before, now)
+    }
+
+    /// What the ports and the phones see upstream together: the subnets that are taken there.
+    pub fn all_leases(&self) -> PortLeases {
+        self.leases.iter().chain(&self.phone_leases).map(|(number, lease)| (*number, lease.clone())).collect()
     }
 
     /// Every hardware address heard on a box port now by its LLDP or by tagged frames the box drops,

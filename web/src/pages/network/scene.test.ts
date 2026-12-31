@@ -28,6 +28,21 @@ const deg = (rad: number) => (rad * 180) / Math.PI
 const within = (r: Box, o: Box) => r.x0 < o.x1 && o.x0 < r.x1 && r.y0 < o.y1 && o.y0 < r.y1
 
 describe('interfaces', () => {
+  it('have one on the router for each phone on its USB, and one for the Internet that comes over a phone', () => {
+    const phone = (n: number): Attach => ({ usb: 100 + n, wifi: false, attention: n === 1, item: { ...device(String(n)), kind: 'phone' } })
+    const root = { ...household([phone(1), phone(2)]), ports: ports(5), internet: { via: 'Example phone', usb: 103 } }
+    const s = drawn(root)
+    const { ifaces, at } = s.hubs.find((h) => h.placed.node === root)!
+    expect(ifaces.filter((f) => f.usb).map((f) => [f.port, f.attention]).sort()).toEqual([[101, true], [102, false], [103, false]])
+    expect(ifaces.filter((f) => !f.usb).map((f) => f.port).sort()).toEqual([1, 3])
+    // Each line ends at its own.
+    for (const [key, port] of [['device:1', 101], ['device:2', 102], ['internet', 103]] as const) {
+      const { from } = s.lines.find((l) => l.key === key)!
+      const iface = ifaces.find((f) => f.port === port)!
+      expect(Math.hypot(from.x - at.x - iface.x * at.scale, from.y - at.y - iface.y * at.scale)).toBeLessThan(0.01)
+    }
+  })
+
   it('nudges two interfaces that would collide apart, each by as little as it can, and leaves the rest', () => {
     const gap = 0.3
     const out = spread(

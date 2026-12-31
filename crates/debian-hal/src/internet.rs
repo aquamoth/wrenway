@@ -1,6 +1,7 @@
-//! The internet check over each port's lease: DNS resolves the check host, and HTTPS opens to it
-//! with a certificate the OS trust store verifies. A captive upstream (a certificate the store
-//! doesn't know) or a dead modem (no answer) is no internet.
+//! The internet check over each line's lease: DNS resolves a check host, and HTTPS opens to it
+//! with a certificate the OS trust store verifies. Either of two hosts does, run by two companies, so
+//! that one of them being down is never taken for the internet being down (#507). A captive upstream (a
+//! certificate the store doesn't know) or a dead modem (no answer) is no internet.
 //!
 //! The check goes out over sockets bound to the port's interface, never through the default route,
 //! and asks the DNS servers the port's own lease named, so it needs nothing else on the box (not
@@ -8,7 +9,8 @@
 //! renderer writes for it ([`crate::render::BOUND`]).
 //!
 //! When to check is pure ([`Schedule`]): at once on a new lease, then every
-//! [`PASSING_EVERY`] while it passes and every [`FAILING_EVERY`] while it fails. The check itself
+//! [`PASSING_EVERY`] while it passes and every [`FAILING_EVERY`] while it fails; a phone's, which uses its
+//! mobile data, every [`PHONE_PASSING_EVERY`] while it passes, and only while the core says so. The check itself
 //! ([`check`]) is a thin edge, on Linux only.
 //!
 //! A clock far off (a dead battery) fails the certificate's verification. The first port with a
@@ -26,8 +28,20 @@ use crate::upstream::{Held, LeaseId};
 /// The host the check resolves and opens HTTPS to: the host of the release manifest.
 pub const CHECK_HOST: &str = "github.com";
 
+/// The host it tries when [`CHECK_HOST`] doesn't answer: another company's, on another network.
+pub const OTHER_HOST: &str = "www.cloudflare.com";
+
+/// How long [`CHECK_HOST`] has before [`OTHER_HOST`] is tried beside it.
+pub const OTHER_AFTER: Duration = Duration::from_secs(2);
+
+/// How long the whole check may take.
+pub const WITHIN: Duration = Duration::from_secs(5);
+
 /// How soon a port is checked again after its check passed.
-pub const PASSING_EVERY: Duration = Duration::from_secs(30);
+pub const PASSING_EVERY: Duration = Duration::from_secs(10);
+
+/// How soon a phone in use is, when that is longer.
+pub const PHONE_PASSING_EVERY: Duration = Duration::from_secs(30);
 
 /// What [`PASSING_EVERY`] is called in the HAL's environment, in seconds, for the behaviour suite.
 /// The image never sets it.
@@ -107,17 +121,59 @@ impl Schedule {
     /// no longer holds changes nothing.
     pub fn ended(&mut self, port: u32, lease: LeaseId, passed: bool, now: Instant) {
         if let Some(planned) = self.planned.get_mut(&port).filter(|p| p.lease == lease) {
-            planned.next = Some(now + if passed { self.passing_every } else { self.failing_every });
+            let passing_every = match port >= wrenway_hal::MOBILE_FROM && self.passing_every == PASSING_EVERY {
+                true => PHONE_PASSING_EVERY,
+                false => self.passing_every,
+            };
+            planned.next = Some(now + if passed { passing_every } else { self.failing_every });
         }
     }
 }
 
-/// Checks the internet over the lease `held`: the check host resolved by the lease's DNS servers,
+/// Checks the internet over the lease `held`: a check host resolved by the lease's DNS servers,
 /// then HTTPS to it, verified against the OS trust store, all over sockets bound to its interface.
-/// Says why when it fails.
+/// It passes when either host does. Says why the first fails when both do.
 #[cfg(target_os = "linux")]
 pub async fn check(held: &Held) -> Result<(), String> {
-    linux::check(&held.interface, &held.dns).await
+    let host = |host| linux::check(host, &held.interface, &held.dns);
+    either(host(CHECK_HOST), host(OTHER_HOST)).await
+}
+
+/// Runs `first`, and `other` too once `first` failed or [`OTHER_AFTER`] passed: done as one passes, or
+/// after [`WITHIN`].
+async fn either(
+    first: impl Future<Output = Result<(), String>>,
+    other: impl Future<Output = Result<(), String>>,
+) -> Result<(), String> {
+    let mut first = std::pin::pin!(first);
+    let mut why = None;
+    let both = async {
+        match tokio::time::timeout(OTHER_AFTER, &mut first).await {
+            Ok(Ok(())) => return Ok(()),
+            Ok(Err(e)) => why = Some(e),
+            Err(_) => {}
+        }
+        let mut other = std::pin::pin!(other);
+        if why.is_none() {
+            tokio::select! {
+                passed = &mut first => match passed {
+                    Ok(()) => return Ok(()),
+                    Err(e) => why = Some(e),
+                },
+                passed = &mut other => match passed {
+                    Ok(()) => return Ok(()),
+                    Err(_) => return first.await,
+                },
+            }
+        }
+        other.await
+    };
+    let done = tokio::time::timeout(WITHIN, both).await;
+    match done {
+        Ok(Ok(())) => Ok(()),
+        Ok(Err(e)) => Err(why.unwrap_or(e)),
+        Err(_) => Err(why.unwrap_or_else(|| format!("neither host answered within {} s", WITHIN.as_secs()))),
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -144,17 +200,17 @@ mod linux {
     };
     use tokio_rustls::TlsConnector;
 
-    use super::{ANSWER_WITHIN, CHECK_HOST, OPEN_WITHIN, dns};
+    use super::{ANSWER_WITHIN, OPEN_WITHIN, dns};
 
-    pub async fn check(interface: &str, servers: &[Ipv4Addr]) -> Result<(), String> {
-        let addresses = resolve(CHECK_HOST, interface, servers).await?;
+    pub async fn check(host: &str, interface: &str, servers: &[Ipv4Addr]) -> Result<(), String> {
+        let addresses = resolve(host, interface, servers).await?;
         let to = SocketAddr::from((addresses[0], 443));
         let tcp = timeout(OPEN_WITHIN, connect(interface, to))
             .await
             .map_err(|_| format!("HTTPS to {to} didn't open within {} s", OPEN_WITHIN.as_secs()))?
             .map_err(|e| format!("HTTPS to {to}: {e}"))?;
         let connector = TlsConnector::from(trusted()?);
-        let name = ServerName::try_from(CHECK_HOST).expect("a DNS name");
+        let name = ServerName::try_from(host.to_string()).expect("a DNS name");
         timeout(OPEN_WITHIN, connector.connect(name, tcp))
             .await
             .map_err(|_| format!("HTTPS to {to} didn't finish its handshake within {} s", OPEN_WITHIN.as_secs()))?
@@ -263,8 +319,48 @@ mod tests {
 
         assert_eq!(ports(&schedule.due(&leases, at(5))), Vec::<u32>::new());
         assert_eq!(ports(&schedule.due(&leases, at(6))), [3]);
-        assert_eq!(ports(&schedule.due(&leases, at(30))), Vec::<u32>::new());
-        assert_eq!(ports(&schedule.due(&leases, at(31))), [1]);
+        assert_eq!(ports(&schedule.due(&leases, at(10))), Vec::<u32>::new());
+        assert_eq!(ports(&schedule.due(&leases, at(11))), [1]);
+    }
+
+    #[test]
+    fn a_phones_passing_check_is_repeated_less_often_than_a_ports_since_it_uses_mobile_data() {
+        let mut schedule = Schedule::default();
+        let start = Instant::now();
+        let leases = [held(101, "192.0.2.150")];
+        schedule.due(&leases, start);
+        schedule.ended(101, LeaseId::from(&leases[0].lease), true, start);
+
+        assert_eq!(ports(&schedule.due(&leases, start + Duration::from_secs(29))), Vec::<u32>::new());
+        assert_eq!(ports(&schedule.due(&leases, start + PHONE_PASSING_EVERY)), [101]);
+    }
+
+    async fn after(seconds: u64, result: Result<(), String>) -> Result<(), String> {
+        tokio::time::sleep(Duration::from_secs(seconds)).await;
+        result
+    }
+
+    fn no(why: &str) -> Result<(), String> {
+        Err(why.into())
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn either_host_answering_is_internet_and_neither_is_none() {
+        assert_eq!(either(after(1, Ok(())), after(9, no("never asked"))).await, Ok(()));
+        assert_eq!(either(after(0, no("refused")), after(1, Ok(()))).await, Ok(()));
+        assert_eq!(either(after(60, Ok(())), after(1, Ok(()))).await, Ok(()), "a host that is slow");
+        assert_eq!(either(after(3, Ok(())), after(0, no("refused"))).await, Ok(()), "the first after all");
+        assert_eq!(either(after(0, no("refused")), after(0, no("refused too"))).await, no("refused"));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_check_with_no_answer_ends_in_time_to_check_again() {
+        let start = tokio::time::Instant::now();
+
+        let result = either(after(60, Ok(())), after(60, Ok(()))).await;
+
+        assert_eq!(result, no("neither host answered within 5 s"));
+        assert_eq!(start.elapsed(), WITHIN);
     }
 
     #[test]

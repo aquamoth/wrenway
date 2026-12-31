@@ -7,6 +7,7 @@
 mod browsers;
 mod control;
 mod hal;
+mod phones;
 mod plugins;
 mod slots;
 mod world;
@@ -266,6 +267,32 @@ enum Command {
     Unplug {
         /// The port, by its number on the box.
         port: u32,
+    },
+    /// A phone is plugged into the box's USB (#507), or is as said here from now on. The core uses its
+    /// mobile internet, once it shares it, while the internet cable has none. It prints every phone
+    /// plugged in as JSON.
+    Phone {
+        /// Its model, such as "Pixel 7a": a phone with another is another phone.
+        name: String,
+        /// It shares its internet (USB tethering is on).
+        #[arg(long)]
+        shares: bool,
+        /// Its mobile internet doesn't work.
+        #[arg(long)]
+        no_internet: bool,
+        /// It is on the home's own Wi-Fi too, with this hardware address: that of a device the core knows
+        /// (`lease`). The HAL sees it once the internet goes over the phone.
+        #[arg(long, value_name = "HARDWARE_ADDRESS")]
+        at_home: Option<String>,
+        /// Bits per second that come in over it, for as long as it shares its internet.
+        #[arg(long, value_name = "BPS", default_value_t = 0)]
+        receives: u64,
+        /// Bits per second that go out over it.
+        #[arg(long, value_name = "BPS", default_value_t = 0)]
+        sends: u64,
+        /// It is pulled out.
+        #[arg(long, conflicts_with_all = ["shares", "no_internet", "at_home", "receives", "sends"])]
+        unplug: bool,
     },
     /// The internet beyond a port's upstream comes up or goes down.
     Internet {
@@ -1201,6 +1228,17 @@ async fn run(cli: Cli) -> Result<(), String> {
         Command::Unplug { port } => {
             let mut conn = control::connect(&cli.control).await?;
             print_upstream(conn.unplug(port).await)
+        }
+        Command::Phone { name, shares, no_internet, at_home, receives, sends, unplug } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let how = control::ports::PhoneNow { plugged_in: !unplug, shares, internet: !no_internet, at_home };
+            let plugged = conn
+                .phone(&name, how, receives, sends)
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
+            println!("{}", serde_json::to_string_pretty(&plugged.phones).expect("JSON"));
+            Ok(())
         }
         Command::Internet { port, state } => {
             let mut conn = control::connect(&cli.control).await?;
