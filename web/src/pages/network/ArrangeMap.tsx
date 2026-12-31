@@ -164,7 +164,8 @@ export function ArrangeMap({ root, draft, reach, internet, mark }: {
   const tap = (fn: () => void) => {
     if (!dragged.current) fn()
   }
-  const pickItem = (p: Placed) => tap(() => setPicked({ item: p.node.key }))
+  // A phone on the router's USB comes and goes: it has no place of its own.
+  const pickItem = (p: Placed) => p.node.kind !== 'phone' && tap(() => setPicked({ item: p.node.key }))
   const pickedPlan = picked && 'plan' in picked ? plans.find((p) => p.id === picked.plan) : undefined
   const pickedItem = picked && 'item' in picked ? picked.item : undefined
 
@@ -203,7 +204,7 @@ export function ArrangeMap({ root, draft, reach, internet, mark }: {
             internet={internet}
             onHub={pickItem}
             onDevice={pickItem}
-            onGrab={(node) => (held.current = { item: node.key })}
+            onGrab={(node) => node.kind !== 'phone' && (held.current = { item: node.key })}
             picked={pickedItem}
             under={
               <g role="list" aria-label="Floor plans">

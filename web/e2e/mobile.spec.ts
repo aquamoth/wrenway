@@ -5,8 +5,8 @@ import type { Page } from '@playwright/test'
 import { PASSWORD, expect, test, type Testbed } from './testbed'
 
 const TABLET = '02:00:00:00:00:01'
-/** Orange, as what needs attention is drawn, and the Internet's blue (`ATTENTION`, `BLUE` in src/pages/network/shapes.ts). */
-const [ORANGE, BLUE] = ['#f97316', '#3b82f6']
+/** Orange, as what needs attention is drawn, green for the internet connection in use and blue for one that isn't (`ATTENTION`, `GREEN`, `BLUE` in src/pages/network/shapes.ts). */
+const [ORANGE, GREEN, BLUE] = ['#f97316', '#10b981', '#3b82f6']
 /** The core counts every 10 seconds. */
 const COUNTED = { timeout: 30_000 }
 
@@ -15,8 +15,10 @@ const tab = (page: Page, name: string) => page.getByRole('navigation', { name: '
 const map = (page: Page) => page.getByRole('list', { name: 'Network' })
 const onMap = (page: Page, name: string) => map(page).getByRole('button', { name, exact: true })
 const lines = (page: Page, colour: string) => page.locator(`svg line[stroke="${colour}"]`)
+const usb = (page: Page) => map(page).locator('[data-icon="tabler:usb"]')
+const globes = (page: Page) => map(page).getByText('🌐')
 const card = (page: Page) => page.getByRole('button', { name: /The internet is down/ })
-const modem = (page: Page) => page.getByRole('radio', { name: 'Use a 4G modem' })
+const modem = (page: Page) => page.getByRole('radio', { name: 'Mobile internet' })
 
 /** The line the home's internet goes over, as the simulator was handed it, and the ports it serves. */
 async function served(testbed: Testbed) {
@@ -38,13 +40,16 @@ test('while the internet is down the home goes over a phone, which the map shows
   await tab(page, 'Network').click()
   await expect(onMap(page, 'Pixel 7a Not sharing')).toBeVisible()
   await expect(lines(page, ORANGE)).toHaveCount(0)
+  await expect(lines(page, GREEN), 'the internet’s').toHaveCount(1)
+  await expect(usb(page)).toHaveCount(1)
+  await expect(globes(page), 'a phone that shares nothing is no internet').toHaveCount(1)
 
   await testbed.sim('internet', '1', 'down')
   await expect(lines(page, ORANGE), 'the internet’s and the phone’s').toHaveCount(2)
   await onMap(page, 'Pixel 7a Not sharing').click()
   const phone = page.getByRole('dialog', { name: 'Pixel 7a' })
   await expect(phone.getByRole('alert')).toHaveText('Turn on USB tethering on Pixel 7a')
-  await page.screenshot({ path: test.info().outputPath('not-sharing.png') })
+  await page.screenshot({ path: test.info().outputPath('not-sharing.png'), animations: 'disabled' })
 
   // Its internet is shared: used at once, with nothing to do here.
   await testbed.sim('phone', 'Pixel 7a', '--shares')
@@ -52,16 +57,23 @@ test('while the internet is down the home goes over a phone, which the map shows
   await expect(phone.getByRole('alert')).toHaveCount(0)
   await page.keyboard.press('Escape')
   await expect(onMap(page, 'Pixel 7a In use')).toBeVisible()
-  await expect(lines(page, BLUE)).toHaveCount(1)
+  await expect(lines(page, GREEN), 'the phone’s').toHaveCount(1)
+  await expect(globes(page)).toHaveCount(2)
+  await expect(usb(page)).toHaveCount(1)
   await expect(lines(page, ORANGE), 'the internet’s').toHaveCount(1)
   await page.screenshot({ path: test.info().outputPath('map.png') })
   await expect.poll(() => served(testbed)).toEqual({ ports: [2, 3, 4], internet: 101 })
 
+  await expect(onMap(page, 'Internet').getByLabel('Not reachable'), 'its own cable').toBeVisible()
   await onMap(page, 'Internet').click()
   const internet = page.getByRole('dialog', { name: 'Internet' })
   await expect(internet).toContainText('Pixel 7a · Connected')
   await expect(internet.getByRole('alert')).toHaveText('The internet is downUsing Pixel 7a until it is back')
-  await page.screenshot({ path: test.info().outputPath('internet.png') })
+  await page.screenshot({ path: test.info().outputPath('internet.png'), animations: 'disabled' })
+  const port = internet.getByRole('radio', { name: 'Port 1' })
+  await expect(port).toBeChecked()
+  await expect(port).toHaveAccessibleDescription('Internet 1')
+  await expect(modem(page)).toHaveAccessibleDescription('Internet 2, in use')
   await internet.getByLabel('Move open connections back').selectOption('After 5 minutes')
   await testbed.signIn()
   await expect.poll(async () => ((await testbed.get('/api/v1/wans/1')).body as { spec: object }).spec).toMatchObject({ port: 1, mobile: false, end_mobile_after: 'five_minutes' })
@@ -76,8 +88,17 @@ test('while the internet is down the home goes over a phone, which the map shows
   await testbed.sim('internet', '1', 'up')
   await expect(card(page)).toHaveCount(0)
   await expect.poll(async () => (await served(testbed)).internet).toBe(1)
-  await testbed.sim('phone', 'Pixel 7a', '--unplug')
   await tab(page, 'Network').click()
+  await expect(onMap(page, 'Pixel 7a Waiting')).toBeVisible()
+  await expect(lines(page, GREEN)).toHaveCount(1)
+  await expect(lines(page, BLUE), 'the phone’s').toHaveCount(1)
+  await page.screenshot({ path: test.info().outputPath('waiting.png') })
+  await onMap(page, 'Internet').click()
+  await expect(port).toHaveAccessibleDescription('Internet 1, in use')
+  await expect(modem(page)).toHaveAccessibleDescription('Internet 2')
+  await page.screenshot({ path: test.info().outputPath('internet-waiting.png'), animations: 'disabled' })
+  await page.keyboard.press('Escape')
+  await testbed.sim('phone', 'Pixel 7a', '--unplug')
   await expect(onMap(page, 'Internet')).toBeVisible()
   await expect(map(page).getByRole('button', { name: /^Pixel 7a/ })).toHaveCount(0)
 })
@@ -96,7 +117,10 @@ test('a home with no internet cable is set up on a phone, and every port is its 
   await page.getByLabel('Admin password').fill(PASSWORD)
   await button(page, 'Next').click()
   await expect(page.getByRole('heading', { name: 'Your network' })).toBeVisible()
-  await expect(onMap(page, 'Pixel 7a In use')).toBeVisible()
+  await expect(onMap(page, 'Internet Pixel 7a'), 'the phone is the internet here').toBeVisible()
+  await expect(globes(page)).toHaveCount(1)
+  await expect(usb(page)).toHaveCount(1)
+  await page.screenshot({ path: test.info().outputPath('setup-map.png') })
   await button(page, 'Next').click()
   await expect(page.getByRole('heading', { name: 'Your devices' })).toBeVisible()
   await button(page, 'Next').click()
@@ -107,16 +131,18 @@ test('a home with no internet cable is set up on a phone, and every port is its 
   await expect(card(page)).toHaveCount(0)
   await expect.poll(() => served(testbed)).toEqual({ ports: [1, 2, 3, 4], internet: 101 })
   await tab(page, 'Network').click()
-  await onMap(page, 'Internet').click()
+  await onMap(page, 'Internet Pixel 7a').click()
   await expect(modem(page)).toBeChecked()
+  await expect(modem(page)).toHaveAccessibleDescription('Internet, in use')
+  await page.screenshot({ path: test.info().outputPath('internet-mobile.png'), animations: 'disabled' })
 
   await page.keyboard.press('Escape')
   await testbed.sim('phone', 'Pixel 7a', '--unplug')
   await tab(page, 'Home').click()
-  await expect(card(page)).toContainText('Plug in the 4G modem')
+  await expect(card(page)).toContainText('Plug in the mobile modem')
 })
 
-test('Ready offers a 4G modem beside the ports, before one is plugged in', async ({ testbed }) => {
+test('Ready offers mobile internet beside the ports, before a phone is plugged in', async ({ testbed }) => {
   await testbed.start()
   await testbed.sim('lease', TABLET, '--hostname', 'tablet', '--port', '2')
   const page = await testbed.phone({ device: TABLET })
@@ -133,7 +159,7 @@ test('Ready offers a 4G modem beside the ports, before one is plugged in', async
   await expect(button(page, 'Activate')).toBeDisabled()
   await modem(page).click()
   await expect(modem(page)).toBeChecked()
-  await page.screenshot({ path: test.info().outputPath('ready.png') })
+  await page.screenshot({ path: test.info().outputPath('ready.png'), animations: 'disabled' })
   await button(page, 'Activate').click()
   await expect(tab(page, 'Home')).toBeVisible()
   await expect.poll(() => served(testbed)).toEqual({ ports: [1, 2, 3, 4], internet: null })

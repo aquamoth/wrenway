@@ -2,6 +2,7 @@
 // drawing), as the #161 prototype settled. The router and every switch and access point is a round
 // hub, wide enough that an interface circle for each port in use spaces out round its rim. An inferred
 // switch is a small ring, a device its icon, the Internet a globe.
+import type { Marked } from '../../wan/internet'
 import type { Attach, Node } from './tree'
 
 /** An interface circle's radius: a port in use, on a hub's rim. */
@@ -19,13 +20,17 @@ export const cablePorts = (node: Node) => node.ports.filter((p) => !p.wifi).leng
 /** The router's port the internet is on, where it has a WAN. */
 export const wanOf = (node: Node) => node.ports.find((p) => p.wan)?.port
 
+/** What an item is on at its parent's rim: a port, or the router's USB. */
+export const slotOf = (attach: Attach) => attach.port ?? attach.usb
+
 /** An item's size on the map: a hub is round (`round`, its radius), with its interfaces on its rim. */
 export type Shape = { w: number; h: number; round?: number }
 
 /** How many of a hub's ports have something on them: its children's, the router's internet, and anything else's uplink. */
 export function portsInUse(node: Node, root: boolean): number {
   const own = root ? (wanOf(node) !== undefined ? 1 : 0) : 1
-  return node.children.filter((a) => a.port !== undefined).length + own
+  const usb = root && node.internet?.usb !== undefined ? 1 : 0
+  return node.children.filter((a) => slotOf(a) !== undefined).length + own + usb
 }
 
 export function shapeOf(node: Node, root = node.kind === 'appliance'): Shape {
@@ -39,17 +44,23 @@ export function shapeOf(node: Node, root = node.kind === 'appliance'): Shape {
 
 /** Orange, needing attention (docs/design/interaction.md, Colour): what an open anomaly is on. */
 export const ATTENTION = '#f97316'
-/** The Internet's line. */
+/** The way the home's internet goes now, and a port in use. */
+export const GREEN = '#10b981'
+/** An internet connection that isn't in use. */
 export const BLUE = '#3b82f6'
 /** A Wi-Fi line, from an access point to what is on its Wi-Fi: solid, light blue. */
 export const WIFI = '#38bdf8'
 /** A cable. */
 export const CABLE = '#94a3b8'
 
-/** A line's colour: orange where an open anomaly is (a slow cable too), blue for the Internet's and for a phone the home's internet goes over (#507), light blue on Wi-Fi, grey on a cable. */
+/** An internet connection's colour, its line's and its number's. */
+export const connectionColour = (connection?: Marked) => (connection?.inUse ? GREEN : BLUE)
+
+/** A line's colour: orange where an open anomaly is (a slow cable too), green for the internet connection in use and blue for one that isn't (#507), light blue on Wi-Fi, grey on a cable. */
 export function lineColour(attach: Attach): string {
   if (attach.attention) return ATTENTION
-  if (attach.item.kind === 'internet' || attach.item.inUse) return BLUE
+  const { connection, kind } = attach.item
+  if (connection || kind === 'internet') return connectionColour(connection)
   return attach.wifi ? WIFI : CABLE
 }
 

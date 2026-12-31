@@ -25,7 +25,7 @@ import { useMark } from '../../pages/network/mark'
 import { NetworkMap } from '../../pages/network/NetworkMap'
 import { ONLINE_ONLY, ROUTER, tree, type Node } from '../../pages/network/tree'
 import { useOpenSheet } from '../../ui/sheets'
-import { online } from '../../wan/internet'
+import { down, online } from '../../wan/internet'
 import { InternetSheet } from '../../wan/InternetSheet'
 import { PhoneSheet } from '../../wan/PhoneSheet'
 import { StepActions, type StepProps } from '../step'
@@ -42,7 +42,7 @@ export function ScanStep({ next }: StepProps) {
   const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, devices, ONLINE_ONLY, [], wan), [infrastructure, links, devices, wan])
 
   const reach = (node: Node): Reach => (!reached ? 'unknown' : node.id === ROUTER || node.online ? 'reachable' : 'unreachable')
-  const internet: Reach = !reached || !wan || wan.status.checking ? 'unknown' : online(wan) ? 'reachable' : 'unreachable'
+  const internet: Reach = !reached || !wan || wan.status.checking ? 'unknown' : online(wan) && !down(wan) ? 'reachable' : 'unreachable'
   const onOpen = (node: Node) => {
     if (node.kind === 'internet') openSheet((sheet) => <InternetSheet {...sheet} />)
     else if (node.kind === 'phone') openSheet((sheet) => <PhoneSheet id={node.id} {...sheet} />)

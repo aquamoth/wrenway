@@ -7,7 +7,7 @@
 //   ends at its interface, or, where the appliance can't tell the port (or on Wi-Fi), at the rim
 //   facing the line; at a device, at its centre.
 // - **Lines.** As thick as the speed the cable runs at, by the focus's size where it runs; orange where
-//   an open anomaly is, the Internet's blue, Wi-Fi light blue, a cable grey; faded to an offline device,
+//   an open anomaly is, green for the internet connection in use and blue for one that isn't (#507), Wi-Fi light blue, a cable grey; faded to an offline device,
 //   and greyed to a switch or an access point that waits for trust (`greyed`, #175). A device on the
 //   network in several places at once has a line from each (#256), keyed by `elsewhereKey`.
 // - **Badges.** A Wi-Fi device's signal and a slow cable's speed go on a free stretch of their line:
@@ -16,11 +16,11 @@
 // - **Labels.** A device's name and group mark show while it is drawn at half its size or more; a
 //   hub's name while it is the selected one or at 0.42 or more; the Internet's above 0.45.
 import { badged, lens, type Drawn, type Lens, type Placed, type Pt } from './layout'
-import { IFACE, ICON, isHub, lineColour, lineWidth, shapeOf, type Shape } from './shapes'
+import { IFACE, ICON, isHub, lineColour, lineWidth, shapeOf, slotOf, type Shape } from './shapes'
 import type { Attach, Node } from './tree'
 
-/** An interface circle: a port in use, on a hub's rim, from its centre at full size. */
-export type Iface = { port: number; x: number; y: number; attention: boolean }
+/** An interface circle: a port in use, or the router's USB with a phone on it, on a hub's rim, from its centre at full size. */
+export type Iface = { port: number; usb: boolean; x: number; y: number; attention: boolean }
 
 /** A box, from an item's centre at full size, or on screen. */
 export type Box = { x0: number; x1: number; y0: number; y1: number }
@@ -179,7 +179,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
   for (const p of list) {
     for (const e of p.node.elsewhere ?? []) want(e.parent.key, e.attach.port, p.node.key)
     if (!p.parent || !p.attach) continue
-    want(p.parent.key, p.attach.port, p.node.key)
+    want(p.parent.key, slotOf(p.attach), p.node.key)
     want(p.node.key, p.attach.uplink, p.parent.key)
   }
   const angles = new Map([...wants].map(([key, w]) => [key, spread(w, 2 * Math.asin(Math.min(1, (IFACE + 1.5) / shapes.get(key)!.round!)))]))
@@ -199,7 +199,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     const parent = p.parent && placed.get(p.parent.key)
     if (!parent || !p.attach || !screen.has(parent.node.key)) continue
     const a = p.attach
-    const from = end(parent, a.port, screen.get(p.node.key)!)
+    const from = end(parent, slotOf(a), screen.get(p.node.key)!)
     const to = end(p, a.uplink, screen.get(parent.node.key)!)
     const k = (from.scale + to.scale) / 2
     const offline = p.node.kind === 'device' && !p.node.online
@@ -221,8 +221,9 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
       const s = screen.get(p.node.key)!
       const shape = shapes.get(p.node.key)!
       const r = shape.round
-      const portAttention = (port: number) => p.node.ports.some((q) => q.port === port && q.attention) || p.node.children.some((c) => c.port === port && !!c.attention) || (!!p.node.internetDown && p.node.ports.some((q) => q.port === port && q.wan))
-      const ifaces = r === undefined ? [] : [...(angles.get(p.node.key) ?? [])].map(([port, a]) => ({ port, x: Math.cos(a) * r, y: Math.sin(a) * r, attention: portAttention(port) }))
+      const portAttention = (port: number) => p.node.ports.some((q) => q.port === port && q.attention) || p.node.children.some((c) => slotOf(c) === port && !!c.attention) || (!!p.node.internetDown && (p.node.internet?.usb === port || p.node.ports.some((q) => q.port === port && q.wan)))
+      const usb = new Set([p.node.internet?.usb, ...p.node.children.map((c) => c.usb)])
+      const ifaces = r === undefined ? [] : [...(angles.get(p.node.key) ?? [])].map(([port, a]) => ({ port, usb: usb.has(port), x: Math.cos(a) * r, y: Math.sin(a) * r, attention: portAttention(port) }))
       const isSelected = p.node.key === selected
       return { placed: p, at: s, shape, ifaces, selected: isSelected, labels: isSelected || s.scale >= 0.42 }
     })
@@ -237,6 +238,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
   if (internet) {
     keepOff.push({ cx: internet.at.x, cy: internet.at.y, r: ICON * internet.at.scale })
     if (internet.labels) keepOff.push(boxAt(internet.at, { x0: -36, x1: 36, y0: -38, y1: -22 }))
+    if (internet.labels && internetPlaced!.node.via) keepOff.push(boxAt(internet.at, { x0: -36, x1: 36, y0: 22, y1: DEVICE_LABEL.name }))
   }
   for (const h of hubs) {
     keepOff.push({ cx: h.at.x, cy: h.at.y, r: ((h.shape.round ?? h.shape.w / 2) + IFACE + 2) * h.at.scale })

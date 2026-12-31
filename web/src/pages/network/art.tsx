@@ -1,8 +1,8 @@
 // How each item is drawn on the network map, centred on 0,0 at full size (the map scales it), as the
 // #161 prototype settled. Every router, switch and access point is a round hub: what it is drawn on
 // its disc, and a numbered interface circle on its rim for each port in use (scene.ts places them).
-// An interface's colour is its link's state, nothing else: green in use, orange with an anomaly; there
-// is no blue, since the lines show the way to the internet. An item with one port shows no number on
+// An interface's colour is its link's state, nothing else: green in use, orange with an anomaly. The
+// router's USB with a phone on it has a circle too, with the USB sign (#507). An item with one port shows no number on
 // it. An inferred switch, which nobody has seen, is a hollow ring with a fork in it, and how
 // many devices are behind it in grey italics. A switch's own anomaly is an orange outline round its disc.
 // A hub's sheet shows the same disc beside its name, without its interfaces (`HubDisc`, #176).
@@ -17,9 +17,11 @@
 import { BAR_COLOUR, bars, dbmText } from '../../devices/signal'
 import { DeviceIcon } from '../../devices/DeviceIcon'
 import { GroupIcon } from '../../groups/GroupIcon'
+import { Icon } from '../../icons/Icon'
+import { USB_ICON, type Marked } from '../../wan/internet'
 import { discOf } from './models'
 import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, markWidth, textWidth, type Iface, type Mark } from './scene'
-import { ATTENTION, cablePorts, ICON, IFACE, shapeOf, WIFI, type Shape } from './shapes'
+import { ATTENTION, cablePorts, connectionColour, GREEN, ICON, IFACE, shapeOf, WIFI, type Shape } from './shapes'
 import { speedSaid, speedText } from './speed'
 import type { Node } from './tree'
 import { WREN } from './wren'
@@ -27,7 +29,6 @@ import { WREN } from './wren'
 /** Whether something is reachable now, or `unknown` while this page can't tell. */
 export type Reach = 'reachable' | 'unreachable' | 'unknown'
 
-const GREEN = '#10b981'
 /** The selected hub's ring. */
 export const SELECTED = '#2563eb'
 const INK = '#0f172a'
@@ -119,7 +120,12 @@ export function HubArt({ node, shape, selected, ifaces }: { node: Node; shape: S
       {ifaces.map((f) => (
         <g key={f.port} transform={`translate(${f.x},${f.y})`}>
           <circle r={IFACE} fill={f.attention ? ATTENTION : GREEN} stroke="white" strokeWidth={1.2} />
-          {numbered && (
+          {f.usb && (
+            <g color="white">
+              <Icon name={USB_ICON} fallback={USB_ICON} size={12} x={-6} y={-6} />
+            </g>
+          )}
+          {numbered && !f.usb && (
             <text y={2.9} textAnchor="middle" fontSize={8} fontWeight={700} fill="white">
               {f.port}
             </text>
@@ -178,14 +184,18 @@ export function HubLabel({ node, shape, reach, mark }: { node: Node; shape: Shap
   )
 }
 
-/** A device: its icon (its own, or the default for a device), faded while it is offline, then (when labels show) its name and its group's mark. */
+/** A device, or a phone on the router's USB: its icon (its own, or the default for a device), or a globe for a phone the home's internet can go over, faded while it is offline, then (when labels show) its name and its group's mark. */
 export function DeviceArt({ node, labels, mark }: { node: Node; labels: boolean; mark?: Mark }) {
   return (
     <g opacity={node.online ? 1 : 0.45}>
-      <circle r={ICON} fill="white" stroke={node.attention ? ATTENTION : '#e2e8f0'} strokeWidth={node.attention ? 2.5 : 1} />
-      <g color="#475569">
-        <DeviceIcon icon={node.icon} likely={node.likely} size={22} x={-11} y={-11} />
-      </g>
+      {node.connection ? <Globe connection={node.connection} attention={node.attention} /> : (
+        <>
+          <circle r={ICON} fill="white" stroke={node.attention ? ATTENTION : '#e2e8f0'} strokeWidth={node.attention ? 2.5 : 1} />
+          <g color="#475569">
+            <DeviceIcon icon={node.icon} likely={node.likely} size={22} x={-11} y={-11} />
+          </g>
+        </>
+      )}
       {labels && (
         <>
           <text y={DEVICE_LABEL.name} textAnchor="middle" fontSize={DEVICE_LABEL.size} fontWeight={600} fill={INK} style={HALO}>
@@ -218,21 +228,39 @@ function QuietMark({ mark, y }: { mark: Mark; y: number }) {
   )
 }
 
-/** The Internet: a globe, with its name above it and the dot before it. */
-export function InternetArt({ labels, reach }: { labels: boolean; reach: Reach }) {
-  const w = textWidth('Internet', HUB_LABEL.size, true)
+/** One of the home's internet connections: a globe, with its number in the order they are used once there are several (#507). */
+function Globe({ connection, attention }: { connection?: Marked; attention?: boolean }) {
   return (
     <>
-      <circle r={ICON} fill="#e0f2fe" stroke={WIFI} />
+      <circle r={ICON} fill="#e0f2fe" stroke={attention ? ATTENTION : WIFI} strokeWidth={attention ? 2.5 : 1} />
       <text y={7} textAnchor="middle" fontSize={20}>
         🌐
       </text>
+      {connection?.number && (
+        <g transform={`translate(${ICON * 0.78},${-ICON * 0.78})`}>
+          <circle r={IFACE} fill={connectionColour(connection)} stroke="white" strokeWidth={1.2} />
+          <text y={2.9} textAnchor="middle" fontSize={8} fontWeight={700} fill="white">
+            {connection.number}
+          </text>
+        </g>
+      )}
+    </>
+  )
+}
+
+/** The Internet: a globe, with its name above it and the dot before it, and under it the phone it comes over, where there is no internet cable. */
+export function InternetArt({ node, labels, reach }: { node: Node; labels: boolean; reach: Reach }) {
+  const w = textWidth('Internet', HUB_LABEL.size, true)
+  return (
+    <>
+      <Globe connection={node.connection} />
       {labels && (
         <>
           <ReachDot reach={reach} x={-w / 2 - HUB_LABEL.dot / 2 - 2} y={-30} />
           <text y={-26} textAnchor="middle" fontSize={HUB_LABEL.size} fontWeight={700} fill={INK} style={HALO}>
             Internet
           </text>
+          {node.via && <QuietMark mark={{ text: node.via }} y={DEVICE_LABEL.name - 3} />}
         </>
       )}
     </>

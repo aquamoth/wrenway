@@ -6,6 +6,10 @@ import type { Wan } from '../api/client'
 export type Phone = Wan['status']['mobile'][number]
 
 export const PHONE_ICON = 'tabler:device-mobile'
+/** Mobile internet, of whatever generation: the bars of a mobile signal. */
+export const MOBILE_ICON = 'tabler:antenna-bars-5'
+export const INTERNET_ICON = 'tabler:world'
+export const USB_ICON = 'tabler:usb'
 
 /** What a row or a sheet shows: its state in a few words, in the colour of that state, and what the
  *  owner can do about it when something is wrong. */
@@ -24,7 +28,31 @@ const cableWorks = ({ status }: Wan) => !!status.lease && status.internet
 /** Whether the home has internet, over the cable or a phone. */
 export const online = (wan: Wan): boolean => !wan.status.checking && (cableWorks(wan) || !!phoneInUse(wan)?.internet)
 
-/** Whether the internet port, or the 4G modem in its place, has no internet: with a port, the home may be online over a phone meanwhile. Not while no port is known: there is none to be down. */
+/** One of the home's internet connections: the cable in the internet port, or a phone that shares its internet. */
+export type Connection = { phone?: Phone; inUse: boolean }
+
+/** The home's internet connections, in the order it uses them: the one the owner chose, then those that stand in for it. */
+export function connections(wan: Wan): Connection[] {
+  const phones = wan.status.mobile.filter((p) => p.sharing).map((phone) => ({ phone, inUse: phone.in_use && phone.internet }))
+  if (wan.spec.mobile) return phones
+  const cable = wan.spec.port != null ? [{ inUse: cableWorks(wan) && !phoneInUse(wan) }] : []
+  return [...cable, ...phones]
+}
+
+/** A connection as it is marked: whether it is the one in use, and its number in the order once there are several. */
+export type Marked = { inUse: boolean; number?: number }
+
+/** How a connection is marked; `undefined` for a phone that is none. Without a `phone` it is the cable's. */
+export function markOf(wan: Wan, phone?: Phone): Marked | undefined {
+  const all = connections(wan)
+  const i = all.findIndex((c) => c.phone?.id === phone?.id)
+  return i < 0 ? undefined : { inUse: all[i].inUse, number: all.length > 1 ? i + 1 : undefined }
+}
+
+/** The phone the choice of mobile internet stands for: the one in use, else the first that shares its internet. */
+export const mobilePhone = (wan: Wan): Phone | undefined => phoneInUse(wan) ?? wan.status.mobile.find((p) => p.sharing)
+
+/** Whether the internet port, or mobile internet in its place, has no internet: with a port, the home may be online over a phone meanwhile. Not while no port is known: there is none to be down. */
 export function down(wan: Wan): boolean {
   if (wan.status.checking) return false
   return wan.spec.mobile ? !online(wan) : wan.spec.port != null && !cableWorks(wan)
@@ -43,7 +71,7 @@ export function internetState(wan: Wan): InternetState {
   const idle = wan.status.mobile.find((p) => !p.sharing)
   if (mobile) {
     if (idle) return { text: `${idle.name} · Not sharing`, color: AMBER, hint: turnOn(idle) }
-    return wan.status.mobile.length ? { text: 'Checking…', color: GREY } : { text: 'No 4G modem', color: AMBER, hint: 'Plug in the 4G modem' }
+    return wan.status.mobile.length ? { text: 'Checking…', color: GREY } : { text: 'No mobile modem', color: AMBER, hint: 'Plug in the mobile modem' }
   }
   const tether = idle && turnOn(idle)
   if (port == null) {

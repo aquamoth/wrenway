@@ -39,7 +39,7 @@
 import type { Likely } from '../../devices/icon'
 import type { Anomaly, Device, Infrastructure, Schemas, Wan } from '../../api/client'
 import { isShown } from '../../devices/shown'
-import { down, PHONE_ICON, phoneState } from '../../wan/internet'
+import { down, markOf, mobilePhone, PHONE_ICON, phoneState, type Marked, type Phone } from '../../wan/internet'
 
 export type Link = Schemas['Link']
 /** What an item is; `internet` is the map's own, on the router's WAN port; `phone` one on the router's USB (#507), which may be a device on its Wi-Fi too. */
@@ -61,8 +61,12 @@ export type Node = {
   group?: string
   /** On the router: its internet port has no internet, so the Internet's line is orange, though the home may be online over a phone (#507). */
   internetDown?: boolean
-  /** A phone the home's internet goes over (#507). */
-  inUse?: boolean
+  /** On the router: how its Internet is drawn, once the appliance told of it. With mobile internet alone, the phone it comes over is the Internet's own (`via`), on its USB. */
+  internet?: { connection?: Marked; via?: string; usb?: number }
+  /** One of the home's internet connections, the Internet itself or a phone that stands in for it: a globe, numbered once there are several (#507). */
+  connection?: Marked
+  /** On the Internet: the phone it comes over, where the home has no internet cable. */
+  via?: string
   /** Whether a phone is in use, waits or doesn't share its internet: what its mark says. */
   state?: string
   /** A device's own icon (`spec.icon`, #223), if it has one. */
@@ -107,6 +111,8 @@ export type Attach = {
   port?: number
   /** Its own port that leads back up to the parent: its uplink. */
   uplink?: number
+  /** On the router's USB, not a port: a phone (#507), by a number no port has. */
+  usb?: number
   /** On an access point's Wi-Fi, or the router's own, not a cable. */
   wifi: boolean
   /** The speed the cable runs at, in Mbit/s, where the appliance can tell. */
@@ -235,10 +241,13 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
 
   if (wan) {
     root.internetDown = down(wan) || undefined
+    const own = wan.spec.mobile ? mobilePhone(wan) : undefined
+    root.internet = own ? { connection: markOf(wan, own), via: own.name, usb: usbOf(wan, own) } : { connection: markOf(wan) }
     for (const phone of wan.status.mobile) {
+      if (phone === own) continue
       const { text, hint } = phoneState(wan, phone)
       const attention = !!hint || undefined
-      root.children.push({ wifi: false, attention, item: { key: `phone:${phone.id}`, id: phone.id, kind: 'phone', name: phone.name, icon: PHONE_ICON, online: true, inUse: phone.in_use || undefined, state: text, attention, ports: [], children: [] } })
+      root.children.push({ usb: usbOf(wan, phone), wifi: false, attention, item: { key: `phone:${phone.id}`, id: phone.id, kind: 'phone', name: phone.name, icon: PHONE_ICON, online: true, connection: markOf(wan, phone), state: text, attention, ports: [], children: [] } })
     }
   }
   for (const node of nodes.values()) node.children = ordered(node.children)
@@ -248,6 +257,9 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
   for (const node of nodes.values()) for (const { item } of node.children) for (const e of item.elsewhere ?? []) e.cut = cut.has(e.parent) || undefined
   return root
 }
+
+/** Which of the router's USB places a phone is on, numbered after any port. */
+const usbOf = (wan: Wan, phone: Phone) => 101 + wan.status.mobile.indexOf(phone)
 
 /** Takes out each switch or access point in the Black hole below `node`, with what it cuts off. */
 function pruneHoled(node: Node) {

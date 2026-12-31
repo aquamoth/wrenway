@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Wan } from '../api/client'
-import { down, GREY, internetState, online, phoneState, trouble, type Phone } from './internet'
+import { down, GREY, internetState, markOf, online, phoneState, trouble, type Phone } from './internet'
 
 const phone = (more: Partial<Phone> = {}): Phone => ({ id: 'EXAMPLE0001', name: 'Pixel 7a', sharing: false, in_use: false, internet: false, lease: null, ...more })
 const used = phone({ sharing: true, in_use: true, internet: true })
@@ -35,9 +35,9 @@ describe('the internet, over the cable or a phone', () => {
     expect(trouble(wan('fails', [phone({ sharing: true, in_use: true })]))).toBe('Check the mobile data on Pixel 7a')
   })
 
-  it('with a 4G modem alone is down only while that has none', () => {
+  it('over mobile internet alone is down only while that has none', () => {
     expect(down(wan('none', [used], modem))).toBe(false)
-    expect(trouble(wan('none', [], modem))).toBe('Plug in the 4G modem')
+    expect(trouble(wan('none', [], modem))).toBe('Plug in the mobile modem')
     expect(trouble(wan('none', [phone()], modem))).toBe('Turn on USB tethering on Pixel 7a')
   })
 
@@ -45,6 +45,27 @@ describe('the internet, over the cable or a phone', () => {
     const w = wan('none')
     expect(down({ ...w, status: { ...w.status, checking: true } })).toBe(false)
     expect(down(wan('none', [], { port: null }))).toBe(false)
+  })
+})
+
+describe('the internet connections', () => {
+  const waiting = phone({ sharing: true })
+
+  it('are numbered in the order they are used, once there are several', () => {
+    expect(markOf(wan('works'))).toEqual({ inUse: true, number: undefined })
+    expect(markOf(wan('works', [waiting]))).toEqual({ inUse: true, number: 1 })
+    expect(markOf(wan('works', [waiting]), waiting)).toEqual({ inUse: false, number: 2 })
+  })
+
+  it('keep their numbers while another is in use', () => {
+    const w = wan('fails', [used])
+    expect([markOf(w), markOf(w, used)]).toEqual([{ inUse: false, number: 1 }, { inUse: true, number: 2 }])
+  })
+
+  it('leave out a phone that doesn’t share its internet, and the cable of a home without one', () => {
+    expect(markOf(wan('works', [phone()]), phone())).toBeUndefined()
+    expect(markOf(wan('none', [used], modem))).toBeUndefined()
+    expect(markOf(wan('none', [used], modem), used)).toEqual({ inUse: true, number: undefined })
   })
 })
 

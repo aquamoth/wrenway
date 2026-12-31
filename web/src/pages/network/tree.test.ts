@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Anomaly, Device, Infrastructure } from '../../api/client'
+import type { Anomaly, Device, Infrastructure, Wan } from '../../api/client'
 import { EVERY_DEVICE, filtersOn, itemNode, ONLINE_ONLY, tree, type Attach, type Link, type Node } from './tree'
 
 // A household, as the appliance lists it: the router with a desktop alone on port 2, the hall switch
@@ -344,5 +344,36 @@ describe('a device on the network in several places at once (#256)', () => {
     const node = index(tree(holed, links, [both], EVERY_DEVICE)!).get('device:1')!.node
     expect(node.dim).toBeUndefined()
     expect(node.elsewhere?.[0].cut).toBe(true)
+  })
+})
+
+describe('a phone on the router’s USB', () => {
+  const phone = (sharing: boolean, inUse = false): Wan['status']['mobile'][number] => ({ id: 'EXAMPLE0001', name: 'Example phone', sharing, in_use: inUse, internet: inUse, lease: null })
+  const drawn = (mobile: boolean, cable: boolean, ...phones: Wan['status']['mobile']) => {
+    const wan: Wan = {
+      id: '1',
+      spec: { port: mobile ? null : 1, mobile, end_mobile_after: 'one_minute' },
+      status: { checking: false, lease: cable ? { address: '198.51.100.102', gateway: null } : null, internet: cable, ports: [1, 2, 3, 4, 5], other_routers: [], held_addresses: [], vlan_servers: [], mobile: phones },
+    }
+    const root = tree(infrastructure, links, [], ONLINE_ONLY, [], wan)!
+    return { internet: root.internet, down: root.internetDown, phones: root.children.filter((a) => a.item.kind === 'phone') }
+  }
+
+  it('is no internet connection until it shares its internet', () => {
+    const { internet, phones } = drawn(false, true, phone(false))
+    expect(internet).toEqual({ connection: { inUse: true } })
+    expect(phones).toMatchObject([{ usb: 101, item: { name: 'Example phone', state: 'Not sharing' } }])
+    expect(phones[0].item.connection).toBeUndefined()
+  })
+
+  it('stands in for the cable as the second', () => {
+    const { internet, down, phones } = drawn(false, false, phone(true, true))
+    expect([internet, down]).toEqual([{ connection: { inUse: false, number: 1 } }, true])
+    expect(phones[0].item).toMatchObject({ state: 'In use', connection: { inUse: true, number: 2 } })
+  })
+
+  it('is the Internet itself in a home with no internet cable', () => {
+    const { internet, down, phones } = drawn(true, false, phone(true, true))
+    expect([internet, down, phones]).toEqual([{ connection: { inUse: true }, via: 'Example phone', usb: 101 }, undefined, []])
   })
 })

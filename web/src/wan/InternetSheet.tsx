@@ -1,6 +1,6 @@
 // The internet in a bottom sheet, opened from the check page's row, from the map and from Home's card
-// while it is down: whether there is any, the box's ports, where the owner makes any port the WAN by
-// hand, and "Use a 4G modem" (wan/WanPorts.tsx), and the WAN's address and upstream gateway. The
+// while it is down: whether there is any, what the owner has it come over, a
+// port or mobile internet (wan/WanPorts.tsx), and the WAN's address and upstream gateway. The
 // details stay, as "—" with no lease, so the sheet keeps its height and the ports never move under the
 // owner's finger.
 //
@@ -37,7 +37,7 @@ export function InternetSheet({ open, onClose, daily = false }: SheetProps & { d
       </div>
       <p className={cx('mt-2 text-sm', state.color)}>{state.text}</p>
       {daily && down(wan) && <Warning title="The internet is down">{trouble(wan)}</Warning>}
-      <h3 id="wan-port" className={heading}>Internet port</h3>
+      <h3 id="wan-port" className={heading}>Internet connection</h3>
       <WanPorts wan={wan} labelledBy="wan-port" />
       {daily && <TrafficRow of={HOME} />}
       {daily && !wan.spec.mobile && (

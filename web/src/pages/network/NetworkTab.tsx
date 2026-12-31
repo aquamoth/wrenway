@@ -34,7 +34,7 @@
 // ends the measuring first, and then the coverage.
 //
 // The Internet, the router and each switch and access point have a dot before their names that says
-// whether they are reachable, live (the Internet while the home has any, over the cable or a phone, the router while
+// whether they are reachable, live (the Internet by its own cable, or its phone where there is no cable, the router while
 // this page reaches it, the rest while the appliance sees them). While this page can't reach the
 // appliance nothing else can be known, so the other dots turn grey.
 import { useMemo, useState, type ReactNode } from 'react'
@@ -50,7 +50,7 @@ import { cx } from '../../ui/cx'
 import { blocked, useSend } from '../../ui/send'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
 import { Spinner } from '../../ui/Spinner'
-import { online } from '../../wan/internet'
+import { down, online } from '../../wan/internet'
 import { InternetSheet } from '../../wan/InternetSheet'
 import { PhoneSheet } from '../../wan/PhoneSheet'
 import { ArrangeMap } from './ArrangeMap'
@@ -216,6 +216,6 @@ function HeadButton({ onClick, primary, why, busy, children }: { onClick: () => 
 }
 
 /** Whether the internet is reachable, over the cable or a phone. */
-const internet = (wan: Wan): Reach => (wan.status.checking ? 'unknown' : state(online(wan)))
+const internet = (wan: Wan): Reach => (wan.status.checking ? 'unknown' : state(online(wan) && !down(wan)))
 
 const state = (reachable: boolean): Reach => (reachable ? 'reachable' : 'unreachable')

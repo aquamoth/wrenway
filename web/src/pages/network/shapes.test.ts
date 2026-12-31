@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ATTENTION, BLUE, CABLE, cablePorts, IFACE, lineColour, lineWidth, portsInUse, shapeOf, WIFI } from './shapes'
+import { ATTENTION, BLUE, CABLE, cablePorts, GREEN, IFACE, lineColour, lineWidth, portsInUse, shapeOf, WIFI } from './shapes'
 import { INTERNET } from './layout'
 import type { Attach, Node } from './tree'
 
@@ -7,10 +7,14 @@ const node: Node = { key: 'device:1', id: '1', kind: 'device', name: 'phone', on
 const ports = (n: number, wan?: number) => Array.from({ length: n }, (_, i) => ({ port: i + 1, wan: i + 1 === wan }))
 
 describe('a line', () => {
-  it('runs solid light blue from an access point to a Wi-Fi device, blue to the Internet, and grey on a cable', () => {
+  it('runs solid light blue from an access point to a Wi-Fi device, and grey on a cable', () => {
     expect(lineColour({ wifi: true, signal: -48, item: node })).toBe(WIFI)
-    expect(lineColour({ wifi: false, port: 1, item: INTERNET })).toBe(BLUE)
     expect(lineColour({ wifi: false, port: 2, item: node })).toBe(CABLE)
+  })
+
+  it('is green to the internet connection in use, and blue to one that isn’t', () => {
+    const over = (inUse: boolean) => lineColour({ wifi: false, port: 1, item: { ...INTERNET, connection: { inUse } } })
+    expect([over(true), over(false), lineColour({ wifi: false, port: 1, item: INTERNET })]).toEqual([GREEN, BLUE, BLUE])
   })
 
   it('is orange where an open anomaly is, Wi-Fi or not', () => {

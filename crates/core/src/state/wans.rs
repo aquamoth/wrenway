@@ -80,7 +80,7 @@ impl WanSpecPatch {
         let mut did = Vec::new();
         if let Some(port) = self.port {
             if self.mobile == Some(true) {
-                return Err(Refusal::invalid("port_or_mobile", "Choose a port or a 4G modem, not both."));
+                return Err(Refusal::invalid("port_or_mobile", "Choose a port or mobile internet, not both."));
             }
             let Some(ports) = ports else {
                 return Err(Refusal::invalid(
@@ -100,7 +100,7 @@ impl WanSpecPatch {
         if (after.wan_port, after.wan_mobile) != (state.wan_port, state.wan_mobile) {
             did.push(match after.wan_port {
                 Some(port) => format!("Set the WAN to port {port}"),
-                None if after.wan_mobile => "Set the WAN to a 4G modem".into(),
+                None if after.wan_mobile => "Set the WAN to mobile internet".into(),
                 None => "Set no WAN".into(),
             });
         }
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn mobile_internet_takes_the_ports_place_and_a_port_mobile_internets() {
         let set = |port, mobile, did: &str| Some((port, mobile, did.to_string()));
-        assert_eq!(made(&mobile(true), &on(Some(4), false)), set(None, true, "Set the WAN to a 4G modem"));
+        assert_eq!(made(&mobile(true), &on(Some(4), false)), set(None, true, "Set the WAN to mobile internet"));
         assert_eq!(made(&by_hand(2), &on(None, true)), set(Some(2), false, "Set the WAN to port 2"));
         assert_eq!(made(&mobile(false), &on(None, true)), set(None, false, "Set no WAN"));
         assert_eq!(made(&mobile(false), &on(Some(2), false)), None);

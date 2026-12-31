@@ -32,10 +32,10 @@ export type MapDrawingProps = {
 const at = (d: Drawn) => `translate(${d.x},${d.y}) scale(${d.scale})`
 
 export function MapDrawing({ scene: s, size, mark, reach, internet, ticks, onHub, onDevice, onGrab, picked, under }: MapDrawingProps) {
-  const name = (node: Node) => [node.name, node.kind === 'device' || node.kind === 'phone' || node.apart ? mark(node)?.text : undefined].filter(Boolean).join(' ')
+  const name = (node: Node) => [node.name, node.kind === 'device' || node.kind === 'phone' || node.apart ? mark(node)?.text : node.via].filter(Boolean).join(' ')
   const grab = (node: Node) => onGrab && (() => onGrab(node))
   const ring = (node: Node) => picked === node.key && <circle r={ICON + 4} fill="none" stroke={SELECTED} strokeWidth={2.5} />
-  const internetArt = s.internet && <InternetArt labels={s.internet.labels} reach={internet} />
+  const internetArt = s.internet && <InternetArt node={s.internet.placed.node} labels={s.internet.labels} reach={internet} />
   return (
     <svg width={size.w} height={size.h} className="absolute inset-0">
       {under}
@@ -47,7 +47,7 @@ export function MapDrawing({ scene: s, size, mark, reach, internet, ticks, onHub
       <g role="list" aria-label="Network">
         {s.internet && (
           <g role="listitem">
-            <Control label="Internet" current={picked === s.internet.placed.node.key} onActivate={() => onDevice(s.internet!.placed)} onGrab={grab(s.internet.placed.node)} transform={at(s.internet.at)}>
+            <Control label={name(s.internet.placed.node)} current={picked === s.internet.placed.node.key} onActivate={() => onDevice(s.internet!.placed)} onGrab={grab(s.internet.placed.node)} transform={at(s.internet.at)}>
               <rect x={-36} y={-40} width={72} height={62} fill="transparent" />
               {ring(s.internet.placed.node)}
               {internetArt}
