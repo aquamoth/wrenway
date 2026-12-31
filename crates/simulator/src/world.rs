@@ -10,15 +10,20 @@ use std::{
 
 use wrenway_fakes::{makers::Makers, name_lists::NameLists, releases::Published as Releases};
 
-use crate::{control::snmp::Answering, plugins::SimPlugins, slots::Slots};
+use crate::{
+    control::snmp::Answering,
+    phones::{Phones, PluggedIn},
+    plugins::SimPlugins,
+    slots::Slots,
+};
 use jiff::{SignedDuration, Timestamp};
 use tokio::sync::{Notify, broadcast, watch};
 use wrenway_hal::{
     AccessGroup, Alarm, Announced, ClockReading, DeviceCounters, Dhcp, DhcpClient, Disk, Drift, DroppedVlan,
     DroppedVlans, FactoryAnswer, FileRefusal, Firmware, Heard, HeardAddress, HeldAddress, HeldAddresses, InternetOff,
-    Lease, LldpNeighbour, LldpNeighbours, NameAnswer, NameFilter, NameFilters, NameInstead, Networks, Observation,
-    Plugins, PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability, Relay, ServerCounters,
-    Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
+    Lease, LldpNeighbour, LldpNeighbours, MobileConnections, NameAnswer, NameFilter, NameFilters, NameInstead,
+    Networks, Observation, Plugins, PortCounters, PortSpeed, Presence, Radius, RadiusRequest, RateLimits, Reachability,
+    Relay, ServerCounters, Time, Transport, Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 /// How many Ethernet ports the simulated box has unless it is started with another number
@@ -230,6 +235,8 @@ struct Inner {
     /// The lease on each port with an upstream. A core that connects hears them first, with the
     /// times they were obtained and first reached the internet, so it picks the same WAN again.
     upstreams: BTreeMap<u32, UpstreamLease>,
+    /// The phones plugged into the box (#507).
+    phones: Phones,
     /// The addresses the box holds in another DHCP server's range before Activate (#318): one on each
     /// port the DHCP area lists in `hold_addresses` whose lease is in private space, for a lease of
     /// [`HELD_LEASE`] from each time the core hands the area, kept to its end once the port isn't.
@@ -347,6 +354,7 @@ impl Default for Inner {
             online: BTreeMap::new(),
             management: BTreeMap::new(),
             upstreams: BTreeMap::new(),
+            phones: Phones::default(),
             held: Vec::new(),
             vlan_servers: Vec::new(),
             offset: SignedDuration::ZERO,
@@ -1310,6 +1318,27 @@ impl World {
         self.report(Upstream { port, lease: None, listened: true })
     }
 
+    /// The phone `name` is plugged into the box like this from now on, or pulled out (`None`), and carries
+    /// `traffic`, received first, in bits per second. Every observing core hears it. Gives every phone
+    /// plugged in now.
+    pub fn phone(&self, name: &str, how: Option<PluggedIn>, traffic: [u64; 2]) -> MobileConnections {
+        let mut inner = self.lock();
+        let number = inner.phones.plug(name, how);
+        inner.carried.entry(number).or_default().go_on_at(traffic);
+        self.phones_changed(&mut inner);
+        inner.phones.connections()
+    }
+
+    /// Tells every observing core what changed of the phones, as the core has the box use them now.
+    fn phones_changed(&self, inner: &mut Inner) {
+        let now = inner.now();
+        let changed = inner.phones.settle(inner.areas.networks.as_ref(), now);
+        let _ = self.live.send(Observation::mobile(inner.phones.connections()));
+        for upstream in changed {
+            self.report(upstream);
+        }
+    }
+
     /// The internet beyond the upstream on `port` came up or went down. `None`: the port has no
     /// upstream, so there is no internet to come or go.
     pub fn internet(&self, port: u32, up: bool) -> Option<Upstream> {
@@ -1348,6 +1377,8 @@ impl World {
         let upstreams = ports.clone().map(|port| {
             Observation::upstream(Upstream { port, lease: inner.upstreams.get(&port).cloned(), listened: true })
         });
+        let phones = inner.phones.upstreams().into_iter().map(Observation::upstream);
+        let phones = [Observation::mobile(inner.phones.connections())].into_iter().chain(phones);
         // It has listened from the start too, and says what it heard, nobody included.
         let heard = Observation::heard(told(&inner.heard));
         let speeds = ports.map(|port| Observation::port_speed(speed_of(&inner, port)));
@@ -1360,6 +1391,7 @@ impl World {
             .chain(online)
             .chain(announced)
             .chain(upstreams)
+            .chain(phones)
             .chain([heard])
             .chain(speeds)
             .chain([lldp, dropped, held, on_vlans]);
@@ -1424,10 +1456,11 @@ impl World {
         inner.carried.entry(port).or_default().go_on_at([in_bps, out_bps]);
     }
 
-    /// Every port's byte counters now, lowest port first: from 0, rising as `port-traffic` set.
+    /// Every port's byte counters now, lowest port first, then each phone's that shares its internet: from 0, rising as `port-traffic` set.
     pub fn port_counters(&self) -> Vec<PortCounters> {
         let inner = self.lock();
         (1..=inner.ports)
+            .chain(inner.phones.numbers())
             .map(|port| {
                 let [received_bytes, sent_bytes] = inner.carried.get(&port).map_or([0, 0], Carried::now);
                 PortCounters { port, received_bytes, sent_bytes }
@@ -1563,7 +1596,10 @@ impl World {
     }
 
     pub fn handed_networks(&self, desired: Networks) {
-        self.lock().areas.networks = Some(desired);
+        let mut inner = self.lock();
+        inner.areas.networks = Some(desired);
+        // One the internet goes over now, or that is to be checked, is.
+        self.phones_changed(&mut inner);
     }
 
     /// The core handed the name filters: how many names each refuses, and the rest of them.
