@@ -505,10 +505,13 @@ export class Testbed {
     type Item = {
       status: { hardware_address?: string | null; hand_setup?: { snmp_community?: string | null; infrastructure_vlan?: number | null } | null }
     }
-    const item = (await this.get(`/api/v1/infrastructure/${id}`)).body as Item
-    const community = item.status.hand_setup?.snmp_community
-    expect(community, 'the router picked its SNMP community').toBeTruthy()
-    await this.sim('community', item.status.hardware_address!, community!)
+    let item!: Item
+    const community = async () => {
+      item = (await this.get(`/api/v1/infrastructure/${id}`)).body as Item
+      return item.status.hand_setup?.snmp_community
+    }
+    await expect.poll(community, { message: 'the router picked its SNMP community' }).toBeTruthy()
+    await this.sim('community', item.status.hardware_address!, item.status.hand_setup!.snmp_community!)
     const vlan = item.status.hand_setup?.infrastructure_vlan
     if (management && vlan != null) await this.moveManagement(id, vlan)
   }

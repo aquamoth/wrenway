@@ -55,13 +55,11 @@ fn device(engine: &Engine, mac: &str) -> Option<Device> {
     engine.devices().unwrap().into_iter().find(|d| d.status.hardware_addresses.iter().any(|a| a == mac))
 }
 
-/// An access group of its own for the smart home, in `192.168.50.0/24`.
+/// An access group of its own for the smart home, in `10.20.50.0/24`: the router picks its other subnets
+/// at random, and never one of these.
 async fn smart_home(engine: &Engine) -> GroupId {
-    let spec = GroupSpecPatch {
-        name: Some("Smart home".into()),
-        subnet: Some("192.168.50.0/24".into()),
-        ..Default::default()
-    };
+    let spec =
+        GroupSpecPatch { name: Some("Smart home".into()), subnet: Some("10.20.50.0/24".into()), ..Default::default() };
     engine.create_group(&spec, root_on_the_web()).await.unwrap().id
 }
 
@@ -70,13 +68,13 @@ async fn a_device_never_seen_is_served_its_address_in_that_group_and_is_there_un
     let (engine, mock, _) = activated_with_a_tablet().await;
     let group = smart_home(&engine).await;
 
-    let made = reserve(&engine, "02-00-00-00-00-61", named("192.168.50.20", "Smart-home hub")).await.unwrap();
+    let made = reserve(&engine, "02-00-00-00-00-61", named("10.20.50.20", "Smart-home hub")).await.unwrap();
 
     assert_eq!((made.id.as_str(), &made.status.group, &made.status.device), (HUB, &Some(group.clone()), &None));
     assert!(made.status.in_use);
-    assert_eq!(kept(&mock), [pair(HUB, "192.168.50.20")]);
+    assert_eq!(kept(&mock), [pair(HUB, "10.20.50.20")]);
     assert_eq!(served_in(&mock, &group), [HUB], "its very first request is answered in that subnet");
-    assert_eq!(summaries(&engine).last().unwrap(), "Reserved 192.168.50.20 for \"Smart-home hub\"");
+    assert_eq!(summaries(&engine).last().unwrap(), "Reserved 10.20.50.20 for \"Smart-home hub\"");
     assert_eq!(device(&engine, HUB), None, "nobody has seen it yet");
 
     engine.observed(lease(HUB, "hub-7f3a")).await.unwrap();
@@ -84,7 +82,7 @@ async fn a_device_never_seen_is_served_its_address_in_that_group_and_is_there_un
     let hub = device(&engine, HUB).unwrap();
     assert_eq!((hub.spec.name.as_str(), &hub.spec.group), ("Smart-home hub", &group));
     assert_eq!(engine.reserved_address(HUB).unwrap().status.device, Some(hub.id));
-    assert_eq!((kept(&mock), served_in(&mock, &group)), (vec![pair(HUB, "192.168.50.20")], vec![HUB.to_string()]));
+    assert_eq!((kept(&mock), served_in(&mock, &group)), (vec![pair(HUB, "10.20.50.20")], vec![HUB.to_string()]));
 }
 
 #[tokio::test]
@@ -146,7 +144,7 @@ async fn an_address_that_cant_be_reserved_is_refused_and_says_why() {
     let before = summaries(&engine);
 
     for (mac, ip, code) in [
-        (TABLET, "192.168.50".to_string(), "invalid_address"),
+        (TABLET, "10.20.50".to_string(), "invalid_address"),
         ("02:00:00", untrusted(21).to_string(), "invalid_hardware_address"),
         (TABLET, "203.0.113.7".into(), "no_such_subnet"),
         (TABLET, untrusted(0).to_string(), "address_not_free"),
@@ -197,25 +195,25 @@ async fn a_device_moved_away_gets_an_ordinary_address_and_its_reserved_one_again
 async fn a_group_given_another_subnet_takes_all_its_reserved_addresses_along_when_there_is_room() {
     let (engine, mock, tablet) = activated_with_a_tablet().await;
     let group = smart_home(&engine).await;
-    reserve(&engine, HUB, address("192.168.50.200")).await.unwrap();
+    reserve(&engine, HUB, address("10.20.50.200")).await.unwrap();
     // One out of use, whose device is in Untrusted.
     engine.update_device(&tablet, &move_to(group.clone()), root_on_the_web(), None).await.unwrap();
-    reserve(&engine, TABLET, address("192.168.50.20")).await.unwrap();
+    reserve(&engine, TABLET, address("10.20.50.20")).await.unwrap();
     engine.update_device(&tablet, &move_to(GroupId::untrusted()), root_on_the_web(), None).await.unwrap();
     let readdress = |subnet: &str| GroupSpecPatch { subnet: Some(subnet.into()), ..Default::default() };
 
-    engine.update_group(&group, &readdress("192.168.60.0/24"), root_on_the_web(), None).await.unwrap();
-    let small = engine.update_group(&group, &readdress("192.168.70.0/25"), root_on_the_web(), None).await;
+    engine.update_group(&group, &readdress("10.20.60.0/24"), root_on_the_web(), None).await.unwrap();
+    let small = engine.update_group(&group, &readdress("10.20.70.0/25"), root_on_the_web(), None).await;
 
     assert_eq!(refused(small).code(), "no_room_for_reserved");
-    assert_eq!(kept(&mock), [pair("-", "192.168.60.20"), pair(HUB, "192.168.60.200")]);
+    assert_eq!(kept(&mock), [pair("-", "10.20.60.20"), pair(HUB, "10.20.60.200")]);
 }
 
 #[tokio::test]
 async fn a_deleted_group_takes_its_reserved_addresses_with_it_and_its_devices_move_on() {
     let (engine, mock, _) = activated_with_a_tablet().await;
     let group = smart_home(&engine).await;
-    reserve(&engine, HUB, address("192.168.50.20")).await.unwrap();
+    reserve(&engine, HUB, address("10.20.50.20")).await.unwrap();
     engine.observed(lease(HUB, "hub")).await.unwrap();
     let before = engine.revisions().unwrap().last().unwrap().id;
 
@@ -224,10 +222,10 @@ async fn a_deleted_group_takes_its_reserved_addresses_with_it_and_its_devices_mo
     assert_eq!((kept(&mock), engine.reserved_addresses().unwrap()), (vec![], vec![]));
     assert_eq!(device(&engine, HUB).unwrap().spec.group, GroupId::visitors());
     let summary = summaries(&engine).pop().unwrap();
-    assert!(summary.contains("removed the reserved address 192.168.50.20"), "{summary}");
+    assert!(summary.contains("removed the reserved address 10.20.50.20"), "{summary}");
 
     engine.roll_back(before, root_on_the_web(), None).await.unwrap();
-    assert_eq!(kept(&mock), [pair(HUB, "192.168.50.20")]);
+    assert_eq!(kept(&mock), [pair(HUB, "10.20.50.20")]);
     assert_eq!(device(&engine, HUB).unwrap().spec.group, group);
 }
 
