@@ -49,6 +49,10 @@ pub struct Observation {
     // replaces the one before (#207).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lldp: Option<LldpNeighbours>,
+    // What a device announced of itself on the network (contract version 61, #506): the latest for a
+    // hardware address replaces the one before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub announced: Option<Announced>,
     // Every address the appliance holds on the LAN side in another DHCP server's range now
     // (contract version 46, #318): a new report replaces the one before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +106,10 @@ impl Observation {
 
     pub fn lldp(neighbours: LldpNeighbours) -> Self {
         Observation { lldp: Some(neighbours), ..Observation::default() }
+    }
+
+    pub fn announced(announced: Announced) -> Self {
+        Observation { announced: Some(announced), ..Observation::default() }
     }
 
     pub fn held(held: HeldAddresses) -> Self {
@@ -237,6 +245,30 @@ pub struct UpstreamLease {
     // the HAL heard no offer there itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server_hardware_address: Option<String>,
+}
+
+/// What a device announced of itself on the network (contract version 61, #506), over mDNS with a service of
+/// its own: the name it shows its owner, such as `Kitchen printer`, and what it is. Any device may announce
+/// anything, so it only suggests what to call it and how to draw it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct Announced {
+    // The device's hardware (MAC) address, lowercase and colon-separated: `02:00:00:00:00:01`.
+    pub hardware_address: String,
+    // The name: one line of at most 64 characters, all printed.
+    pub name: String,
+    // What it is, where its services tell.
+    pub kind: Option<AnnouncedKind>,
+}
+
+/// What a device is, by the services it announces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, zlink::introspect::CustomType)]
+#[serde(rename_all = "snake_case")]
+#[zlink(rename_all = "snake_case")]
+pub enum AnnouncedKind {
+    // A TV, or what makes a screen one.
+    Tv,
+    Speaker,
+    Printer,
 }
 
 /// Every address the appliance holds on the LAN side in another DHCP server's range, as it is now

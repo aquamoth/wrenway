@@ -5,12 +5,13 @@
 //! What a unit runs is what Debian's runs ([`daemon`]). A daemon is ready once it listens on its port,
 //! which is what systemd's units wait for on Debian in their own ways.
 
-use std::{collections::BTreeMap, path::Path, time::Duration};
+use std::{collections::BTreeMap, os::unix::fs::chown, path::Path, time::Duration};
 
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
+    announced,
     hal::{RADIOS, WIFI},
     render::{dnsmasq, mdns, radius, unbound},
     tools::run,
@@ -208,6 +209,13 @@ fn prepare(unit: &str) -> Result<(), String> {
             make(dir)?;
             let to = dir.join("clients.conf");
             std::fs::copy(radius::CLIENTS, &to).map(drop).map_err(|e| format!("{}: {e}", to.display()))
+        }
+        // The responder's own directory, as `RuntimeDirectory=` makes it where systemd runs it.
+        mdns::UNIT => {
+            const NOBODY: u32 = 65534;
+            let dir = Path::new(announced::FILE).parent().expect("the file is in a directory");
+            make(dir)?;
+            chown(dir, Some(NOBODY), Some(NOBODY)).map_err(|e| format!("{}: {e}", dir.display()))
         }
         _ => Ok(()),
     }

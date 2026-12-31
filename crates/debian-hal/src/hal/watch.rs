@@ -15,6 +15,7 @@ use wrenway_hal::RadiusRequest;
 
 use super::{DebianHal, LOOK_UPSTREAM_EVERY};
 use crate::{
+    announced,
     hearing::{self, Frame, Hearing},
     holding::{self, Holding},
     internet::{self, Schedule},
@@ -562,6 +563,35 @@ impl DebianHal {
         }
     }
 
+    /// Reads the names the devices announce for themselves, as the mDNS responder tells them
+    /// ([`crate::announced`], #506), once a second for as long as the HAL runs, and reports each with its
+    /// device's hardware address.
+    #[cfg(target_os = "linux")]
+    pub async fn follow_announced(&self) {
+        let mut named = announced::Named::default();
+        let mut every = tokio::time::interval(Duration::from_secs(1));
+        // Why the file couldn't be read, so that is said once.
+        let mut failing: Option<String> = None;
+        loop {
+            every.tick().await;
+            match announced_file() {
+                Ok(file) => {
+                    failing = None;
+                    for announced in named.new_in(announced::read(&file), |at| self.observations.device_at(at)) {
+                        self.observations.announced(announced);
+                    }
+                }
+                Err(e) => {
+                    let e = e.to_string();
+                    if failing.as_ref() != Some(&e) {
+                        tracing::warn!("{}: {e}", announced::FILE);
+                        failing = Some(e);
+                    }
+                }
+            }
+        }
+    }
+
     /// Follows the journal of FreeRADIUS's unit, for as long as the HAL runs, and reports each request
     /// it accepted ([`crate::radius_requests`]), as the HAL's clock tells when. `journalctl` is started
     /// again a second after it ends.
@@ -687,4 +717,25 @@ fn link_settings(interface: &str) -> Option<LinkSettings> {
     #[cfg(not(target_os = "linux"))]
     let read: std::io::Result<LinkSettings> = Err(std::io::Error::other("Linux only"));
     read.map_err(|e| tracing::debug!("{interface}: can't read its link: {e}")).ok()
+}
+
+/// What the mDNS responder tells in its file, nothing before it wrote one. The responder is unprivileged and
+/// the directory its own, so only a plain file is read, never what a link leads to, and never more than it
+/// ever takes.
+#[cfg(target_os = "linux")]
+fn announced_file() -> std::io::Result<String> {
+    use std::{io::Read, os::unix::fs::OpenOptionsExt};
+
+    let how = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let file = match std::fs::OpenOptions::new().read(true).custom_flags(how).open(announced::FILE) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) => return Err(e),
+    };
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("not a file"));
+    }
+    let mut told = Vec::new();
+    file.take(announced::MOST_TOLD).read_to_end(&mut told)?;
+    Ok(String::from_utf8_lossy(&told).into_owned())
 }

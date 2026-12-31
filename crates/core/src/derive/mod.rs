@@ -316,6 +316,10 @@ fn fold(machine: &mut SeenDevice, part: &SeenDevice) {
     if machine.hostname.is_none() {
         machine.hostname = part.hostname.clone();
     }
+    if machine.told.announced_name.is_none() {
+        machine.told.announced_name = part.told.announced_name.clone();
+    }
+    machine.told.announced_kind = machine.told.announced_kind.or(part.told.announced_kind);
 }
 
 /// The switches and access points of `infrastructure` that `state` knows, as [`known_devices`]: every

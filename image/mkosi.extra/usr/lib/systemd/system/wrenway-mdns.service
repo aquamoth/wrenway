@@ -1,5 +1,6 @@
 # The mDNS responder: router.local and wrenway.local on the LAN side, each device answered from the
 # appliance's address in its own subnet, with that address (wrenway-mdns, crates/debian-hal/src/bin/).
+# It lists the web UI for whoever browses the network and may open it, and hears the names devices announce.
 # It also passes mDNS and SSDP searches on between the access groups, to those a group may connect to.
 # It answers on the interfaces the HAL's file in the HAL's runtime directory names (the LAN bridge
 # and each group VLAN's device), which only the HAL knows. The HAL writes it, then starts the responder
@@ -20,7 +21,8 @@ DynamicUser=yes
 CapabilityBoundingSet=
 NoNewPrivileges=yes
 
-# Writes nothing.
+# Writes only the names the devices announce, in its own runtime directory, which the HAL reads.
+RuntimeDirectory=wrenway-mdns
 ProtectSystem=strict
 ProtectHome=yes
 PrivateTmp=yes

@@ -3110,6 +3110,7 @@ export interface components {
              * @description When the appliance last saw it.
              */
             last_seen: string;
+            likely_kind?: components["schemas"]["LikelyKind"] | null;
             likely_os?: components["schemas"]["LikelyOs"] | null;
             /**
              * Format: int32
@@ -4119,6 +4120,11 @@ export interface components {
             /** @description Plain-words label shown in the UI and logs. */
             label: string;
         };
+        /**
+         * @description What a device likely is, by the services it announces on the network (#506).
+         * @enum {string}
+         */
+        LikelyKind: "tv" | "speaker" | "printer";
         /**
          * @description The operating system a device likely runs, as the appliance guesses it from what the device sent.
          *     A Linux whose distribution it can tell is that distribution.

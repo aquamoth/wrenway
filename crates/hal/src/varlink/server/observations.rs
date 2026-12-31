@@ -5,15 +5,15 @@ use serde::Serialize;
 use zlink::Reply;
 
 use crate::{
-    ClockReading, DhcpClient, Drift, DroppedVlan, DroppedVlans, Hal, HalError, Heard, HeardAddress, HeldAddress,
-    HeldAddresses, Lease, LldpCapability, LldpNeighbour, LldpNeighbours, Observation, PluginActivity, PluginOnDisk,
-    PluginRefusal, PluginState, PluginStates, PortSpeed, Presence, RadiusRequest, Upstream, UpstreamLease, VlanServer,
-    VlanServers,
+    Announced, AnnouncedKind, ClockReading, DhcpClient, Drift, DroppedVlan, DroppedVlans, Hal, HalError, Heard,
+    HeardAddress, HeldAddress, HeldAddresses, Lease, LldpCapability, LldpNeighbour, LldpNeighbours, Observation,
+    PluginActivity, PluginOnDisk, PluginRefusal, PluginState, PluginStates, PortSpeed, Presence, RadiusRequest,
+    Upstream, UpstreamLease, VlanServer, VlanServers,
 };
 
 pub(super) struct ObservationsInterface(pub(super) Arc<dyn Hal>);
 
-#[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Lease, DhcpClient, Upstream, UpstreamLease, Presence, ClockReading, Drift, Heard, HeardAddress, PortSpeed, RadiusRequest, DroppedVlans, DroppedVlan, LldpNeighbours, LldpNeighbour, LldpCapability, HeldAddresses, HeldAddress, VlanServers, VlanServer, PluginStates, PluginState, PluginOnDisk, PluginActivity, PluginRefusal])]
+#[zlink::interface("org.wrenway.hal.Observations", types = [Observation, Announced, AnnouncedKind, Lease, DhcpClient, Upstream, UpstreamLease, Presence, ClockReading, Drift, Heard, HeardAddress, PortSpeed, RadiusRequest, DroppedVlans, DroppedVlan, LldpNeighbours, LldpNeighbour, LldpCapability, HeldAddresses, HeldAddress, VlanServers, VlanServer, PluginStates, PluginState, PluginOnDisk, PluginActivity, PluginRefusal])]
 impl ObservationsInterface {
     /// The observation stream: first what the HAL knows now, then each new thing as it happens.
     /// Call it with `more`. It ends when the HAL goes away, or with an error when the HAL ends it

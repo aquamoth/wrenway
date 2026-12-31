@@ -3,6 +3,7 @@ use serde::Serialize;
 use super::{ItemPort, Moment, Separation};
 use crate::{
     likely_os::LikelyOs,
+    observations::LikelyKind,
     state::{DeviceId, DeviceSpec, GroupId},
 };
 
@@ -93,6 +94,10 @@ pub struct DeviceStatus {
     /// set by anyone; null when nothing it sent tells. The web UI shows it only as the device's
     /// default icon, which an icon of its own (`spec.icon`) replaces.
     pub likely_os: Option<LikelyOs>,
+    /// What it likely is, by the services it announces on the network (#506). A guess too, never set by
+    /// anyone, and null when nothing it announced tells. The web UI's default icon shows it before the
+    /// operating system.
+    pub likely_kind: Option<LikelyKind>,
 }
 
 /// One place a device is on the network now (#256), and how it is there.

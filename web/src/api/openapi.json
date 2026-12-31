@@ -8084,6 +8084,17 @@
             "format": "date-time",
             "description": "When the appliance last saw it."
           },
+          "likely_kind": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/LikelyKind",
+                "description": "What it likely is, by the services it announces on the network (#506). A guess too, never set by\nanyone, and null when nothing it announced tells. The web UI's default icon shows it before the\noperating system."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "likely_os": {
             "oneOf": [
               {
@@ -10142,6 +10153,15 @@
             "description": "Plain-words label shown in the UI and logs."
           }
         }
+      },
+      "LikelyKind": {
+        "type": "string",
+        "description": "What a device likely is, by the services it announces on the network (#506).",
+        "enum": [
+          "tv",
+          "speaker",
+          "printer"
+        ]
       },
       "LikelyOs": {
         "type": "string",

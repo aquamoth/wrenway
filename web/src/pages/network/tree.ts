@@ -33,6 +33,7 @@
 // offline, and a switch or an access point nobody trusted while it is offline. The filter (`Filter`,
 // online devices only at first) takes out devices, and with an access group a switch or an access
 // point apart in it: a trusted one always stays. Hiding the Black hole hides what it cuts off too.
+import type { Likely } from '../../devices/icon'
 import type { Anomaly, Device, Infrastructure, Schemas } from '../../api/client'
 import { isShown } from '../../devices/shown'
 
@@ -56,8 +57,8 @@ export type Node = {
   group?: string
   /** A device's own icon (`spec.icon`, #223), if it has one. */
   icon?: string | null
-  /** The system a device likely runs (`status.likely_os`, #224), whose icon is its default. */
-  os?: string | null
+  /** What a device likely is and the system it likely runs (its `status`), whose icon is its default. */
+  likely?: Likely
   /** A device on its way to its group's subnet, which it hasn't taken its new address in yet (#197). */
   moving?: Schemas['Moving']
   /** A device still at an address another DHCP server handed out, once the router serves its own range again (#321). */
@@ -196,7 +197,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     const parent = (point && nodes.get(point.item)) || root
     const port = parent === root && point?.item !== ROUTER ? undefined : (point?.port ?? undefined)
     const wifi = port === undefined && (parent.kind === 'access_point' || point?.item === ROUTER)
-    const item: Node = { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, os: device.status.likely_os, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, oldIp: device.status.old_ip || undefined, ports: [], children: [] }
+    const item: Node = { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, likely: device.status, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, oldIp: device.status.old_ip || undefined, ports: [], children: [] }
     parent.children.push({
       port,
       wifi,
