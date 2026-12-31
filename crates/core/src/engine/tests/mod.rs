@@ -28,6 +28,7 @@ mod kept_password;
 mod lan;
 mod logging;
 mod merge;
+mod mobile;
 mod moves;
 mod pauses;
 mod plugins;

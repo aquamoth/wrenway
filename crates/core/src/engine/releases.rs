@@ -391,7 +391,8 @@ impl Engine {
         {
             return Ok(at.duration_since(Instant::now()));
         }
-        if self.is_busy()? {
+        // On a phone's data only until the internet cable works again: it can wait.
+        if self.is_busy()? || mobile::is_a_fallback(&state, self.ports().as_ref()) {
             return Ok(look);
         }
         let told = self.told_firmware("it can't update itself").await?;

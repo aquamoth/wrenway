@@ -172,7 +172,7 @@ pub(super) async fn a_hal_that_connects_again_runs_the_check_again() {
 // ---- the WAN, set by hand ----
 
 pub(super) fn by_hand(port: u32) -> WanSpecPatch {
-    WanSpecPatch { port: Some(port) }
+    WanSpecPatch { port: Some(port), ..WanSpecPatch::default() }
 }
 
 /// The owner made port 1 the WAN, with no lease on it.

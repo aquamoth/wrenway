@@ -45,7 +45,10 @@ use wrenway_core::{
     web::certificate::Certificate,
 };
 use wrenway_fakes::plugins::{Host, Published};
-use wrenway_hal::{Lease, Observation, Presence, Time, Upstream, UpstreamLease, mock::MockHal};
+use wrenway_hal::{
+    Lease, MOBILE_FROM, MobileConnection, MobileConnections, Observation, Presence, Time, Upstream, UpstreamLease,
+    mock::MockHal,
+};
 use wrenway_snmp::Agent;
 pub use wrenway_snmp::{Kind, Neighbour, Port};
 
@@ -505,6 +508,20 @@ impl TestCore {
             server_hardware_address: None,
         };
         self.mock.report(Observation::upstream(Upstream { port, lease: Some(lease), listened: true }));
+    }
+
+    /// A phone is plugged into the box, and shares its mobile internet.
+    pub fn report_phone(&self) {
+        self.mock.report(Observation::mobile(MobileConnections {
+            connections: vec![MobileConnection {
+                number: MOBILE_FROM,
+                serial: "EXAMPLE0001".into(),
+                name: "Pixel 7a".into(),
+                sharing: true,
+                home_address: None,
+            }],
+        }));
+        self.report_upstream(MOBILE_FROM, true);
     }
 
     /// The HAL has listened on every port of the box long enough, and nothing hands out addresses there.

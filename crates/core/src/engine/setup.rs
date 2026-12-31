@@ -2,6 +2,7 @@
 //! the appliance's first-boot state.
 
 use super::*;
+use crate::wan_pick::Wan;
 
 impl Engine {
     // ---- first boot: the wizard's place, the root account and sessions ----
@@ -71,7 +72,7 @@ impl Engine {
     /// Activates the appliance: the end of first boot. It needs only the admin password, and runs
     /// once. `by` is who asks; `None` when nobody is signed in, which is refused.
     ///
-    /// In one step it fixes the WAN where it is now (the port set by hand or picked, or the only one;
+    /// In one step it fixes the WAN where it is now (the port set by hand or picked, mobile internet, or the only port;
     /// with none, the appliance serves only its owner's ports until someone sets one, #488), keeps
     /// every device found during setup that nobody placed in Home (#203), marks the state activated, and saves that state as revision 1, stamped by the HAL's clock: history
     /// starts here, with a working network. Then the HAL is handed what follows: every device routed
@@ -93,13 +94,17 @@ impl Engine {
             // the LAN subnet they were served from, so none of them moves. Only one the owner placed
             // in another group does.
             let mut state = derive::kept_where_found(before.clone(), &store.seen_devices()?);
-            let (all, leases) = self.ports().as_ref().map(|p| (p.all.clone(), p.leases.clone())).unwrap_or_default();
+            let ports = self.ports().clone().unwrap_or_default();
             // On a box with one port and a radio of its own, that port is the internet's (#278).
-            let only = match all[..] {
+            let only = match ports.all[..] {
                 [port] if self.onboard() => Some(port),
                 _ => None,
             };
-            state.wan_port = derive::wan_port(&state, Some(&leases)).or(only);
+            match derive::wan(&state, Some(&ports)) {
+                Some(Wan::Mobile) => state.wan_mobile = true,
+                Some(Wan::Port(port)) => state.wan_port = Some(port),
+                None => state.wan_port = only,
+            }
             state.activated = true;
             // First boot is over: nobody drives setup, and the device that did is routed as its
             // group says, in Home unless someone moved it.
@@ -280,7 +285,7 @@ impl Engine {
         let (on_vlans, on_the_lan) = {
             let state = self.store().state()?;
             let ports = self.ports();
-            let on_the_lan = derive::servers_on_the_lan(&state, ports.as_ref().map(|p| &p.leases));
+            let on_the_lan = derive::servers_on_the_lan(&state, ports.as_ref());
             (derive::servers_on_vlans(&state, ports.as_ref()), on_the_lan)
         };
         let named = |hardware_address: Option<&str>| -> Result<Option<String>, Error> {

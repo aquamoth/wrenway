@@ -10,8 +10,11 @@ use std::{collections::HashMap, path::Path, sync::atomic::Ordering, time::Durati
 
 use super::{watching::WATCHED_READ_WITHIN, *};
 use crate::{
-    resources::{Amount, DeviceBytes, GroupBytes, PortsReading, TrafficHistory, TrafficReading, Usage, UsagePeriod},
-    usage::{Clock, Of, Tally, Whose},
+    resources::{
+        Amount, DeviceBytes, GroupBytes, LineUsage, PortsReading, TrafficHistory, TrafficReading, Usage, UsagePeriod,
+        WanUsage,
+    },
+    usage::{Clock, Line, Of, Tally, Whose},
 };
 
 /// How often the counters are read.
@@ -110,7 +113,8 @@ impl Engine {
         let both = async { tokio::try_join!(hal.device_counters(), hal.port_counters()) };
         let (devices, ports) =
             tokio::time::timeout(WATCHED_READ_WITHIN, both).await.map_err(within("the counters"))??;
-        let Some(carried) = self.tally().count(clock, &devices, &ports) else { return Ok(()) };
+        let lines = self.ways_out()?;
+        let Some(carried) = self.tally().count(clock, &devices, &ports, &lines) else { return Ok(()) };
 
         let whose = self.whose_addresses()?;
         let mut groups: BTreeMap<Option<GroupId>, Amount> = BTreeMap::new();
@@ -152,6 +156,34 @@ impl Engine {
         self.announce(Changed::Traffic(reading));
         self.announce(Changed::PortTraffic(ports));
         Ok(())
+    }
+
+    /// The ways to the internet now, by the number the HAL counts each under.
+    fn ways_out(&self) -> Result<BTreeMap<u32, Line>, Error> {
+        let state = self.store().state()?;
+        let ports = self.ports();
+        let phones = ports.iter().flat_map(|ports| &ports.phones);
+        let phones = phones.map(|phone| (phone.number, Line::phone(&phone.serial, &phone.name)));
+        let cable = derive::wan_port(&state, ports.as_ref()).map(|port| (port, Line::cable()));
+        Ok(phones.chain(cable).collect())
+    }
+
+    /// How much went over each way the WAN `id` reaches the internet by, in the `period` that `date` is in.
+    pub fn wan_usage(
+        &self,
+        id: &WanId,
+        period: UsagePeriod,
+        date: Option<jiff::civil::Date>,
+    ) -> Result<WanUsage, Error> {
+        self.wan(id)?;
+        let now = self.time_now()?;
+        let mut tally = self.tally();
+        let mut lines = Vec::new();
+        for line in tally.ways_out() {
+            let usage = tally.usage(&Whose::Line(line.id().into()), period, date, &now)?;
+            lines.push(LineUsage { id: line.id().into(), name: line.name().map(Into::into), usage });
+        }
+        Ok(WanUsage { lines })
     }
 
     /// The ports of the switch or access point `id` carried `carried` between its last two readings:

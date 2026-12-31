@@ -4,10 +4,10 @@ use std::{
 };
 
 use tokio::time::Instant;
-use wrenway_hal::{DeviceCounters, PortCounters};
+use wrenway_hal::{DeviceCounters, MOBILE_FROM, PortCounters};
 
 use super::{
-    file::{Clock, Counted, File, Kept, Last, Pending, Span},
+    file::{Clock, Counted, File, Kept, Last, Line, Pending, Span},
     recent::{Recent, STRETCH, Sample},
     slots::{DAY, FIVE_MINUTES, HOUR, Slot, Speed, spread},
 };
@@ -35,6 +35,8 @@ pub enum Whose {
     Device { addresses: Vec<String>, first_seen: i64 },
     /// One of the appliance's own ports'.
     Port(u32),
+    /// What a way to the internet carried, by its id ([`Line::id`]).
+    Line(String),
     /// A port's of another item of infrastructure.
     PortOf(InfrastructureId, u32),
 }
@@ -157,8 +159,15 @@ impl Tally {
     /// Counts what `devices` and `ports`, read at `clock` ([`Tally::told`] it before), rose by since they
     /// were last read: by all of it for one that is new or started over, and since the box booted when
     /// that is later. Answers what was carried, for the live topics; `None` when no time went by, and
-    /// when so much did that it is no reading to go on from.
-    pub fn count(&mut self, clock: Clock, devices: &[DeviceCounters], ports: &[PortCounters]) -> Option<Carried> {
+    /// when so much did that it is no reading to go on from. `lines` names the ways to the internet, by the
+    /// number the HAL counts each under: the port of the internet cable, and each phone.
+    pub fn count(
+        &mut self,
+        clock: Clock,
+        devices: &[DeviceCounters],
+        ports: &[PortCounters],
+        lines: &BTreeMap<u32, Line>,
+    ) -> Option<Carried> {
         let from = self.last.map_or(0, |last| last.since_boot);
         let length = clock.since_boot - from;
         if length <= 0 {
@@ -195,9 +204,19 @@ impl Tally {
         }
         for port in ports {
             let now = Amount { received_bytes: port.received_bytes, sent_bytes: port.sent_bytes };
-            let amount = rose(self.counters.insert(Counted::Port(port.port), now), now);
+            let line = lines.get(&port.port).map(|line| Counted::Line(line.clone()));
+            // A phone is no port, and one that isn't known yet is counted once it is.
+            let is_port = port.port < MOBILE_FROM;
+            let Some(counted) = is_port.then_some(Counted::Port(port.port)).or(line.clone()) else { continue };
+            let amount = rose(self.counters.insert(counted.clone(), now), now);
             if !amount.is_zero() {
-                add(self.series_of(Counted::Port(port.port)), amount);
+                add(self.series_of(counted), amount);
+                if let Some(line) = line.filter(|_| is_port) {
+                    add(self.series_of(line), amount);
+                }
+            }
+            if !is_port {
+                continue;
             }
             let Amount { received_bytes, sent_bytes } = amount;
             carried.ports.push(PortBytes { port: port.port, received_bytes, sent_bytes });
@@ -250,6 +269,22 @@ impl Tally {
             (earlier, now) => now.or(earlier).map(|span| span.from),
         };
         since.map(|since| self.oldest.map_or(since, |oldest| since.max(oldest * 1000)))
+    }
+
+    /// Every way to the internet that ever carried anything: the cable first, then each phone by the name
+    /// it last had.
+    pub fn ways_out(&self) -> Vec<Line> {
+        let mut latest: BTreeMap<&str, (u32, &Line)> = BTreeMap::new();
+        for (counted, series) in &self.series {
+            let Counted::Line(line) = counted else { continue };
+            let named = latest.entry(line.id()).or_insert((*series, line));
+            if *series > named.0 {
+                *named = (*series, line);
+            }
+        }
+        let mut ways: Vec<Line> = latest.into_values().map(|(_, line)| line.clone()).collect();
+        ways.sort_by(|a, b| (a.name(), a.id()).cmp(&(b.name(), b.id())));
+        ways
     }
 
     /// The number of `counted`'s series, a new one when there is none.

@@ -51,7 +51,7 @@ pub use reserved_addresses::{group_at, placed_for_good, reserved_addresses, rese
 pub use schedules::{blocks, lasting_overrides, runs_at, schedule, schedules, with_override};
 pub use setup::setup;
 pub use speed_tests::{SpeedTests, speed_tests};
-pub use wans::{old_address, old_ip_subnets, wans};
+pub use wans::{CABLE, old_address, old_ip_subnets, wans};
 pub use wifi::{access_points as wifi_access_points, wifi};
 
 use std::borrow::Cow;
@@ -60,11 +60,11 @@ use jiff::{SignedDuration, Zoned};
 use wrenway_hal::{Alarm, Dhcp, InternetOff, Networks, Radius, RateLimits, Reachability};
 
 use crate::{
-    observations::{PortLeases, Ports, Readings, SeenDevice, SeenInfrastructure},
+    observations::{Ports, Readings, SeenDevice, SeenInfrastructure},
     open_door::Door,
     recovery,
     state::{DeviceId, State},
-    wan_pick,
+    wan_pick::{self, Wan},
 };
 
 /// The desired state of every HAL area: what the core hands the HAL. One field per area, and the
@@ -123,7 +123,8 @@ pub fn desired(
     let recovery = recovery::next_change(state, ports, now.map(Zoned::timestamp), since_boot);
     // A device due to have taken its new address by then is told as followed or not (#197).
     let due = addresses::next_due(state, seen, handed, now);
-    let deadline = [deadline, recovery, due, closes].into_iter().flatten().min();
+    let ended = ports.line.leaving.and_then(|leaving| leaving.ends_at(state.end_mobile_after));
+    let deadline = [deadline, recovery, due, closes, ended].into_iter().flatten().min();
     let mut dhcp = dhcp(state, ports, seen, infrastructure, admitted.as_deref());
     let mut radius = radius(state, &dhcp, infrastructure, admitted.as_deref());
     if let Some(door) = door {
@@ -143,24 +144,27 @@ pub fn desired(
         // they only tell what is behind it.
         networks: networks(
             state,
-            &ports.leases,
+            ports,
             &wiring(state, seen, infrastructure, Some(ports), &Readings::new(), &crate::adoption::Catalog::empty()),
         ),
         name_filters: std::sync::Arc::default(),
         // What the Black hole cuts off goes by the whole wiring, readings and all (#180).
-        reachability: admitting(
-            activating(
-                reachability(
-                    state,
-                    seen,
-                    infrastructure,
-                    &wiring(state, seen, infrastructure, Some(ports), readings, &crate::adoption::Catalog::empty()),
+        reachability: Reachability {
+            sharing: ports.phone_in_use().and_then(|phone| phone.home_address.clone()).into_iter().collect(),
+            ..admitting(
+                activating(
+                    reachability(
+                        state,
+                        seen,
+                        infrastructure,
+                        &wiring(state, seen, infrastructure, Some(ports), readings, &crate::adoption::Catalog::empty()),
+                    ),
+                    window.is_some_and(crate::store::Window::activates),
                 ),
-                window.is_some_and(crate::store::Window::activates),
-            ),
-            state,
-            admitted.as_deref(),
-        ),
+                state,
+                admitted.as_deref(),
+            )
+        },
         rate_limits: rate_limits(state, seen, infrastructure),
         radius,
         dhcp,
@@ -174,11 +178,25 @@ pub fn desired(
 ///
 /// Once the appliance is activated the WAN never moves by itself: it is the port fixed at Activate
 /// (or set by hand since), and with none, there is no WAN until someone sets one.
-pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
-    if state.activated {
-        return state.wan_port;
+pub fn wan_port(state: &State, ports: Option<&Ports>) -> Option<u32> {
+    match wan(state, ports)? {
+        Wan::Port(port) => Some(port),
+        Wan::Mobile => None,
     }
-    state.wan_port.or_else(|| leases.and_then(wan_pick::pick))
+}
+
+/// The WAN, as [`wan_port`] tells the port, or mobile internet alone (#507).
+pub fn wan(state: &State, ports: Option<&Ports>) -> Option<Wan> {
+    let chosen = if state.wan_mobile { Some(Wan::Mobile) } else { state.wan_port.map(Wan::Port) };
+    if state.activated {
+        return chosen;
+    }
+    chosen.or_else(|| ports.and_then(wan_pick::pick))
+}
+
+/// The line the home's internet goes over now: the WAN port, or the number of the phone in use.
+pub fn line(state: &State, ports: Option<&Ports>) -> Option<u32> {
+    ports.and_then(|ports| ports.line.phone).or_else(|| wan_port(state, ports))
 }
 
 /// Whether an activated appliance knows none of the box's ports as its internet port: it was
@@ -186,7 +204,7 @@ pub fn wan_port(state: &State, leases: Option<&PortLeases>) -> Option<u32> {
 /// (#488). It then serves only the ports its owner is on ([`dhcp`]), until someone sets the WAN.
 /// Always `false` before Activate, when the appliance is still looking for it.
 pub fn internet_port_unknown(state: &State, ports: &Ports) -> bool {
-    state.activated && !state.wan_port.is_some_and(|wan| ports.all.contains(&wan))
+    state.activated && !state.wan_mobile && !state.wan_port.is_some_and(|wan| ports.all.contains(&wan))
 }
 
 /// The ports, other than the WAN's, where another router hands out addresses: every port with a
@@ -195,9 +213,9 @@ pub fn internet_port_unknown(state: &State, ports: &Ports) -> bool {
 /// what the ports see. Such a port is served all the same: until Activate the appliance serves
 /// nobody on the LAN untagged while the other router is there ([`servers_on_the_lan`], #318), and
 /// from Activate on the other router is blocked there ([`dhcp`], #312), but still named.
-pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
-    let wan = wan_port(state, leases);
-    leases.map(|l| l.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
+pub fn other_routers(state: &State, ports: Option<&Ports>) -> Vec<u32> {
+    let wan = wan_port(state, ports);
+    ports.map(|p| p.leases.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
 }
 
 /// Another DHCP server on the LAN, before Activate (#318): one on a port that isn't the WAN, once
@@ -208,12 +226,12 @@ pub fn other_routers(state: &State, leases: Option<&PortLeases>) -> Vec<u32> {
 /// untagged ([`dhcp`]). It is gone, silenced, once the HAL hears no offer from it for a while (35
 /// seconds on the Debian HAL), however that came about: adopted, its DHCP turned off, unplugged.
 /// From Activate on there is none: #312 blocks every other server instead.
-pub fn servers_on_the_lan(state: &State, leases: Option<&PortLeases>) -> Vec<(u32, Option<String>)> {
+pub fn servers_on_the_lan(state: &State, ports: Option<&Ports>) -> Vec<(u32, Option<String>)> {
     if state.activated {
         return Vec::new();
     }
-    let server = |port: &u32| leases?.get(port)?.server_hardware_address.as_ref().map(|a| a.to_ascii_lowercase());
-    other_routers(state, leases).into_iter().map(|port| (port, server(&port))).collect()
+    let server = |port: &u32| ports?.leases.get(port)?.server_hardware_address.as_ref().map(|a| a.to_ascii_lowercase());
+    other_routers(state, ports).into_iter().map(|port| (port, server(&port))).collect()
 }
 
 /// The VLANs the appliance uses itself, lowest first: each access group's group VLAN and the
@@ -235,7 +253,7 @@ pub fn own_vlans(state: &State) -> Vec<u16> {
 /// server instead.
 pub fn servers_on_vlans(state: &State, ports: Option<&Ports>) -> Vec<wrenway_hal::VlanServer> {
     let Some(ports) = ports.filter(|_| !state.activated) else { return Vec::new() };
-    let (wan, vlans) = (wan_port(state, Some(&ports.leases)), own_vlans(state));
+    let (wan, vlans) = (wan_port(state, Some(ports)), own_vlans(state));
     let ours = |server: &&wrenway_hal::VlanServer| Some(server.port) != wan && vlans.contains(&server.vlan);
     let lowercase = |server: &wrenway_hal::VlanServer| wrenway_hal::VlanServer {
         hardware_address: server.hardware_address.to_ascii_lowercase(),

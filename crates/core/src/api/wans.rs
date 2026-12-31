@@ -8,16 +8,17 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 use super::{
     caller::Caller,
-    error::{ApiError, Json, Path, Rejection},
+    error::{ApiError, Json, Path, Query, Rejection},
+    traffic::UsageQuery,
 };
 use crate::{
     engine::Engine,
-    resources::{Author, Wan, WanId},
+    resources::{Author, Wan, WanId, WanUsage},
     state::WanSpecPatch,
 };
 
 pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
-    OpenApiRouter::new().routes(routes!(list_wans)).routes(routes!(get_wan, update_wan))
+    OpenApiRouter::new().routes(routes!(list_wans)).routes(routes!(get_wan, update_wan)).routes(routes!(wan_usage))
 }
 
 /// The WANs. There is one for now.
@@ -51,7 +52,31 @@ async fn get_wan(State(engine): State<Arc<Engine>>, Path(id): Path<String>) -> R
     Ok(Json(engine.wan(&WanId(id))?))
 }
 
-/// Set the WAN by hand: make any port of the box the WAN, with a lease or not. From then on the
+/// Read how much went over the internet cable and over each phone in a day, a month or a year, what the
+/// appliance itself sent and received too. One that never carried anything is left out.
+#[utoipa::path(
+    get,
+    path = "/wans/{id}/usage",
+    tag = "wans",
+    params(("id" = String, Path, description = "The WAN's id"), UsageQuery),
+    responses(
+        (status = 200, body = WanUsage),
+        (status = 400, description = "No such period or date", body = ApiError),
+        (status = 404, body = ApiError),
+        (status = 422, description = "Nobody can tell the time yet", body = ApiError)
+    )
+)]
+async fn wan_usage(
+    State(engine): State<Arc<Engine>>,
+    Path(id): Path<String>,
+    Query(query): Query<UsageQuery>,
+) -> Result<Json<WanUsage>, Rejection> {
+    Ok(Json(engine.wan_usage(&WanId(id), query.period, query.date)?))
+}
+
+/// Set the WAN by hand: make any port of the box the WAN, with a lease or not, or mobile internet over
+/// USB the home's only internet; and set how long the internet cable must have worked again before what is
+/// still open on mobile internet is ended. Once a port or mobile internet is set, the
 /// appliance no longer picks the WAN by itself, so no lease on another port moves it. It applies
 /// at once, and every live subscriber hears the WAN as it is now. Before Activate, the port the device
 /// the request comes from is on is refused: it would cut that device off (`cuts_your_own_access`).

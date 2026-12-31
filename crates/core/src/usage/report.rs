@@ -109,13 +109,13 @@ impl Tally {
     }
 
     /// Since when `whose` usage is counted, in seconds: a group an owner made is counted from its
-    /// first hour, since nothing tells when it was made.
+    /// first hour, since nothing tells when it was made, and so is a way to the internet.
     fn used_since(&self, whose: &Whose) -> rusqlite::Result<Option<i64>> {
-        if let Whose::Group(group) = whose
-            && group.is_own()
-        {
-            let series = self.series.get(&Counted::Group(group.0.clone()));
-            let first = series.map(|series| self.file.first_slot(HOUR, *series)).transpose()?.flatten();
+        let own = matches!(whose, Whose::Group(group) if group.is_own());
+        if own || matches!(whose, Whose::Line(_)) {
+            let series = self.lines(whose).into_iter().flat_map(|line| line.series);
+            let first = series.map(|series| self.file.first_slot(HOUR, series)).collect::<Result<Vec<_>, _>>()?;
+            let first = first.into_iter().flatten().min();
             let since = self.counted_since().map_or(0, |since| since.div_euclid(1000));
             return Ok(first.map(|first| first.max(since)));
         }

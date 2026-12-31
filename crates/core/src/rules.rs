@@ -280,8 +280,12 @@ pub fn warnings(change: &Change) -> Vec<Warning> {
         (Some(from), Some(to)) if from != to => Some(format!(
             "Moves the WAN from port {from} to port {to}: the appliance may lose its way to the internet."
         )),
+        (Some(from), None) if after.wan_mobile => Some(format!(
+            "Moves the WAN from port {from} to a 4G modem: the appliance may lose its way to the internet."
+        )),
         (Some(_), None) => Some("Leaves the appliance with no WAN: it loses its way to the internet.".into()),
         (None, Some(to)) => Some(format!("Sets the WAN to port {to}.")),
+        (None, None) if after.wan_mobile && !before.wan_mobile => Some("Sets the WAN to a 4G modem.".into()),
         // The same port as before, or no WAN before and after.
         _ => None,
     };

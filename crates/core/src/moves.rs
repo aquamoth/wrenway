@@ -129,6 +129,26 @@ pub fn bounces(
     bounces.into_iter().collect()
 }
 
+/// What takes the device with hardware address `address`, lowercase, off the home's Wi-Fi, wherever
+/// `wiring` has it: a phone whose mobile internet the home uses, so that it stops using the Wi-Fi for its
+/// own (#507). Nothing for one on a cable.
+pub fn off_wifi(address: &str, devices: &[SeenDevice], wiring: &Wiring, radius: &DoingRadius) -> Vec<Bounce> {
+    let is = |a: &String| a.eq_ignore_ascii_case(address);
+    let Some(device) = devices.iter().find(|device| device.hardware_addresses.iter().any(is)) else {
+        return Vec::new();
+    };
+    let hardware_address = address.to_string();
+    let bounce = |item: &InfrastructureId, port: Option<u32>| match radius.get(item) {
+        _ if *item == appliance() => {
+            port.is_none().then(|| Bounce::Wifi { hardware_address: hardware_address.clone() })
+        }
+        client => Some(Bounce::Radius { client: client?.clone(), hardware_address: hardware_address.clone() }),
+    };
+    let places = wiring.attachment_points(&device.id);
+    let bounces: BTreeSet<Bounce> = places.filter_map(|place| bounce(&place.point.item, place.point.port)).collect();
+    bounces.into_iter().collect()
+}
+
 /// A group subnet, by the appliance's address in it and its prefix.
 type Subnet<'a> = (&'a str, u8);
 

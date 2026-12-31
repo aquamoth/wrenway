@@ -72,7 +72,7 @@ async fn hand(core: &Core, state: &State, seen: &[SeenDevice]) {
     let ports = Ports { all: vec![1, 2, 3], ..Ports::default() };
     let wiring = Wiring::default();
     core.apply_reachability(derive::reachability(state, seen, &[], &wiring)).await.expect("reachability converges");
-    core.apply_networks(derive::networks(state, &ports.leases, &wiring)).await.expect("the networks converge");
+    core.apply_networks(derive::networks(state, &ports, &wiring)).await.expect("the networks converge");
     core.apply_dhcp(derive::dhcp(state, &ports, seen, &[], None)).await.expect("the DHCP area converges");
 }
 

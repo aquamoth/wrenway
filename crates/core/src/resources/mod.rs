@@ -68,5 +68,7 @@ pub use traffic::{
     Amount, DeviceBytes, GroupBytes, PortBytes, PortsReading, TrafficHistory, TrafficReading, TrafficSeries, Usage,
     UsageBar, UsagePart, UsagePeriod, UsualAmount, UsualWeek,
 };
-pub use wans::{HeldAddress, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus};
+pub use wans::{
+    HeldAddress, LineUsage, MobileInternet, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus, WanUsage,
+};
 pub use wifi::{BuiltInRadio, Wifi, WifiStatus};

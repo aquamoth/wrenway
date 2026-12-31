@@ -1,6 +1,6 @@
 //! The link to the HAL: it connects and goes away, and what it observes lands here.
 
-use wrenway_hal::{Heard, HeardAddress};
+use wrenway_hal::{Heard, HeardAddress, MOBILE_FROM};
 
 use super::*;
 
@@ -362,13 +362,24 @@ impl Engine {
             }
         }
         let mut settled = Ok(());
+        let sees_lines = observation.upstream.is_some() || observation.mobile.is_some();
+        if let Some(mobile) = observation.mobile {
+            changed.extend(self.change_ports(|known| {
+                known.get_or_insert_with(Ports::default).phones = mobile.connections;
+            })?);
+        }
         if let Some(upstream) = observation.upstream {
             changed.extend(self.change_ports(|known| {
                 let known = known.get_or_insert_with(Ports::default);
+                let phone = upstream.port >= MOBILE_FROM;
+                let leases = if phone { &mut known.phone_leases } else { &mut known.leases };
                 match upstream.lease {
-                    Some(lease) => known.leases.insert(upstream.port, lease),
-                    None => known.leases.remove(&upstream.port),
+                    Some(lease) => leases.insert(upstream.port, lease),
+                    None => leases.remove(&upstream.port),
                 };
+                if phone {
+                    return;
+                }
                 match upstream.listened {
                     true => known.listened.insert(upstream.port),
                     false => known.listened.remove(&upstream.port),
@@ -377,6 +388,15 @@ impl Engine {
             // Before Activate, a lease that landed in a subnet moves it.
             settled = self.pick_for_itself().map(|picked| changed.extend(picked));
         }
+        // A phone in the picture: how long the cable has worked counts from now.
+        let phones = self.ports().as_ref().is_some_and(|p| !p.phone_leases.is_empty());
+        if sees_lines
+            && phones
+            && let Some(reading) = self.read_clock(&conn).await
+        {
+            changed.extend(self.change_clock(reading)?);
+        }
+        changed.extend(self.settle_line()?);
         let handed = match settled.and_then(|()| self.handing()) {
             Ok(handing) => hand_over(&mut conn, handing).await.map_err(Error::from),
             Err(e) => Err(e),
@@ -598,6 +618,27 @@ impl Engine {
         Ok(changed)
     }
 
+    /// Settles which line the home's internet goes over now ([`mobile::next`]), and gives the announcements
+    /// for what changed with it.
+    pub(super) fn settle_line(&self) -> Result<Vec<Changed>, Error> {
+        let state = self.store().state()?;
+        let now = self.now().map(|now| now.timestamp());
+        let Some(ports) = self.ports().clone() else { return Ok(vec![]) };
+        let line = mobile::next(&state, &ports, now);
+        if line == ports.line {
+            return Ok(vec![]);
+        }
+        if line.phone != ports.line.phone {
+            let phone = ports.phones.iter().find(|phone| Some(phone.number) == line.phone);
+            match (line.phone, phone) {
+                (Some(_), Some(phone)) => tracing::info!("the internet goes over the phone {}", phone.name),
+                (Some(number), None) => tracing::info!("the internet goes over phone {number}"),
+                (None, _) => tracing::info!("the internet goes over the cable again"),
+            }
+        }
+        self.change_ports(|known| known.get_or_insert_with(Ports::default).line = line)
+    }
+
     /// Changes which hardware addresses the HAL sees on the network with `change`, and gives the
     /// announcements for every device, switch and access point that came or went with it. As with the
     /// ports, the change is made even when the store can't be read.
@@ -675,7 +716,7 @@ impl Engine {
         let mut store = self.store();
         let before = store.state()?;
         let mut state = before.clone();
-        let leases = self.ports().as_ref().map(|p| p.leases.clone()).unwrap_or_default();
+        let leases = self.ports().as_ref().map(Ports::all_leases).unwrap_or_default();
         let infrastructure = state.infrastructure_network.map(|i| i.subnet);
         let groups: Vec<state::LanSubnet> =
             state.groups.values().filter_map(|g| g.subnet).chain(infrastructure).collect();

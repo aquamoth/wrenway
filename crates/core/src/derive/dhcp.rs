@@ -86,14 +86,14 @@ pub fn dhcp(
 ) -> Dhcp {
     let (seen, items) = (super::known_devices(state, seen), super::known_infrastructure(state, items));
     let (seen, items) = (seen.as_ref(), items.as_ref());
-    let wan = wan_port(state, Some(&ports.leases));
+    let wan = wan_port(state, Some(ports));
     let owners = super::internet_port_unknown(state, ports).then(|| owners_ports(state, ports, seen));
     let settled = |port: &u32| match &owners {
         Some(owners) => owners.contains(port),
         None => state.activated || ports.listened.contains(port),
     };
     let served = ports.all.iter().copied().filter(|p| Some(*p) != wan && settled(p));
-    let others = servers_on_the_lan(state, Some(&ports.leases));
+    let others = servers_on_the_lan(state, Some(ports));
     let private = |port: &u32| {
         let address = ports.leases.get(port).and_then(|lease| lease.address.parse::<std::net::Ipv4Addr>().ok());
         address.is_some_and(|address| address.is_private())
@@ -199,6 +199,7 @@ mod tests {
             box_address: None,
             held: Default::default(),
             vlan_servers: Vec::new(),
+            ..Ports::default()
         }
     }
 
@@ -249,7 +250,7 @@ mod tests {
 
         assert_eq!(area.hold_addresses, vec![3], "not port 2, the WAN, whatever its range");
         assert_eq!(
-            servers_on_the_lan(&State::default(), Some(&with_a_factory_access_point().leases)),
+            servers_on_the_lan(&State::default(), Some(&with_a_factory_access_point())),
             [(3, Some("02:00:00:00:00:31".into()))]
         );
     }
@@ -273,7 +274,7 @@ mod tests {
 
         assert!(!area.quiet_untagged, "#312 blocks it instead");
         assert_eq!(area.hold_addresses, Vec::<u32>::new());
-        assert!(servers_on_the_lan(&fixed, Some(&with_a_factory_access_point().leases)).is_empty());
+        assert!(servers_on_the_lan(&fixed, Some(&with_a_factory_access_point())).is_empty());
     }
 
     #[test]
@@ -313,7 +314,7 @@ mod tests {
 
         assert_eq!(area.ports, vec![2, 3, 4]);
         assert!(area.block_other_servers);
-        assert_eq!(super::super::other_routers(&fixed, Some(&ports(&[1, 3]).leases)), vec![3], "still named");
+        assert_eq!(super::super::other_routers(&fixed, Some(&ports(&[1, 3]))), vec![3], "still named");
     }
 
     #[test]

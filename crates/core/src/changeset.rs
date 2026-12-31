@@ -414,17 +414,11 @@ impl Operation {
             }
             Operation::UpdateWan { id, spec: patch } => {
                 find_wan(derive::wans(state, context.ports), id)?;
-                let by_hand = patch.apply_to(state.wan_port, context.ports.map(|p| p.all.as_slice()))?;
-                // Nothing to save when it is already the choice. The port the appliance picked by
-                // itself is saved when it is chosen by hand, so it no longer moves.
-                if by_hand == state.wan_port {
+                let Some((changed, summary)) = patch.apply_to(state, context.ports.map(|p| p.all.as_slice()))? else {
                     return Ok(None);
-                }
-                after.wan_port = by_hand;
-                match find_wan(derive::wans(&after, context.ports), id)?.spec.port {
-                    Some(port) => format!("Set the WAN to port {port}"),
-                    None => "Set no WAN".into(),
-                }
+                };
+                after = changed;
+                summary
             }
             Operation::CreateSchedule { spec } => {
                 let spec = spec.checked(&state.group_ids())?;
@@ -912,7 +906,9 @@ impl Touched {
             Touched::Group(id) => a.groups.get(id) == b.groups.get(id),
             Touched::GroupIds => a.next_own_group(0) == b.next_own_group(0),
             Touched::ReservedAddress(id) => a.reserved_addresses.get(id) == b.reserved_addresses.get(id),
-            Touched::Wan => a.wan_port == b.wan_port,
+            Touched::Wan => {
+                (a.wan_port, a.wan_mobile, a.end_mobile_after) == (b.wan_port, b.wan_mobile, b.end_mobile_after)
+            }
             Touched::Schedule(id) => a.schedules.get(id) == b.schedules.get(id) && overrides(a, id) == overrides(b, id),
             Touched::ScheduleIds => ScheduleId::next(a.schedules.keys()) == ScheduleId::next(b.schedules.keys()),
             Touched::Infrastructure(id) => {

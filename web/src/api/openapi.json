@@ -5149,7 +5149,7 @@
         "tags": [
           "wans"
         ],
-        "summary": "Set the WAN by hand: make any port of the box the WAN, with a lease or not. From then on the\nappliance no longer picks the WAN by itself, so no lease on another port moves it. It applies\nat once, and every live subscriber hears the WAN as it is now. Before Activate, the port the device\nthe request comes from is on is refused: it would cut that device off (`cuts_your_own_access`).",
+        "summary": "Set the WAN by hand: make any port of the box the WAN, with a lease or not, or mobile internet over\nUSB the home's only internet; and set how long the internet cable must have worked again before what is\nstill open on mobile internet is ended. Once a port or mobile internet is set, the\nappliance no longer picks the WAN by itself, so no lease on another port moves it. It applies\nat once, and every live subscriber hears the WAN as it is now. Before Activate, the port the device\nthe request comes from is on is refused: it would cut that device off (`cuts_your_own_access`).",
         "operationId": "update_wan",
         "parameters": [
           {
@@ -5194,6 +5194,91 @@
           },
           "422": {
             "description": "The change can't be made, such as a port the box doesn't have, or before Activate the port the device the request comes from is on (`cuts_your_own_access`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/wans/{id}/usage": {
+      "get": {
+        "tags": [
+          "wans"
+        ],
+        "summary": "Read how much went over the internet cable and over each phone in a day, a month or a year, what the\nappliance itself sent and received too. One that never carried anything is left out.",
+        "operationId": "wan_usage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The WAN's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "period",
+            "in": "query",
+            "description": "A day, a calendar month or a calendar year.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "description": "How long a [`Usage`] covers.",
+              "enum": [
+                "day",
+                "month",
+                "year"
+              ]
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "description": "Any day in it, in the appliance's time zone. Today when left out.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            },
+            "example": "2030-01-07"
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WanUsage"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No such period or date",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Nobody can tell the time yet",
             "content": {
               "application/json": {
                 "schema": {
@@ -8706,6 +8791,17 @@
         },
         "additionalProperties": false
       },
+      "EndMobileAfter": {
+        "type": "string",
+        "description": "How long the internet cable must have worked again before what is still open on a phone's mobile\ninternet is ended, so that it opens again on the cable (#507). New connections go out through the cable from the\nfirst moment it works.",
+        "enum": [
+          "at_once",
+          "one_minute",
+          "five_minutes",
+          "fifteen_minutes",
+          "never"
+        ]
+      },
       "FactoryReset": {
         "type": "object",
         "description": "The admin password, typed again for a factory reset.",
@@ -10176,6 +10272,31 @@
           "debian"
         ]
       },
+      "LineUsage": {
+        "type": "object",
+        "description": "How much went over the internet cable, or one phone.",
+        "required": [
+          "id",
+          "usage"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "`cable`, or the phone's id ([`MobileInternet::id`]).",
+            "example": "cable"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The phone's model. Null for the cable."
+          },
+          "usage": {
+            "$ref": "#/components/schemas/Usage"
+          }
+        }
+      },
       "Link": {
         "type": "object",
         "description": "A link: a cable between two ports, each on an item of infrastructure, the appliance included, or\nan access point's Wi-Fi to an extender that joined it (#174). The appliance works links out by\nitself ([`crate::wiring`]), from what it hears on its ports and what its reported switches and\naccess points tell it over SNMP; nobody sets or confirms one (#160).",
@@ -10480,6 +10601,52 @@
           }
         },
         "additionalProperties": false
+      },
+      "MobileInternet": {
+        "type": "object",
+        "description": "A phone plugged into the box's USB, which may share its mobile internet.",
+        "required": [
+          "id",
+          "name",
+          "sharing",
+          "in_use",
+          "internet"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The same each time the phone is plugged in.",
+            "example": "EXAMPLE0001"
+          },
+          "in_use": {
+            "type": "boolean",
+            "description": "Whether the home's internet goes over it now."
+          },
+          "internet": {
+            "type": "boolean",
+            "description": "Whether the internet check passes over it. False for one that waits too: it isn't checked, since a\ncheck uses its data."
+          },
+          "lease": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/WanLease",
+                "description": "The lease it gave the appliance. Null while it doesn't share its internet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Its model, as it names itself.",
+            "example": "Pixel 7a"
+          },
+          "sharing": {
+            "type": "boolean",
+            "description": "Whether it shares its internet now (USB tethering is on)."
+          }
+        }
       },
       "Moment": {
         "type": "string",
@@ -14649,8 +14816,20 @@
       },
       "WanSpec": {
         "type": "object",
-        "description": "Which port the WAN is on: the one the owner set by hand, on any port of the box. Until the owner\ndoes, the appliance picks it by itself: the first port whose lease reaches the internet, or, with\nno internet anywhere, the first port that got a lease.",
+        "description": "Which port the WAN is on, or mobile internet over USB: the one the owner set by hand, on any port of the box. Until the owner\ndoes, the appliance picks it by itself: the first port whose lease reaches the internet, or, with\nno internet anywhere, the first port that got a lease.",
+        "required": [
+          "mobile",
+          "end_mobile_after"
+        ],
         "properties": {
+          "end_mobile_after": {
+            "$ref": "#/components/schemas/EndMobileAfter",
+            "description": "How long the internet cable must have worked again before what is still open on mobile internet\nis ended, so that it opens again on the cable."
+          },
+          "mobile": {
+            "type": "boolean",
+            "description": "Whether mobile internet over USB is the home's only internet (`port` is then null): every port\nbelongs to the home. Before Activate the appliance picks it by itself while a phone shares its\ninternet and no port has any."
+          },
           "port": {
             "type": [
               "integer",
@@ -14667,6 +14846,24 @@
         "type": "object",
         "description": "A change to the WAN's spec, as a client writes it. A field left out stays as it is.",
         "properties": {
+          "end_mobile_after": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EndMobileAfter",
+                "description": "How long the internet cable must have worked again before what is still open on mobile internet\nis ended."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mobile": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether mobile internet over USB is the home's only internet, so that every port belongs to the\nhome. Not together with a `port`, which ends it."
+          },
           "port": {
             "type": [
               "integer",
@@ -14689,7 +14886,8 @@
           "ports",
           "other_routers",
           "held_addresses",
-          "vlan_servers"
+          "vlan_servers",
+          "mobile"
         ],
         "properties": {
           "checking": {
@@ -14705,7 +14903,7 @@
           },
           "internet": {
             "type": "boolean",
-            "description": "Whether the internet check passes over the WAN: DNS resolves and HTTPS opens."
+            "description": "Whether the internet check passes over the WAN port: DNS resolves and HTTPS opens."
           },
           "lease": {
             "oneOf": [
@@ -14717,6 +14915,13 @@
                 "type": "null"
               }
             ]
+          },
+          "mobile": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MobileInternet"
+            },
+            "description": "The phones plugged into the box's USB, whose mobile internet the home uses while the WAN port\nhas none."
           },
           "other_routers": {
             "type": "array",
@@ -14766,6 +14971,22 @@
           }
         },
         "additionalProperties": false
+      },
+      "WanUsage": {
+        "type": "object",
+        "description": "How much went over each way the home reaches the internet in a day, a month or a year, everything the\nappliance itself sent and received too.",
+        "required": [
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LineUsage"
+            },
+            "description": "The internet cable first, then each phone that was ever used, by name."
+          }
+        }
       },
       "Warning": {
         "type": "object",

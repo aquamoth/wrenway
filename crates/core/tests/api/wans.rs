@@ -1,4 +1,4 @@
-use serde_json::json;
+use serde_json::{Value, json};
 
 use wrenway_hal::{
     HeldAddress, HeldAddresses, Observation, Presence, Time, Upstream, UpstreamLease, VlanServer, VlanServers,
@@ -16,8 +16,8 @@ async fn with_no_lease_on_any_port_the_one_wan_is_on_no_port() {
             200,
             json!({ "items": [{
                 "id": "1",
-                "spec": { "port": null },
-                "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [], "vlan_servers": [] },
+                "spec": { "port": null, "mobile": false, "end_mobile_after": "one_minute" },
+                "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [], "vlan_servers": [], "mobile": [] },
             }]})
         )
     );
@@ -34,7 +34,7 @@ async fn the_port_with_a_lease_is_the_wan_with_its_lease_and_internet_in_status(
         wans,
         json!({ "items": [{
             "id": "1",
-            "spec": { "port": 2 },
+            "spec": { "port": 2, "mobile": false, "end_mobile_after": "one_minute" },
             "status": {
                 "checking": false,
                 "lease": { "address": "198.51.100.102", "gateway": "198.51.100.1" },
@@ -43,6 +43,7 @@ async fn the_port_with_a_lease_is_the_wan_with_its_lease_and_internet_in_status(
                 "other_routers": [],
                 "held_addresses": [],
                 "vlan_servers": [],
+                "mobile": [],
             },
         }]})
     );
@@ -90,8 +91,8 @@ async fn the_owner_sets_the_wan_by_hand_on_a_port_with_no_lease_and_a_later_leas
         wan,
         json!({
             "id": "1",
-            "spec": { "port": 4 },
-            "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [], "vlan_servers": [] },
+            "spec": { "port": 4, "mobile": false, "end_mobile_after": "one_minute" },
+            "status": { "checking": false, "lease": null, "internet": false, "ports": [1, 2, 3, 4], "other_routers": [], "held_addresses": [], "vlan_servers": [], "mobile": [] },
         })
     );
     assert_eq!(core.get("/api/v1/wans/1").await, (200, wan));
@@ -168,7 +169,7 @@ async fn once_activated_the_signed_in_owner_still_sets_the_wan_by_hand() {
 
     let (status, wan) = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 3 } })).await;
 
-    assert_eq!((status, &wan["spec"]), (200, &json!({ "port": 3 })));
+    assert_eq!((status, &wan["spec"]), (200, &json!({ "port": 3, "mobile": false, "end_mobile_after": "one_minute" })));
 }
 
 /// A box with one port (#271), such as a bare Raspberry Pi: with the modem on it, it is the WAN, and
@@ -180,7 +181,7 @@ async fn on_a_one_port_box_the_port_with_the_modem_is_the_wan_and_no_port_is_ser
     core.report_upstream(1, true);
 
     let wans = core.get_until("/api/v1/wans", |w| w["items"][0]["status"]["internet"] == true).await;
-    assert_eq!(wans["items"][0]["spec"], json!({ "port": 1 }));
+    assert_eq!(wans["items"][0]["spec"], json!({ "port": 1, "mobile": false, "end_mobile_after": "one_minute" }));
     assert_eq!(wans["items"][0]["status"]["ports"], json!([1]));
     eventually("the core to hand the WAN", || core.mock.networks().is_some_and(|n| n.wan == Some(1))).await;
     let (networks, dhcp) = (core.mock.networks().unwrap(), core.mock.dhcp().unwrap());
@@ -370,4 +371,33 @@ async fn before_activate_the_wan_is_not_set_to_the_port_the_device_driving_setup
     );
     assert_eq!(on_the_phone.patch("/api/v1/wans/1", to(3)).await.0, 200, "another port");
     assert_eq!(core.patch("/api/v1/wans/1", to(2)).await.0, 200, "from no device the appliance can tell");
+}
+
+#[tokio::test]
+async fn a_phone_is_listed_by_its_name_and_used_alone_once_the_owner_chooses_a_4g_modem() {
+    let core = TestCore::activated().await;
+    core.patch("/api/v1/wans/1", json!({ "spec": { "port": 1 } })).await;
+    core.report_upstream(1, true);
+    core.report_phone();
+    let phone = |in_use: bool| {
+        json!([{
+            "id": "EXAMPLE0001",
+            "name": "Pixel 7a",
+            "sharing": true,
+            "in_use": in_use,
+            "internet": true,
+            "lease": { "address": "198.51.100.201", "gateway": "198.51.100.1" },
+        }])
+    };
+    let leased = |wan: &Value| wan["status"]["mobile"][0]["lease"] != Value::Null;
+    assert_eq!(core.get_until("/api/v1/wans/1", leased).await["status"]["mobile"], phone(false), "it waits");
+
+    let spec = json!({ "spec": { "mobile": true, "end_mobile_after": "never" } });
+    let (status, wan) = core.patch("/api/v1/wans/1", spec).await;
+
+    assert_eq!((status, &wan["spec"]), (200, &json!({ "port": null, "mobile": true, "end_mobile_after": "never" })));
+    assert_eq!(core.get("/api/v1/wans/1").await.1["status"]["mobile"], phone(true));
+    let both = core.patch("/api/v1/wans/1", json!({ "spec": { "port": 1, "mobile": true } })).await;
+    assert_eq!((both.0, &both.1["code"]), (422, &json!("port_or_mobile")));
+    assert_eq!(core.get("/api/v1/wans/2/usage?period=day").await.0, 404);
 }

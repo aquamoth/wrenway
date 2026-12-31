@@ -1,5 +1,8 @@
 use serde::{Deserialize, Serialize};
 
+use super::Usage;
+use crate::state::EndMobileAfter;
+
 /// A WAN's id. There is one WAN, `1`, for now.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(transparent)]
@@ -22,7 +25,7 @@ pub struct Wan {
     pub status: WanStatus,
 }
 
-/// Which port the WAN is on: the one the owner set by hand, on any port of the box. Until the owner
+/// Which port the WAN is on, or mobile internet over USB: the one the owner set by hand, on any port of the box. Until the owner
 /// does, the appliance picks it by itself: the first port whose lease reaches the internet, or, with
 /// no internet anywhere, the first port that got a lease.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
@@ -32,6 +35,13 @@ pub struct WanSpec {
     /// the ports its owner's devices are on.
     #[schema(example = 2)]
     pub port: Option<u32>,
+    /// Whether mobile internet over USB is the home's only internet (`port` is then null): every port
+    /// belongs to the home. Before Activate the appliance picks it by itself while a phone shares its
+    /// internet and no port has any.
+    pub mobile: bool,
+    /// How long the internet cable must have worked again before what is still open on mobile internet
+    /// is ended, so that it opens again on the cable.
+    pub end_mobile_after: EndMobileAfter,
 }
 
 /// What the appliance observes on its WAN. Only the appliance writes it.
@@ -43,7 +53,7 @@ pub struct WanStatus {
     /// The lease an upstream DHCP server (a modem, or another router) gave the appliance on the WAN
     /// port. Null while there is none.
     pub lease: Option<WanLease>,
-    /// Whether the internet check passes over the WAN: DNS resolves and HTTPS opens.
+    /// Whether the internet check passes over the WAN port: DNS resolves and HTTPS opens.
     pub internet: bool,
     /// Every port of the box, by the number printed on it: any of them can be made the WAN by hand.
     /// Empty while checking.
@@ -65,6 +75,48 @@ pub struct WanStatus {
     /// appliance's own DHCP server serves nobody at all, and Activate waits until none has been heard
     /// for a while. Empty from Activate on.
     pub vlan_servers: Vec<VlanServer>,
+    /// The phones plugged into the box's USB, whose mobile internet the home uses while the WAN port
+    /// has none.
+    pub mobile: Vec<MobileInternet>,
+}
+
+/// A phone plugged into the box's USB, which may share its mobile internet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, utoipa::ToSchema)]
+pub struct MobileInternet {
+    /// The same each time the phone is plugged in.
+    #[schema(example = "EXAMPLE0001")]
+    pub id: String,
+    /// Its model, as it names itself.
+    #[schema(example = "Pixel 7a")]
+    pub name: String,
+    /// Whether it shares its internet now (USB tethering is on).
+    pub sharing: bool,
+    /// Whether the home's internet goes over it now.
+    pub in_use: bool,
+    /// Whether the internet check passes over it. False for one that waits too: it isn't checked, since a
+    /// check uses its data.
+    pub internet: bool,
+    /// The lease it gave the appliance. Null while it doesn't share its internet.
+    pub lease: Option<WanLease>,
+}
+
+/// How much went over each way the home reaches the internet in a day, a month or a year, everything the
+/// appliance itself sent and received too.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct WanUsage {
+    /// The internet cable first, then each phone that was ever used, by name.
+    pub lines: Vec<LineUsage>,
+}
+
+/// How much went over the internet cable, or one phone.
+#[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
+pub struct LineUsage {
+    /// `cable`, or the phone's id ([`MobileInternet::id`]).
+    #[schema(example = "cable")]
+    pub id: String,
+    /// The phone's model. Null for the cable.
+    pub name: Option<String>,
+    pub usage: Usage,
 }
 
 /// A DHCP server heard on one VLAN behind one port.

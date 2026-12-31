@@ -44,7 +44,7 @@ pub use schedules::{
 };
 pub use setup::{SetupSpecPatch, Step, WizardPlace, check_activate, check_wizard_open, steps};
 pub use time_zone::{TimeZoneSpec, TimeZoneSpecPatch, check_time_zone, time_zones};
-pub use wans::WanSpecPatch;
+pub use wans::{EndMobileAfter, WanSpecPatch};
 pub use wifi::{MAX_WIFI_NAME, MAX_WIFI_PASSWORD, MIN_WIFI_PASSWORD, WifiSpec, WifiSpecPatch};
 
 use std::collections::BTreeMap;
@@ -73,6 +73,13 @@ pub struct State {
     /// restart, and no lease on another port moves it.
     #[serde(default)]
     pub wan_port: Option<u32>,
+    /// Whether mobile internet over USB is the home's only internet (#507), so that every port belongs
+    /// to the home: `wan_port` is then `None`. Left out of the document while it isn't.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub wan_mobile: bool,
+    /// When what is open on a phone's mobile internet is ended once the internet cable works again.
+    #[serde(default, skip_serializing_if = "EndMobileAfter::is_default")]
+    pub end_mobile_after: EndMobileAfter,
     /// Whether the appliance is activated: first boot is over, devices are routed as their access
     /// groups say, and the WAN no longer moves by itself (`wan_port` is where it stays, or `None`
     /// for no WAN). Activate sets it once, together with revision 1, so every revision holds it set

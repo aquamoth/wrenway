@@ -1,10 +1,14 @@
 use crate::{
     observations::Ports,
-    resources::{HeldAddress, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus},
+    resources::{HeldAddress, MobileInternet, VlanServer, Wan, WanId, WanLease, WanSpec, WanStatus},
     state::{LanSubnet, State},
 };
 
-use super::{other_routers, servers_on_the_lan, servers_on_vlans, wan_port};
+use super::{other_routers, servers_on_the_lan, servers_on_vlans, wan};
+use crate::wan_pick::Wan as Pick;
+
+/// The id of the internet cable beside the phones' ([`MobileInternet::id`]), in what each line carried.
+pub const CABLE: &str = "cable";
 
 /// The WANs as clients see them: one, on the port set by hand or else the one the WAN pick chose,
 /// with that port's lease and whether the internet comes through it now, the box's ports, every
@@ -15,17 +19,22 @@ use super::{other_routers, servers_on_the_lan, servers_on_vlans, wan_port};
 /// WAN says it is being checked rather than that there is no cable.
 pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
     let leases = ports.map(|p| &p.leases);
-    let port = wan_port(state, leases);
+    let (port, mobile) = match wan(state, ports) {
+        Some(Pick::Port(port)) => (Some(port), false),
+        Some(Pick::Mobile) => (None, true),
+        None => (None, false),
+    };
+    let told = |l: &wrenway_hal::UpstreamLease| WanLease { address: l.address.clone(), gateway: l.gateway.clone() };
     let wan_lease = port.and_then(|p| leases?.get(&p));
     vec![Wan {
         id: WanId::first(),
-        spec: WanSpec { port },
+        spec: WanSpec { port, mobile, end_mobile_after: state.end_mobile_after },
         status: WanStatus {
             checking: ports.is_none(),
-            lease: wan_lease.map(|l| WanLease { address: l.address.clone(), gateway: l.gateway.clone() }),
+            lease: wan_lease.map(told),
             internet: wan_lease.is_some_and(|l| l.internet),
             ports: ports.map(|p| p.all.clone()).unwrap_or_default(),
-            other_routers: other_routers(state, leases),
+            other_routers: other_routers(state, ports),
             held_addresses: ports
                 .map(|p| {
                     p.held
@@ -38,6 +47,22 @@ pub fn wans(state: &State, ports: Option<&Ports>) -> Vec<Wan> {
                 .into_iter()
                 .map(|s| VlanServer { port: s.port, vlan: s.vlan })
                 .collect(),
+            mobile: ports
+                .map(|p| {
+                    let phone = |phone: &wrenway_hal::MobileConnection| {
+                        let lease = p.phone_leases.get(&phone.number);
+                        MobileInternet {
+                            id: phone.serial.clone(),
+                            name: phone.name.clone(),
+                            sharing: phone.sharing,
+                            in_use: p.line.phone == Some(phone.number),
+                            internet: lease.is_some_and(|l| l.internet),
+                            lease: lease.map(told),
+                        }
+                    };
+                    p.phones.iter().map(phone).collect()
+                })
+                .unwrap_or_default(),
         },
     }]
 }
@@ -54,7 +79,7 @@ pub fn old_address<'a>(
     ports: &'a Ports,
     arrived_at: &[std::net::IpAddr],
 ) -> Option<&'a wrenway_hal::HeldAddress> {
-    let serving = other_routers(state, Some(&ports.leases));
+    let serving = other_routers(state, Some(ports));
     ports.held.iter().find(|held| {
         let at = held.address.parse::<std::net::IpAddr>().is_ok_and(|address| arrived_at.contains(&address));
         at && !serving.contains(&held.port)
@@ -72,8 +97,7 @@ pub fn old_address<'a>(
 /// or nothing at all.
 pub fn old_ip_subnets(state: &State, ports: Option<&Ports>) -> Vec<LanSubnet> {
     let Some(ports) = ports else { return Vec::new() };
-    let quiet =
-        !servers_on_the_lan(state, Some(&ports.leases)).is_empty() || !servers_on_vlans(state, Some(ports)).is_empty();
+    let quiet = !servers_on_the_lan(state, Some(ports)).is_empty() || !servers_on_vlans(state, Some(ports)).is_empty();
     if quiet {
         return Vec::new();
     }
@@ -117,14 +141,19 @@ mod tests {
             other_routers: vec![],
             held_addresses: vec![],
             vlan_servers: vec![],
+            mobile: vec![],
         }
+    }
+
+    fn spec(port: Option<u32>) -> WanSpec {
+        WanSpec { port, mobile: false, end_mobile_after: Default::default() }
     }
 
     #[test]
     fn while_no_hal_is_connected_the_one_wan_is_being_checked() {
         assert_eq!(
             wans(&State::default(), None),
-            vec![Wan { id: WanId("1".into()), spec: WanSpec { port: None }, status: status(true, vec![]) }]
+            vec![Wan { id: WanId("1".into()), spec: spec(None), status: status(true, vec![]) }]
         );
     }
 
@@ -132,7 +161,7 @@ mod tests {
     fn with_no_lease_there_is_one_wan_on_no_port_with_no_lease_and_no_internet_on_a_box_of_four_ports() {
         assert_eq!(
             wans(&State::default(), Some(&four_ports([])))[0],
-            Wan { id: WanId("1".into()), spec: WanSpec { port: None }, status: status(false, vec![1, 2, 3, 4]) }
+            Wan { id: WanId("1".into()), spec: spec(None), status: status(false, vec![1, 2, 3, 4]) }
         );
     }
 
@@ -156,6 +185,7 @@ mod tests {
                 other_routers: vec![1],
                 held_addresses: vec![],
                 vlan_servers: vec![],
+                mobile: vec![],
             }
         );
     }
