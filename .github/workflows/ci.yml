@@ -100,10 +100,33 @@ jobs:
           rust-cache-shared-key: plugins
       - run: cargo xtask plugin
 
-  # Sharded across 7 runners (~25 container tests each) with cached Podman images (keyed weekly
-  # plus every file that goes into the Debian and OpenWrt testbed images).
+  # The behaviour suite's OpenWrt containers, built once when their recipe changes and fetched by every
+  # shard (#513). What it can't keep, the shards build for themselves.
+  openwrt-images:
+    name: OpenWrt test containers
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup
+        with:
+          rust: "false"
+          web: "false"
+      - name: Sign in to the registry
+        continue-on-error: true
+        env:
+          TOKEN: ${{ github.token }}
+        run: podman login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$TOKEN"
+      - run: crates/behaviour/openwrt/publish
+
+  # Sharded across 7 runners (~25 container tests each) with the box's Podman image cached (keyed
+  # weekly plus every file that goes into it), and the OpenWrt ones from the registry.
   behaviour-shard:
     name: Behaviour suite (${{ matrix.shard }}/7)
+    needs: openwrt-images
+    if: always() && !cancelled()
     runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
@@ -124,25 +147,25 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ~/.cache/wrenway-behaviour/images.tar.zst
-          key: behaviour-images-${{ runner.arch }}-${{ steps.container-week.outputs.week }}-${{ hashFiles('image/mkosi.conf.d/packages.conf', 'image/mkosi.extra/**', 'crates/behaviour/container/**', 'crates/behaviour/openwrt/**', 'release/development-key.pem') }}
+          key: behaviour-images-${{ runner.arch }}-${{ steps.container-week.outputs.week }}-${{ hashFiles('image/mkosi.conf.d/packages.conf', 'image/mkosi.extra/**', 'crates/behaviour/container/**', 'release/development-key.pem') }}
       - name: Load cached container images
         if: steps.behaviour-images.outputs.cache-hit == 'true'
         run: zstd -dc ~/.cache/wrenway-behaviour/images.tar.zst | podman load -q
       - run: cargo xtask test behaviour --shard ${{ matrix.shard }}/7
       - name: Export behaviour container images for cache
-        if: matrix.shard == 1 && steps.behaviour-images.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.behaviour-images.outputs.cache-hit != 'true' }}
         run: |
-          mapfile -t imgs < <(podman images --format '{{.Repository}}:{{.Tag}}' | grep '^localhost/wrenway-' | sort -u)
+          mapfile -t imgs < <(podman images --format '{{.Repository}}:{{.Tag}}' | grep '^localhost/wrenway-behaviour:' | sort -u)
           if [ "${#imgs[@]}" -gt 0 ]; then
             mkdir -p ~/.cache/wrenway-behaviour
             podman save -m "${imgs[@]}" | zstd -T0 -3 -o ~/.cache/wrenway-behaviour/images.tar.zst
           fi
       - name: Save behaviour container images
-        if: matrix.shard == 1 && steps.behaviour-images.outputs.cache-hit != 'true'
+        if: ${{ !cancelled() && matrix.shard == 1 && steps.behaviour-images.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/wrenway-behaviour/images.tar.zst
-          key: behaviour-images-${{ runner.arch }}-${{ steps.container-week.outputs.week }}-${{ hashFiles('image/mkosi.conf.d/packages.conf', 'image/mkosi.extra/**', 'crates/behaviour/container/**', 'crates/behaviour/openwrt/**', 'release/development-key.pem') }}
+          key: behaviour-images-${{ runner.arch }}-${{ steps.container-week.outputs.week }}-${{ hashFiles('image/mkosi.conf.d/packages.conf', 'image/mkosi.extra/**', 'crates/behaviour/container/**', 'release/development-key.pem') }}
       - uses: actions/upload-artifact@v4
         if: failure()
         with:

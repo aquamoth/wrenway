@@ -1,0 +1,17 @@
+#!/bin/bash
+# Keeps the lab's OpenWrt images in GitHub's container registry, where the behaviour suite fetches them
+# (`openwrt` in ../src/image.rs), so that a run asks nothing of OpenWrt's package server (#513). CI runs
+# it before the suite, signed in to the registry. Each image is named by a hash of the Containerfile, so
+# it is built only when that changes. Who may not write there, as a fork, builds them in the suite.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+hash=$(sha256sum "$here/Containerfile" | cut -c1-16)
+for build in switch router switch-reader; do
+    image=ghcr.io/aquamoth/wrenway-openwrt-$build:$hash
+    if skopeo inspect --raw "docker://$image" >/dev/null 2>&1; then
+        echo "$image is there"
+        continue
+    fi
+    podman build --quiet --build-arg "BUILD=$build" --tag "$image" "$here"
+    podman push --quiet "$image" || echo "::warning::$image can't be kept: the suite builds it itself"
+done
