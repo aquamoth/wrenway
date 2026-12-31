@@ -161,6 +161,7 @@ impl Hearing {
         Heard {
             addresses: self.heard.iter().map(told).collect(),
             box_address: self.on_the_lan.map(|address| address.to_string()),
+            ..Heard::default()
         }
     }
 

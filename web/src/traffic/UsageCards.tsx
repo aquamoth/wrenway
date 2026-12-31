@@ -115,12 +115,14 @@ export function UsageCards({ of, name = 'in all', colour = DOWNLOAD }: { of: Usa
 
 /** How much went over the internet cable and over each phone, in the period the figures shown are of; nothing while no phone was ever used. */
 function Lines({ got, way }: { got: NonNullable<Answered['got']>; way: Way }) {
-  const [lines, setLines] = useState<Schemas['LineUsage'][]>([])
+  const [read, setRead] = useState<{ of?: typeof got; lines: Schemas['LineUsage'][] }>({ lines: [] })
   useEffect(() => {
     let still = true
-    void readLines(got.asked.period, got.asked.date).then(({ lines }) => still && lines && setLines(lines))
+    void readLines(got.asked.period, got.asked.date).then(({ lines }) => still && setRead((before) => lines ? { of: got, lines } : before))
     return () => void (still = false)
   }, [got])
+  // While another period is read, or when it can't be, the one before isn't shown as its.
+  const lines = read.of?.asked === got.asked ? read.lines : []
   if (!lines.some((l) => l.name)) return null
   return (
     <dl aria-label="Internet connections" className="mt-3 divide-y divide-slate-100 rounded-2xl bg-white px-4 py-1 shadow-sm">

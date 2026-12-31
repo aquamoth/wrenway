@@ -1180,12 +1180,17 @@ async fn hand_over(conn: &mut HalConnection, handing: Handing<'_>) -> Result<(),
         .unwrap_or_default();
     let sharing = &desired.reachability.sharing;
     conn.off_wifi.retain(|address| sharing.contains(address));
-    let shares = sharing
-        .iter()
-        .filter(|address| conn.off_wifi.insert(address.to_string()))
-        .flat_map(|address| moves::off_wifi(address, &devices, &wiring, &doing_radius));
+    let mut shares = Vec::new();
+    for address in sharing.iter().filter(|address| !conn.off_wifi.contains(*address)).cloned().collect::<Vec<_>>() {
+        // Where it is may be heard later than that it shares.
+        let bounces = moves::off_wifi(&address, &devices, &wiring, &doing_radius);
+        if !bounces.is_empty() {
+            conn.off_wifi.insert(address);
+        }
+        shares.extend(bounces);
+    }
     let moved = moved.into_iter().map(|bounce| (bounce, "moved to another group subnet"));
-    let shares = shares.map(|bounce| (bounce, "gives the home its internet"));
+    let shares = shares.into_iter().map(|bounce| (bounce, "gives the home its internet"));
     for (bounce, why) in moved.chain(shares) {
         match bounce {
             Bounce::Port(port) => {

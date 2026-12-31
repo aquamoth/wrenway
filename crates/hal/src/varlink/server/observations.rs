@@ -45,8 +45,8 @@ impl ObservationsInterface {
     /// What the HAL has heard on the box's ports so far, as its latest `heard` observation says:
     /// nobody while it doesn't listen yet. The core asks it as it connects, before it hands any area.
     async fn heard_now(&self) -> Result<HeardReply, ObservationsError> {
-        let Heard { addresses, box_address } = self.0.heard_now().await?;
-        Ok(HeardReply { addresses, box_address })
+        let Heard { addresses, box_address, phones, upstream } = self.0.heard_now().await?;
+        Ok(HeardReply { addresses, box_address, phones, upstream })
     }
 }
 
@@ -59,6 +59,11 @@ pub(super) struct HeardReply {
     // The box's own hardware address on the LAN, once it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     box_address: Option<String>,
+    // The phones plugged in, and what each port and each phone sees upstream; none with no phone.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    phones: Vec<MobileConnection>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    upstream: Vec<Upstream>,
 }
 
 #[derive(Debug, zlink::ReplyError, zlink::introspect::ReplyError)]

@@ -113,8 +113,8 @@ impl Engine {
         let both = async { tokio::try_join!(hal.device_counters(), hal.port_counters()) };
         let (devices, ports) =
             tokio::time::timeout(WATCHED_READ_WITHIN, both).await.map_err(within("the counters"))??;
-        let lines = self.ways_out()?;
-        let Some(carried) = self.tally().count(clock, &devices, &ports, &lines) else { return Ok(()) };
+        let (lines, in_use) = self.ways_out()?;
+        let Some(carried) = self.tally().count(clock, &devices, &ports, &lines, in_use) else { return Ok(()) };
 
         let whose = self.whose_addresses()?;
         let mut groups: BTreeMap<Option<GroupId>, Amount> = BTreeMap::new();
@@ -158,14 +158,14 @@ impl Engine {
         Ok(())
     }
 
-    /// The ways to the internet now, by the number the HAL counts each under.
-    fn ways_out(&self) -> Result<BTreeMap<u32, Line>, Error> {
+    /// The ways to the internet now, by the number the HAL counts each under, and the phone in use.
+    fn ways_out(&self) -> Result<(BTreeMap<u32, Line>, Option<u32>), Error> {
         let state = self.store().state()?;
         let ports = self.ports();
         let phones = ports.iter().flat_map(|ports| &ports.phones);
         let phones = phones.map(|phone| (phone.number, Line::phone(&phone.serial, &phone.name)));
         let cable = derive::wan_port(&state, ports.as_ref()).map(|port| (port, Line::cable()));
-        Ok(phones.chain(cable).collect())
+        Ok((phones.chain(cable).collect(), ports.as_ref().and_then(|ports| ports.line.phone)))
     }
 
     /// How much went over each way the WAN `id` reaches the internet by, in the `period` that `date` is in.

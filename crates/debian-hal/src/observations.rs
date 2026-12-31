@@ -351,10 +351,14 @@ impl Observations {
         }
     }
 
-    /// What the HAL has heard on the ports so far, as its latest report says: nobody before it listens.
+    /// What the HAL has heard on the ports so far, as its latest report says: nobody before it listens. With
+    /// a phone plugged in, what every line sees too.
     /// A core asks it as it connects, before it hands any area.
     pub fn heard_so_far(&self) -> Heard {
-        self.lock().heard.clone().unwrap_or_default()
+        let known = self.lock();
+        let phones = known.mobile.clone().unwrap_or_default().connections;
+        let upstream = if phones.is_empty() { Vec::new() } else { known.upstream.values().cloned().collect() };
+        Heard { phones, upstream, ..known.heard.clone().unwrap_or_default() }
     }
 
     /// The tagged frames the box drops on its served ports now: sent to every observing core when

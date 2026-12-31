@@ -410,6 +410,12 @@ pub struct Heard {
     // LAN yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub box_address: Option<String>,
+    // The phones plugged in, and what each port and each phone sees upstream, for a core that connects
+    // while the home's internet goes over a phone (#507). Only in the answer to `heard_now`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub phones: Vec<MobileConnection>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upstream: Vec<Upstream>,
 }
 
 /// One hardware address the HAL heard, and where.

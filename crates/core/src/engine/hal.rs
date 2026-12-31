@@ -40,8 +40,15 @@ impl Engine {
         };
         let heard_before = crate::observations::heard_over(&kept, &told.addresses);
         let box_address = told.box_address.or(box_address);
-        let mut changed = self
-            .change_ports(|known| *known = Some(Ports { all: ports, heard_before, box_address, ..Ports::default() }))?;
+        // The home may be on a phone's internet: what is open there isn't cut by a core that starts (#507).
+        let leases = |phones: bool| {
+            let of = told.upstream.iter().filter(move |u| (u.port >= MOBILE_FROM) == phones);
+            of.filter_map(|u| Some((u.port, u.lease.clone()?))).collect()
+        };
+        let known =
+            Ports { leases: leases(false), phone_leases: leases(true), phones: told.phones, ..Ports::default() };
+        let mut changed =
+            self.change_ports(|ports_now| *ports_now = Some(Ports { all: ports, heard_before, box_address, ..known }))?;
         // At first start the subnets are picked here, before the HAL is handed anything.
         changed.extend(self.pick_for_itself()?);
         changed.extend(self.change_online(Online::clear)?);
@@ -779,6 +786,7 @@ async fn told_heard(hal: &Arc<dyn Hal>, again: bool) -> Heard {
                 .map(|a| HeardAddress { hardware_address: a.hardware_address.to_ascii_lowercase(), ..a })
                 .collect(),
             box_address: heard.box_address.map(|a| a.to_ascii_lowercase()),
+            ..heard
         },
         Err(e) => {
             tracing::warn!("the HAL didn't say whom it heard so far, so the areas go by what this core knows: {e}");

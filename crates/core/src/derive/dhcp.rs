@@ -86,7 +86,7 @@ pub fn dhcp(
 ) -> Dhcp {
     let (seen, items) = (super::known_devices(state, seen), super::known_infrastructure(state, items));
     let (seen, items) = (seen.as_ref(), items.as_ref());
-    let wan = wan_port(state, Some(ports));
+    let wan = wan_port(state, Some(ports)).or_else(|| super::waiting(state, ports));
     let owners = super::internet_port_unknown(state, ports).then(|| owners_ports(state, ports, seen));
     let settled = |port: &u32| match &owners {
         Some(owners) => owners.contains(port),

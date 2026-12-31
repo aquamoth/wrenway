@@ -207,6 +207,12 @@ pub fn internet_port_unknown(state: &State, ports: &Ports) -> bool {
     state.activated && !state.wan_mobile && !state.wan_port.is_some_and(|wan| ports.all.contains(&wan))
 }
 
+/// The port setup waits for the internet of, while it goes by a phone's ([`wan_pick::waiting`]).
+pub fn waiting(state: &State, ports: &Ports) -> Option<u32> {
+    let picks = !state.activated && !state.wan_mobile && state.wan_port.is_none();
+    picks.then(|| wan_pick::waiting(ports)).flatten()
+}
+
 /// The ports, other than the WAN's, where another router hands out addresses: every port with a
 /// lease that isn't the WAN. The appliance can't tell an old router on the LAN side from a modem
 /// that isn't the WAN, and needn't: either hands out addresses there. Empty while nobody can tell
@@ -214,7 +220,7 @@ pub fn internet_port_unknown(state: &State, ports: &Ports) -> bool {
 /// nobody on the LAN untagged while the other router is there ([`servers_on_the_lan`], #318), and
 /// from Activate on the other router is blocked there ([`dhcp`], #312), but still named.
 pub fn other_routers(state: &State, ports: Option<&Ports>) -> Vec<u32> {
-    let wan = wan_port(state, ports);
+    let wan = wan_port(state, ports).or_else(|| waiting(state, ports?));
     ports.map(|p| p.leases.keys().copied().filter(|p| Some(*p) != wan).collect()).unwrap_or_default()
 }
 

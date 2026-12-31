@@ -50,7 +50,7 @@ impl Counting {
 
     fn read(&mut self) {
         self.tally.told(self.clock, &self.boot.to_string());
-        self.tally.count(self.clock, std::slice::from_ref(&self.counters), &[], &BTreeMap::new());
+        self.tally.count(self.clock, std::slice::from_ref(&self.counters), &[], &BTreeMap::new(), None);
     }
 
     /// The box starts again, its clock at `now`, and the core with it, on the file at `path`.
@@ -323,19 +323,23 @@ fn what_went_over_the_cable_and_each_phone_is_told_apart_a_phone_by_the_name_it_
             .iter()
             .map(|(port, received)| PortCounters { port: *port, received_bytes: *received, sent_bytes: 0 })
             .collect();
-        let lines = BTreeMap::from([(1, Line::cable()), (101, Line::phone("A1", phone))]);
+        let lines =
+            BTreeMap::from([(1, Line::cable()), (101, Line::phone("A1", phone)), (102, Line::phone("B1", "Waiting"))]);
         tally.told(clock, "1");
-        tally.count(clock, &[], &ports, &lines).unwrap()
+        tally.count(clock, &[], &ports, &lines, Some(101)).unwrap()
     };
     let carried = read(&mut tally, 10, &[(1, 100), (2, 7), (101, 30)], "Phone");
     assert_eq!(carried.ports.iter().map(|p| p.port).collect::<Vec<_>>(), [1, 2], "a phone is no port");
-    read(&mut tally, 20, &[(1, 150), (2, 7), (101, 50)], "Phone");
-    // Unplugged and in again under another name: its counter starts over.
-    read(&mut tally, 30, &[(1, 150), (101, 5)], "Kitchen phone");
+    read(&mut tally, 20, &[(1, 150), (2, 7), (101, 50), (102, 3)], "Phone");
+    // Unplugged, and in again: its counter starts over, however much it has counted when it is read.
+    read(&mut tally, 30, &[(1, 150)], "Phone");
+    read(&mut tally, 40, &[(1, 150), (101, 60)], "Phone");
+    // Under another name.
+    read(&mut tally, 50, &[(1, 150), (101, 5)], "Kitchen phone");
     tally.write();
 
     let mut tally = Tally::kept_in(&file);
-    let now = Timestamp::from_millisecond(start + 30_000).unwrap().to_zoned(TimeZone::UTC);
+    let now = Timestamp::from_millisecond(start + 50_000).unwrap().to_zoned(TimeZone::UTC);
     let told: Vec<_> = tally
         .ways_out()
         .into_iter()
@@ -344,7 +348,7 @@ fn what_went_over_the_cable_and_each_phone_is_told_apart_a_phone_by_the_name_it_
             (line.id().to_string(), line.name().map(String::from), usage.total.received_bytes)
         })
         .collect();
-    assert_eq!(told, [("cable".into(), None, 150), ("A1".into(), Some("Kitchen phone".into()), 55)]);
+    assert_eq!(told, [("cable".into(), None, 150), ("A1".into(), Some("Kitchen phone".into()), 115)]);
 }
 
 #[test]
@@ -704,7 +708,7 @@ fn a_busy_homes_year_is_told_quickly() {
             })
             .collect();
         tally.told(clock, "");
-        tally.count(clock, &devices, &[], &BTreeMap::new());
+        tally.count(clock, &devices, &[], &BTreeMap::new(), None);
         if hour % 24 == 0 {
             tally.write();
         }

@@ -374,7 +374,7 @@ async fn before_activate_the_wan_is_not_set_to_the_port_the_device_driving_setup
 }
 
 #[tokio::test]
-async fn a_phone_is_listed_by_its_name_and_used_alone_once_the_owner_chooses_a_4g_modem() {
+async fn a_phone_is_listed_by_its_name_and_used_alone_once_the_owner_chooses_mobile_internet() {
     let core = TestCore::activated().await;
     core.patch("/api/v1/wans/1", json!({ "spec": { "port": 1 } })).await;
     core.report_upstream(1, true);

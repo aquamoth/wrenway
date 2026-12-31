@@ -63,6 +63,12 @@ pub fn under(sys: &Path, port: &str) -> String {
     }
 }
 
+/// The kernel's number for `interface` in `sys`, as text; `None` when it is gone.
+pub fn index(sys: &Path, interface: &str) -> Option<String> {
+    let index = std::fs::read_to_string(sys.join("class/net").join(interface).join("ifindex")).ok()?;
+    Some(index.trim().to_string())
+}
+
 /// The bytes `interface` in `sys` (normally [`SYSFS`]) received and sent, as the kernel counts them
 /// (`statistics/rx_bytes` and `tx_bytes`), from 0 when it came up; `None` when it isn't there.
 pub fn counters(sys: &Path, interface: &str) -> Option<(u64, u64)> {

@@ -410,7 +410,7 @@ async fn what_the_hal_heard_crosses_the_socket_and_a_core_that_starts_observing_
     let heard = |addresses: &[(&str, u32)]| {
         Observation::heard(Heard {
             addresses: addresses.iter().map(|(address, port)| HeardAddress::on_port(*address, *port)).collect(),
-            box_address: None,
+            ..Heard::default()
         })
     };
     let mock = MockHal::new();
@@ -434,6 +434,7 @@ async fn a_device_heard_on_the_boxs_own_wifi_crosses_the_socket_with_no_port_and
     let heard = Observation::heard(Heard {
         addresses: vec![HeardAddress::on_port("02:00:00:00:00:01", 2), HeardAddress::on_wifi("02:00:00:00:00:05")],
         box_address: Some("02:00:00:00:00:fe".into()),
+        ..Heard::default()
     });
     let mock = MockHal::new();
     mock.report(heard.clone());

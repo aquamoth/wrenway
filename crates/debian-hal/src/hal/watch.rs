@@ -20,6 +20,7 @@ use crate::{
     drift::Part,
     hearing::{self, Frame, Hearing},
     holding::{self, Holding},
+    interfaces,
     internet::{self, Schedule},
     link_speed::{self, LinkSettings},
     links,
@@ -185,6 +186,8 @@ impl DebianHal {
         let run = std::hash::RandomState::new().hash_one(Instant::now());
         let mut heard: Option<PacketSocket> = None;
         let mut asked: Option<Instant> = None;
+        // The phone's own interface, by index: what comes back in there was never at home.
+        let mut outside: Option<String> = None;
         let mut every = tokio::time::interval(EVERY);
         loop {
             // The socket is there only while a phone is in use.
@@ -198,7 +201,7 @@ impl DebianHal {
                 _ = every.tick() => {}
                 received = received => {
                     match received {
-                        Ok((received, frame)) if !received.outgoing => {
+                        Ok((received, frame)) if !received.outgoing && outside != Some(received.index.to_string()) => {
                             let from = at_home::sender(&frame, run);
                             if let (Some(from), Some(line)) = (from, self.asked_of_phones().in_use) {
                                 let mut phones = self.phones();
@@ -226,6 +229,7 @@ impl DebianHal {
                 (heard, asked) = (None, None);
                 continue;
             };
+            outside = interfaces::index(&self.sysfs, &interface);
             if known && asked.is_some_and(|at| at.elapsed() < KNOWN_EVERY) {
                 continue;
             }

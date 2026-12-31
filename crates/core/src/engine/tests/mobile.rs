@@ -125,8 +125,6 @@ async fn a_phone_that_stops_sharing_during_an_outage_leaves_no_internet_and_the_
 async fn a_phone_in_use_on_the_homes_own_wifi_gets_no_internet_there_and_is_taken_off_it_once() {
     let (engine, mock) = home_with_a_phone().await;
     engine.observed(lease(AT_HOME, "pixel")).await.unwrap();
-    let on_the_wifi = wrenway_hal::Heard { addresses: vec![HeardAddress::on_wifi(AT_HOME)], ..Default::default() };
-    engine.observed(Observation::heard(on_the_wifi)).await.unwrap();
     let sharing = || mock.reachability().unwrap().sharing;
     let taken_off = || mock.calls().iter().filter(|c| **c == Call::DropFromWifi(AT_HOME.into())).count();
     engine.observed(plugged_in(true, Some(AT_HOME))).await.unwrap();
@@ -134,7 +132,10 @@ async fn a_phone_in_use_on_the_homes_own_wifi_gets_no_internet_there_and_is_take
 
     engine.observed(unplugged(1)).await.unwrap();
     engine.observed(upstream(PIXEL, 0, Some(1), true)).await.unwrap();
-    assert_eq!((sharing(), taken_off()), (vec![AT_HOME.to_string()], 1));
+    assert_eq!((sharing(), taken_off()), (vec![AT_HOME.to_string()], 0), "nobody heard yet where it is");
+    let on_the_wifi = wrenway_hal::Heard { addresses: vec![HeardAddress::on_wifi(AT_HOME)], ..Default::default() };
+    engine.observed(Observation::heard(on_the_wifi)).await.unwrap();
+    assert_eq!(taken_off(), 1);
 
     engine.observed(upstream(1, 1, Some(1), true)).await.unwrap();
     assert_eq!(sharing(), Vec::<String>::new(), "it has the home's internet again");
@@ -151,6 +152,10 @@ async fn setup_picks_mobile_internet_where_no_port_has_any_and_activate_keeps_it
     let spec = || engine.wans().unwrap().remove(0).spec;
     assert_eq!((spec().port, spec().mobile), (None, true));
 
+    // A modem that is still starting: checked on, outside the home, and in nobody's way.
+    engine.observed(upstream(3, 1, None, false)).await.unwrap();
+    assert_eq!((spec().port, spec().mobile), (None, true));
+    assert!(!mock.dhcp().unwrap().ports.contains(&3) && !mock.dhcp().unwrap().quiet_untagged);
     engine.observed(upstream(3, 1, Some(1), true)).await.unwrap();
     assert_eq!((spec().port, spec().mobile), (Some(3), false), "a port with internet goes first");
     engine.observed(quiet(3)).await.unwrap();
@@ -160,4 +165,23 @@ async fn setup_picks_mobile_internet_where_no_port_has_any_and_activate_keeps_it
     assert_eq!(mock.dhcp().unwrap().ports, BOX, "every port belongs to the home");
     engine.observed(upstream(3, 1, Some(1), true)).await.unwrap();
     assert_eq!(lines(&mock).0, Some(PIXEL), "nothing on a port moves it from then on");
+}
+
+#[tokio::test]
+async fn a_core_that_starts_while_the_home_is_on_a_phone_hands_the_hal_that_line_from_the_first() {
+    let (engine, mock) = home_with_a_phone().await;
+    for seen in [plugged_in(true, None), upstream(1, 0, Some(0), false), upstream(PIXEL, 0, Some(1), true)] {
+        mock.report(seen.clone());
+        engine.observed(seen).await.unwrap();
+    }
+    let before = mock.calls().len();
+    engine.disconnected().await;
+
+    engine.connected(mock.clone(), BOX.to_vec()).await.unwrap();
+
+    let handed = mock.calls().into_iter().skip(before).find_map(|call| match call {
+        Call::ApplyNetworks(networks) => Some(networks.wan),
+        _ => None,
+    });
+    assert_eq!(handed, Some(Some(PIXEL)));
 }

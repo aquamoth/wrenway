@@ -35,6 +35,14 @@ pub fn pick(ports: &Ports) -> Option<Wan> {
     }
 }
 
+/// The port that would be the WAN if it weren't for a phone that shares its internet: it has a lease and no
+/// internet yet. Setup keeps it out of the LAN while the pick is mobile internet, so that it is still
+/// checked, and becomes the WAN once its internet comes.
+pub fn waiting(ports: &Ports) -> Option<u32> {
+    let first = ports.leases.iter().map(|(port, lease)| (lease.obtained, *port)).min();
+    first.map(|(_, port)| port).filter(|_| pick(ports) == Some(Wan::Mobile))
+}
+
 /// `state` with the internet port `current` has when it names none of the box's `ports` (`None`
 /// while no HAL is connected): a rollback or a restore to a state with no WAN, or with one another
 /// box had, never leaves an activated appliance without the port it knows (#488).
@@ -122,7 +130,9 @@ mod tests {
             ..ports(leases.iter().cloned())
         };
         assert_eq!(pick(&with_a_phone(&[])), Some(Wan::Mobile));
-        assert_eq!(pick(&with_a_phone(&[(1, lease(0, None, false))])), Some(Wan::Mobile), "an old router");
+        let no_internet = with_a_phone(&[(1, lease(4, None, false)), (2, lease(3, None, false))]);
+        assert_eq!((pick(&no_internet), waiting(&no_internet)), (Some(Wan::Mobile), Some(2)));
+        assert_eq!(waiting(&ports([(1, lease(0, None, false))])), None, "it is the WAN");
         assert_eq!(pick(&with_a_phone(&[(1, lease(0, Some(1), true))])), Some(Wan::Port(1)));
     }
 

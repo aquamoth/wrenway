@@ -71,7 +71,7 @@ pub const THE_BOX: &str = "02:00:00:00:ff:fe";
 
 /// What the box's HAL reports it heard: `heard`, and [`THE_BOX`] as its own address on the LAN.
 fn told(heard: &[HeardAddress]) -> Heard {
-    Heard { addresses: heard.to_vec(), box_address: Some(THE_BOX.into()) }
+    Heard { addresses: heard.to_vec(), box_address: Some(THE_BOX.into()), ..Heard::default() }
 }
 
 /// A device at a factory address: what a probe hears of it (its hardware address and port), and

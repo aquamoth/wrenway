@@ -211,15 +211,17 @@ impl Phones {
     }
 
     /// Each phone that has shared its internet since the HAL started, as the port the renderer takes it
-    /// as: one that is away keeps its interface's name, as a USB NIC unplugged does.
+    /// as: one that is away keeps its interface's name, as a USB NIC unplugged does, until another phone
+    /// has that name: Linux may name them both by the socket they are plugged into.
     pub fn lines(&self) -> Vec<Port> {
+        let taken: Vec<&String> = self.0.values().filter_map(|known| known.interface.as_ref()).collect();
         let mut lines: Vec<Port> = self
             .0
             .values()
             .filter_map(|known| {
-                let name = known.last.clone()?;
-                let nic = Nic::Name(name.clone());
-                Some(Port { number: known.number, nic, interface: known.interface.clone(), name: Some(name) })
+                let last = known.last.clone()?;
+                let name = Some(last.clone()).filter(|last| known.interface.is_some() || !taken.contains(&last));
+                Some(Port { number: known.number, nic: Nic::Name(last), interface: known.interface.clone(), name })
             })
             .collect();
         lines.sort_by_key(|line| line.number);
@@ -357,6 +359,19 @@ mod tests {
 
         phones.see(vec![phone("a", Some("usb0"))]);
         assert_eq!(phones.report().connections[0].number, 101);
+    }
+
+    #[test]
+    fn another_phone_in_the_same_socket_has_the_interfaces_name_to_itself() {
+        let mut phones = Phones::default();
+        phones.see(vec![phone("a", Some("usb0"))]);
+
+        phones.see(vec![phone("b", Some("usb0"))]);
+
+        let named = |phones: &Phones| phones.lines().into_iter().map(|l| (l.number, l.name)).collect::<Vec<_>>();
+        assert_eq!(named(&phones), [(101, None), (102, Some("usb0".into()))]);
+        phones.see(vec![phone("a", Some("usb0"))]);
+        assert_eq!(named(&phones), [(101, Some("usb0".into())), (102, None)]);
     }
 
     #[test]
