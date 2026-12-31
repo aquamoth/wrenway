@@ -1,8 +1,10 @@
 // The floor plans behind the network map (#419), drawn with WebGL on a canvas under the items. The
 // focus bends the map (`lens` in layout.ts), so an image can't just be moved and scaled along: for each
 // point of the screen the shader works out which point of the map is there, the lens the other way
-// round, and shows what the plan has there. So a plan and what is placed on it always move as one.
+// round, and shows what the plan has there. So a plan and what is placed on it always move as one, and so
+// does the heatmap over it (#421, coverage.ts).
 import { useEffect, useRef, useState } from 'react'
+import type { Heat } from './coverage'
 import { reach, type Lens } from './layout'
 import type { Laid } from './plans'
 
@@ -21,7 +23,8 @@ uniform float zoom;
 uniform vec2 middle;    // the plan's, on the map
 uniform vec2 extent;    // its size there, before it is turned
 uniform int turns;
-uniform sampler2D plan;
+uniform sampler2D image;
+uniform float strength; // how much it covers what is under it
 out vec4 colour;
 void main() {
   vec2 p = vec2(gl_FragCoord.x - size.x / 2., size.y / 2. - gl_FragCoord.y) / density;
@@ -31,12 +34,15 @@ void main() {
   vec2 m = p * pow(max(left, 1e-6), -.25) / zoom + centre - middle;
   for (int i = 0; i < turns; i++) m = vec2(m.y, -m.x);
   vec2 at = m / extent + .5;
-  vec4 there = texture(plan, at);
+  vec4 there = texture(image, at);
   bool on = left > 0. && all(greaterThanEqual(at, vec2(0.))) && all(lessThanEqual(at, vec2(1.)));
-  colour = on ? there * .8 : vec4(0.);
+  colour = on ? there * strength : vec4(0.);
 }`
 
-type Gl = { gl: WebGL2RenderingContext; at: (name: string) => WebGLUniformLocation | null; textures: Map<string, WebGLTexture> }
+/** How much of what is under it a plan covers. A heatmap's own pixels say it. */
+const PLAN = 0.8
+
+type Gl = { gl: WebGL2RenderingContext; at: (name: string) => WebGLUniformLocation | null; textures: Map<string, WebGLTexture>; heats: Map<Heat, WebGLTexture> }
 
 function start(canvas: HTMLCanvasElement): Gl | undefined {
   const gl = canvas.getContext('webgl2', { premultipliedAlpha: true })
@@ -59,7 +65,7 @@ function start(canvas: HTMLCanvasElement): Gl | undefined {
   gl.vertexAttribPointer(corner, 2, gl.FLOAT, false, 0, 0)
   gl.enable(gl.BLEND)
   gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
-  return { gl, at: (name) => gl.getUniformLocation(program, name), textures: new Map() }
+  return { gl, at: (name) => gl.getUniformLocation(program, name), textures: new Map(), heats: new Map() }
 }
 
 function texture({ gl }: Gl, image: HTMLImageElement): WebGLTexture {
@@ -77,13 +83,32 @@ function texture({ gl }: Gl, image: HTMLImageElement): WebGLTexture {
   return made
 }
 
-export function PlanCanvas({ plans, view }: { plans: Laid[]; view: Lens }) {
-  // A browser may take the drawing away, as from a page long in the background: a new canvas then.
-  const [canvases, setCanvases] = useState(0)
-  return <Canvas key={canvases} plans={plans} view={view} onLost={() => setCanvases((n) => n + 1)} />
+function heatTexture({ gl }: Gl, { width, height, pixels }: Heat): WebGLTexture {
+  const made = gl.createTexture()
+  gl.bindTexture(gl.TEXTURE_2D, made)
+  // Its colours are multiplied already.
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false)
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE)
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE)
+  return made
 }
 
-function Canvas({ plans, view, onLost }: { plans: Laid[]; view: Lens; onLost: () => void }) {
+type PlanCanvasProps = {
+  plans: Laid[]
+  view: Lens
+  /** The heatmap over each plan that has one, by the plan's id. */
+  heat?: Map<string, Heat>
+}
+
+export function PlanCanvas(props: PlanCanvasProps) {
+  // A browser may take the drawing away, as from a page long in the background: a new canvas then.
+  const [canvases, setCanvases] = useState(0)
+  return <Canvas key={canvases} {...props} onLost={() => setCanvases((n) => n + 1)} />
+}
+
+function Canvas({ plans, view, heat, onLost }: PlanCanvasProps & { onLost: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const drawing = useRef<Gl | undefined>(undefined)
   const images = useImages(plans)
@@ -102,7 +127,8 @@ function Canvas({ plans, view, onLost }: { plans: Laid[]; view: Lens; onLost: ()
     return () => {
       el.removeEventListener('webglcontextrestored', over)
       el.removeEventListener('webglcontextlost', hold)
-      for (const made of drawing.current?.textures.values() ?? []) drawing.current?.gl.deleteTexture(made)
+      const now = drawing.current
+      if (now) for (const made of [...now.textures.values(), ...now.heats.values()]) now.gl.deleteTexture(made)
       drawing.current = undefined
     }
   }, [])
@@ -111,7 +137,13 @@ function Canvas({ plans, view, onLost }: { plans: Laid[]; view: Lens; onLost: ()
     const el = canvas.current
     const now = drawing.current
     if (!el || !now) return
-    const { gl, at, textures } = now
+    const { gl, at, textures, heats } = now
+    const shown = new Set(heat?.values())
+    for (const [old, made] of heats) {
+      if (shown.has(old)) continue
+      gl.deleteTexture(made)
+      heats.delete(old)
+    }
     const density = window.devicePixelRatio || 1
     const [w, h] = [Math.round(view.w * density), Math.round(view.h * density)]
     if (el.width !== w || el.height !== h) [el.width, el.height] = [w, h]
@@ -134,13 +166,26 @@ function Canvas({ plans, view, onLost }: { plans: Laid[]; view: Lens; onLost: ()
       gl.uniform2f(at('middle'), plan.x, plan.y)
       gl.uniform2f(at('extent'), plan.w, plan.h)
       gl.uniform1i(at('turns'), plan.turns)
+      gl.uniform1f(at('strength'), PLAN)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
+      const over = heat?.get(plan.id)
+      if (!over) continue
+      const warm = heats.get(over) ?? heatTexture(now, over)
+      heats.set(over, warm)
+      gl.bindTexture(gl.TEXTURE_2D, warm)
+      gl.uniform1f(at('strength'), 1)
+      // Multiplied with the plan, so that its walls and words show through; as it is where the plan is see-through.
+      gl.blendFuncSeparate(gl.DST_COLOR, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      gl.blendFuncSeparate(gl.ONE_MINUS_DST_ALPHA, gl.ONE, gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+      gl.drawArrays(gl.TRIANGLES, 0, 3)
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
   })
 
   return (
     <>
-      <canvas ref={canvas} aria-hidden="true" data-drawn={able ? plans.filter((p) => images.has(p.image)).length : 0} className="pointer-events-none absolute inset-0 size-full" />
+      <canvas ref={canvas} aria-hidden="true" data-drawn={able ? plans.filter((p) => images.has(p.image)).length : 0} data-heat={able ? (heat?.size ?? 0) : 0} className="pointer-events-none absolute inset-0 size-full" />
       {!able && plans.length > 0 && <p className="absolute inset-x-0 top-0 px-4 text-center text-sm text-slate-500">This browser can't draw floor plans: turn on hardware acceleration in its settings.</p>}
     </>
   )

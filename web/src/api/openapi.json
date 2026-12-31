@@ -1523,6 +1523,155 @@
         }
       }
     },
+    "/api/v1/floor-plans/measurements": {
+      "delete": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Remove everything that was measured of the Wi-Fi. Only the root account may.",
+        "operationId": "forget_measurements",
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/floor-plans/measurements/{id}": {
+      "delete": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Remove what was measured at one place. Only the root account may.",
+        "operationId": "forget_measurement",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The measurement's id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "There is no such measurement (`no_such_measurement`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/floor-plans/measuring": {
+      "put": {
+        "tags": [
+          "floor-plans"
+        ],
+        "summary": "Measure the Wi-Fi with the phone this request comes from (#421), at the place it stands. The router\nasks the phone, through the access point it is on, which access points it hears. Send it about once a\nsecond for as long as someone measures: that keeps the phone awake to answer, and the router stops\nasking some seconds after the last one. Start before the first place is known, with none. A place\nthat is done is kept, in place of what was measured there before, and is then among the floor plans'\n`measurements`. Only the root account may.",
+        "operationId": "measure_wifi",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MeasuringUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Measuring"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Nobody is signed in (`not_signed_in`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the root account may (`root_only`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "There is no such plan (`no_such_floor_plan`), or that isn't on it (`invalid_floor_plans`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/groups": {
       "get": {
         "tags": [
@@ -5706,6 +5855,15 @@
           }
         }
       },
+      "Band": {
+        "type": "string",
+        "description": "A Wi-Fi band, in GHz.",
+        "enum": [
+          "2.4",
+          "5",
+          "6"
+        ]
+      },
       "Block": {
         "type": "object",
         "description": "One block of a schedule as it falls on the calendar: from `start` to `end`, the internet of the\nschedule's access groups is off. Blocks are worked out from the schedules, their overrides and\nthe time whenever they are needed, never kept.",
@@ -8870,7 +9028,8 @@
       "FloorPlansStatus": {
         "type": "object",
         "required": [
-          "images"
+          "images",
+          "measurements"
         ],
         "properties": {
           "images": {
@@ -8879,6 +9038,13 @@
               "$ref": "#/components/schemas/FloorPlanImage"
             },
             "description": "The images the plans name."
+          },
+          "measurements": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Measurement"
+            },
+            "description": "Where the Wi-Fi was measured, oldest first (#421)."
           }
         }
       },
@@ -8889,6 +9055,13 @@
           "spec"
         ],
         "properties": {
+          "moved": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InfrastructureId"
+            },
+            "description": "The access points that were moved in the home, by id: what was measured of their Wi-Fi is of where\nthey were, and is removed (#421). One whose place on the map was only corrected isn't one of them."
+          },
           "spec": {
             "$ref": "#/components/schemas/FloorPlansSpecPatch"
           }
@@ -9366,6 +9539,14 @@
             "example": "6f1c0d2e9a8b7c6d5e4f3a2b1c0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d"
           }
         }
+      },
+      "HeardBy": {
+        "type": "string",
+        "description": "Which end heard the signal. The two differ, as a phone sends weaker than an access point does.",
+        "enum": [
+          "phone",
+          "access_point"
+        ]
       },
       "HeldAddress": {
         "type": "object",
@@ -10140,6 +10321,165 @@
           "unknown",
           "unsupported"
         ]
+      },
+      "MeasuredSignal": {
+        "type": "object",
+        "description": "An access point's signal on one band.",
+        "required": [
+          "access_point",
+          "band",
+          "signal_dbm",
+          "heard_by"
+        ],
+        "properties": {
+          "access_point": {
+            "$ref": "#/components/schemas/InfrastructureId"
+          },
+          "band": {
+            "$ref": "#/components/schemas/Band",
+            "description": "The band, in GHz."
+          },
+          "heard_by": {
+            "$ref": "#/components/schemas/HeardBy"
+          },
+          "signal_dbm": {
+            "type": "integer",
+            "format": "int32",
+            "example": -62
+          }
+        }
+      },
+      "Measurement": {
+        "type": "object",
+        "description": "What the Wi-Fi was like at one place on a plan (#421).",
+        "required": [
+          "id",
+          "spot",
+          "signals"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "measured_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null when nobody could tell the time."
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeasuredSignal"
+            },
+            "description": "Each access point's signal on each band that was measured there. One that isn't here wasn't\nmeasured, which doesn't mean it can't be heard."
+          },
+          "spot": {
+            "$ref": "#/components/schemas/Spot"
+          }
+        }
+      },
+      "Measuring": {
+        "type": "object",
+        "description": "How measuring goes with the phone that asks.",
+        "required": [
+          "access_points"
+        ],
+        "properties": {
+          "access_points": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/InfrastructureId"
+            },
+            "description": "The access points that can measure."
+          },
+          "on": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MeasuredSignal",
+                "description": "Where the phone is on the Wi-Fi: null until it is found."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "place": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MeasuringPlace",
+                "description": "The place it stands at."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "trouble": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/MeasuringTrouble",
+                "description": "Why nothing is measured now; null while it is, or the phone is still looked for."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "MeasuringPlace": {
+        "type": "object",
+        "description": "The place that is being measured.",
+        "required": [
+          "spot",
+          "signals",
+          "done"
+        ],
+        "properties": {
+          "done": {
+            "type": "boolean",
+            "description": "Whether it is done, and kept."
+          },
+          "signals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MeasuredSignal"
+            },
+            "description": "What was measured there so far."
+          },
+          "spot": {
+            "$ref": "#/components/schemas/Spot"
+          }
+        }
+      },
+      "MeasuringTrouble": {
+        "type": "string",
+        "enum": [
+          "unknown_device",
+          "no_access_point",
+          "not_on_wifi"
+        ]
+      },
+      "MeasuringUpdate": {
+        "type": "object",
+        "description": "Where the phone that asks stands.",
+        "properties": {
+          "place": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Spot",
+                "description": "The place to measure; null while it is at none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false
       },
       "Moment": {
         "type": "string",
@@ -13581,6 +13921,32 @@
           }
         }
       },
+      "Spot": {
+        "type": "object",
+        "description": "A place on a plan.",
+        "required": [
+          "plan",
+          "x",
+          "y"
+        ],
+        "properties": {
+          "plan": {
+            "type": "string",
+            "description": "The plan, by id."
+          },
+          "x": {
+            "type": "number",
+            "format": "double",
+            "description": "How far from its image's left edge, as a part of its width (0 to 1), before the plan is turned."
+          },
+          "y": {
+            "type": "number",
+            "format": "double",
+            "description": "How far from its image's top edge, as a part of its height (0 to 1), before the plan is turned."
+          }
+        },
+        "additionalProperties": false
+      },
       "Step": {
         "type": "string",
         "description": "A step of the first-boot wizard. The variants are in the wizard's order, and the order\nmatters: a step after [`Step::Password`] needs the admin password to exist.\n\n**Adding a step:** a variant here, in its place in the wizard's order (the first one is where a\nfresh appliance starts), and its page in `web/src/setup/` with its entry in `STEPS`.",
@@ -14438,7 +14804,8 @@
           "group_vlans",
           "fast_handover",
           "restores_hand_edits",
-          "reads_clients"
+          "reads_clients",
+          "measures_coverage"
         ],
         "properties": {
           "fast_handover": {
@@ -14448,6 +14815,10 @@
           "group_vlans": {
             "$ref": "#/components/schemas/WifiFeatureSupport",
             "description": "Per-device group separation over Wi-Fi."
+          },
+          "measures_coverage": {
+            "type": "boolean",
+            "description": "Whether a phone on its Wi-Fi can measure the coverage of the home's access points (#421)."
           },
           "reads_clients": {
             "type": "boolean",

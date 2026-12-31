@@ -254,6 +254,9 @@ struct Inner {
     /// The signal each device on an access point's Wi-Fi is heard at, in dBm, where `lease --signal`
     /// set it; [`SIGNAL_DBM`] otherwise.
     signals: BTreeMap<String, i32>,
+    /// What each device hears, as it answers an OpenWrt access point that asks it (`hears`, #421): the
+    /// signal of each access point's radio on 5 GHz (`true`) or 2.4 GHz.
+    hears: BTreeMap<String, BTreeMap<(String, bool), i32>>,
     /// What each device's DHCP client sends as it asks (#224), by its hardware address, where `lease
     /// --vendor-class` or `--asks-for` set it: its leases carry it from then on. A device it isn't set
     /// for sends nothing the HAL reports.
@@ -346,6 +349,7 @@ impl Default for Inner {
             item_speeds: BTreeMap::new(),
             item_vlans: BTreeMap::new(),
             signals: BTreeMap::new(),
+            hears: BTreeMap::new(),
             clients: BTreeMap::new(),
             reboots: 0,
             bounced: Vec::new(),
@@ -931,7 +935,9 @@ impl World {
                 switch.restarts_in(UPGRADES_IN);
                 if wifi_router {
                     switch.lay_out_as_wifi_router();
+                    switch.add_a_5_ghz_radio();
                 }
+                switch.radios_from(hardware_address);
                 let task = tokio::spawn(switch.clone().serve_https(listener));
                 let (world, item) = (Arc::downgrade(self), hardware_address.to_string());
                 switch.on_management(move |vlan| {
@@ -1113,13 +1119,14 @@ impl World {
     pub fn plug_check(&self, hardware_address: &str, (item, port): &Behind) -> Result<(), PlugError> {
         let inner = self.lock();
         let answer = inner.snmp.iter().find(|a| a.answering.hardware_address == *item && a.answering.ports.is_some());
-        // An OpenWrt switch it runs has its four ports (#221).
-        let openwrt = inner.openwrt.iter().any(|o| o.hardware_address == *item);
+        // An OpenWrt switch it runs has its four ports (#221), and a Wi-Fi router its Wi-Fi too (#421).
+        let openwrt = inner.openwrt.iter().find(|o| o.hardware_address == *item);
         let fits = match (answer.map(|a| (a.answering.kind.as_str(), a.answering.ports)), port) {
             (Some(("access_point", _)), None) => true,
             (Some(("switch", ports)), Some(port)) => (1..=ports.unwrap_or(0)).contains(port),
-            (None, Some(port)) if openwrt => (1..=wrenway_fakes::openwrt::PORTS).contains(port),
-            (None, _) if !openwrt => return Err(PlugError::NoSuchItem),
+            (None, Some(port)) if openwrt.is_some() => (1..=wrenway_fakes::openwrt::PORTS).contains(port),
+            (None, None) if openwrt.is_some_and(|o| o.switch.has_wifi()) => true,
+            (None, _) if openwrt.is_none() => return Err(PlugError::NoSuchItem),
             _ => false,
         };
         if !fits {
@@ -1135,6 +1142,14 @@ impl World {
     /// its next `lease` on.
     pub fn set_signal(&self, hardware_address: &str, signal_dbm: i32) {
         self.lock().signals.insert(hardware_address.to_string(), signal_dbm);
+    }
+
+    /// The device with this hardware address hears each access point's radio on 5 GHz (`true`) or
+    /// 2.4 GHz at the signal given, and nothing else, from now on (#421).
+    pub fn set_hears(&self, hardware_address: &str, hears: BTreeMap<(String, bool), i32>) {
+        let mut inner = self.lock();
+        inner.hears.insert(hardware_address.to_string(), hears);
+        self.settle(&mut inner);
     }
 
     /// The device with `hardware_address` has a DHCP client that sends `sent` as it asks (#224): its
@@ -2167,6 +2182,7 @@ impl World {
         // An adopted OpenWrt reads who is behind which port from its forwarding table (#214).
         for openwrt in &inner.openwrt {
             openwrt.switch.forwards(forwarding_of(inner, &openwrt.hardware_address));
+            openwrt.switch.on_its_wifi(phones_of(inner, &openwrt.hardware_address));
         }
     }
 
@@ -2407,6 +2423,32 @@ fn forwarding_of(inner: &Inner, item: &str) -> BTreeMap<String, u32> {
         }
     }
     table
+}
+
+/// Who is online on the Wi-Fi of the OpenWrt access point `item`, and what each hears (`hears`): each on
+/// the radio it hears best, or on 5 GHz where it wasn't said, and it answers nothing then.
+fn phones_of(inner: &Inner, item: &str) -> BTreeMap<String, wrenway_fakes::openwrt::Phone> {
+    let on_wifi = inner
+        .behind
+        .iter()
+        .filter(|(address, (on, port))| on == item && port.is_none() && inner.online.contains_key(*address));
+    on_wifi
+        .map(|(address, _)| {
+            let hears = inner.hears.get(address);
+            let best = [true, false]
+                .into_iter()
+                .filter_map(|five| Some((*hears?.get(&(item.to_string(), five))?, five)))
+                .max_by_key(|(signal, _)| *signal);
+            let signal_dbm = best.map(|(signal, _)| signal).or(inner.signals.get(address).copied());
+            let bssid = |(on, five): &(String, bool)| wrenway_fakes::openwrt::bssid(on, *five);
+            let phone = wrenway_fakes::openwrt::Phone {
+                radio: usize::from(best.is_none_or(|(_, five)| five)),
+                signal_dbm: signal_dbm.unwrap_or(SIGNAL_DBM),
+                hears: hears.map(|hears| hears.iter().map(|(radio, dbm)| (bssid(radio), *dbm)).collect()),
+            };
+            (address.clone(), phone)
+        })
+        .collect()
 }
 
 /// Everything behind `item`, however far.

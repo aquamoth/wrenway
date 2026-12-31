@@ -21,7 +21,11 @@ use wrenway_adoption::{
     WebPorts,
 };
 use wrenway_behaviour::{Core, OPENWRT_BRIDGE, OPENWRT_HARDWARE, OPENWRT_UPLINK, OpenWrtSwitch, Probe, Testbed};
-use wrenway_driver_openwrt::OpenWrt;
+use wrenway_driver_openwrt::{
+    OpenWrt,
+    hearing::ASK,
+    table::{Luci, ready},
+};
 use wrenway_hal::{AccessGroup, DhcpGroup, GroupNetwork, Hal, Networks};
 
 use crate::group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability};
@@ -208,6 +212,12 @@ async fn an_adopted_openwrt_with_its_reader_tells_who_is_behind_which_port_from_
     assert!(!on(OPENWRT_UPLINK).is_empty(), "the box on its uplink: {reading:?}");
     let line = switch.setting("luci.wrenway_fdb.command").await;
     assert_eq!(line.as_deref(), Some(wrenway_driver_openwrt::table::LINE), "kept for LuCI's Custom Commands");
+
+    // The Wi-Fi measurement (#421) runs there too, with its argument. This one has no radio, so it only ends.
+    let ubus = ready(&driver, &Reach::direct(AT), PASSWORD, &[], &ASK).await.expect("its command kept");
+    let mut luci = Luci::sign_in(&ubus, AT, PASSWORD).await.expect("signed in to LuCI");
+    let told = luci.run(&ASK, TABLET).await.expect("it runs");
+    assert!(told.starts_with("done ") && told.lines().count() == 1, "{told:?}");
 }
 
 #[tokio::test]

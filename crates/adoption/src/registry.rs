@@ -207,6 +207,12 @@ impl Registry {
         spec.speed_test.then_some((manifest, driver))
     }
 
+    /// Looks up the driver of `model` when its adopted units tell what a device on their Wi-Fi hears (#421).
+    pub fn hearing_driver(&self, model: Option<&str>) -> Option<(&DriverManifest, Arc<dyn Driver>)> {
+        let (manifest, spec, driver) = self.driver_for(model)?;
+        spec.wifi.as_ref().is_some_and(|wifi| wifi.measures_coverage).then_some((manifest, driver))
+    }
+
     /// What the first registered driver that knows the DHCP hostname `hostname` takes it for.
     pub fn recognise_hostname(&self, hostname: &str) -> Option<crate::Recognised> {
         self.drivers.iter().find_map(|driver| driver.recognise_hostname(hostname))
@@ -243,6 +249,7 @@ mod tests {
             fast_handover: FeatureSupport::Unsupported,
             restores_hand_edits: false,
             reads_clients: false,
+            measures_coverage: false,
         });
         let mut switch = ModelSpec::confirmed(ModelPattern::prefix("Acme"), DeviceKind::Switch, &["1.0"]);
         switch.mac_authentication = MacAuthSupport::Unsupported;

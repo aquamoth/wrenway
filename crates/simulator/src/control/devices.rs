@@ -34,6 +34,16 @@ pub struct Browsing {
     pub browser: Browser,
 }
 
+/// An access point's radio as a device hears it.
+#[derive(Debug, Clone, Serialize, Deserialize, zlink::introspect::CustomType)]
+pub struct HeardRadio {
+    // The access point's hardware address.
+    pub access_point: String,
+    // Its radio on 5 GHz; the one on 2.4 GHz otherwise.
+    pub five_ghz: bool,
+    pub signal_dbm: i32,
+}
+
 /// Whether a device is on the network now, as the simulator reported it.
 #[derive(Debug, Serialize, Deserialize, zlink::introspect::Type)]
 pub struct Present {
@@ -59,7 +69,7 @@ pub struct UsingSite {
     pub sent_bps: u64,
 }
 
-#[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, DhcpClient, Presence, Browser, AnnouncedKind])]
+#[zlink::interface("org.wrenway.simulator.Devices", types = [Lease, DhcpClient, Presence, Browser, AnnouncedKind, HeardRadio])]
 impl DevicesInterface {
     /// A device asks the appliance for an address (DHCPv4) and gets a lease, which the simulator
     /// reports to the core. The device is on the network from then on, which it reports too. With
@@ -118,6 +128,20 @@ impl DevicesInterface {
             .map_err(|NotServedYet| DevicesError::NotServedYet)?;
         println!("reported lease: {}", serde_json::to_string(&lease).unwrap_or_default());
         Ok(Leased { lease })
+    }
+
+    /// The device hears each access point's radio in `radios` as given, and nothing else, from now on, and
+    /// answers so when an OpenWrt access point it is on asks (`org.wrenway.simulator.Snmp`, #421). Until
+    /// then it answers nothing.
+    async fn hears(&self, hardware_address: String, radios: Vec<HeardRadio>) -> Result<(), DevicesError> {
+        let phone = normalise(&hardware_address).ok_or(DevicesError::InvalidHardwareAddress { hardware_address })?;
+        let hears = radios.into_iter().map(|HeardRadio { access_point, five_ghz, signal_dbm }| {
+            let on = normalise(&access_point)
+                .ok_or(DevicesError::InvalidHardwareAddress { hardware_address: access_point })?;
+            Ok(((on, five_ghz), signal_dbm))
+        });
+        self.0.set_hears(&phone, hears.collect::<Result<_, DevicesError>>()?);
+        Ok(())
     }
 
     /// A device is on the network at `ip_address`, an address it didn't get from the box: another DHCP
@@ -289,6 +313,8 @@ pub trait DevicesProxy {
         sent_bps: u64,
     ) -> zlink::Result<Result<UsingSite, DevicesError>>;
     async fn browse(&mut self, hardware_address: &str) -> zlink::Result<Result<Browsing, DevicesError>>;
+    async fn hears(&mut self, hardware_address: &str, radios: &[HeardRadio])
+    -> zlink::Result<Result<(), DevicesError>>;
 }
 
 /// `02:00:00:00:00:0A` becomes `02:00:00:00:00:0a`, the form the contract uses.

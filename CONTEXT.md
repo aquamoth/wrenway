@@ -204,6 +204,10 @@ _Avoid_: unknown switch, hub
 An image the owner puts behind the network map, of a floor or a building, any number of them. The owner **places** devices, switches, access points, the appliance and the Internet on it, or beside it: a placed item keeps its spot on the map, any other sits by what it hangs off. Extra information for the owner, no configuration: it is in no revision and no configuration file, and kept until a factory reset.
 _Avoid_: blueprint, background, pin (an item is placed)
 
+**Coverage**:
+How well each access point's Wi-Fi reaches, drawn as heatmaps on the **floor plans**. Someone **measures** it with a phone, one **measured place** at a time, by tapping the plan where they stand. A signal there is as the phone heard the access point, or, marked, as the access point heard the phone. An access point that isn't among a place's signals was **not measured** there, which never means that it has no signal.
+_Avoid_: survey, scan, dead zone, no signal (for what wasn't measured)
+
 **Attachment point**:
 Where a device joins the network: a port on the appliance or on a switch, an access point's Wi-Fi, or the box's own Wi-Fi, where the box has a radio. A device that moves keeps its access group; only its attachment point changes. A device can have several at once, one for each place where one of its hardware addresses is on the network now, as a laptop with its cable and its Wi-Fi both up: it is still one device, with a line to each. Two of its addresses at one place are one attachment point, never an inferred switch.
 _Avoid_: level, port (too narrow), location

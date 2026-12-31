@@ -19,10 +19,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub use wrenway_adoption::{
     AdoptionPlan, Catalog, Credentials, DeviceKind, Driver, DriverCheckFailure, DriverCheckReason, DriverManifest,
-    DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, HouseholdWifi, MacAuthSupport, ManagedOn,
-    ModelPattern, ModelSpec, MovedStation, PlacedStation, PortsApplied, PortsPlan, PortsSupport, RadiusServer, Reach,
-    ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase, StepSpec, Survey, Timing, Unread, Watch,
-    WebPorts, WifiApplied, WifiCapabilities, form, http,
+    DriverRead, Factory, FactoryProbe, FactorySigns, Failure, FeatureSupport, Heard, Hearing, HouseholdWifi,
+    MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, MovedStation, PlacedStation, PortsApplied, PortsPlan,
+    PortsSupport, RadiusServer, Reach, ReadAuth, Recognised, Registry, Resumed, Session, StepOutcome, StepPhase,
+    StepSpec, Survey, Timing, Unread, Watch, WebPorts, WifiApplied, WifiCapabilities, form, http,
 };
 
 use crate::{
@@ -91,6 +91,7 @@ pub fn from_wifi_capabilities(caps: &WifiCapabilities) -> ResourceWifiCapabiliti
         fast_handover: from_feature_support(caps.fast_handover),
         restores_hand_edits: caps.restores_hand_edits,
         reads_clients: caps.reads_clients,
+        measures_coverage: caps.measures_coverage,
     }
 }
 

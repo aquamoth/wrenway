@@ -98,6 +98,7 @@ fn capabilities() -> WifiCapabilities {
         fast_handover: FeatureSupport::Unsupported,
         restores_hand_edits: true,
         reads_clients: true,
+        measures_coverage: false,
     }
 }
 
