@@ -8,9 +8,9 @@
 //!
 //! - **Read**: the command [`COMMAND`] is kept in `luci` (written again where it differs), LuCI is
 //!   signed in to with its own form, and the command run at `admin/system/commands/run`, posted with
-//!   the session's token, which LuCI's pages carry ([`token`]) and its releases of 2026-12-30 on
-//!   require (#501). What a
-//!   bridge port learned is the table ([`learned`]); the switch's own and multicast addresses aren't.
+//!   the session's token, which LuCI's pages carry ([`token`]) and which it requires since
+//!   2026-12-30 (#501). What a bridge port learned is the table ([`learned`]); the switch's own and
+//!   multicast addresses aren't.
 //! - **Installed on sight** ([`install`]): a read that finds a package missing, after the adoption
 //!   or after a firmware upgrade wiped them, installs what is missing in the background, never
 //!   waited on, and not while the switch's settings change ([`changing`]); after a failed install,
