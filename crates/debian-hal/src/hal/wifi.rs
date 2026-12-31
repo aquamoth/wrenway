@@ -617,7 +617,7 @@ async fn serve(
         // The setup Wi-Fi on one radio: one that serves the pair, before one that serves one network.
         for radio in radios {
             let ask = Ask { household: None, country: None };
-            match bring_up_or_plainly(&[radio.clone()], &ask).await? {
+            match bring_up_or_plainly(std::slice::from_ref(&radio), &ask).await? {
                 Ok(()) => return Ok(Some(setup_name(&radio))),
                 Err(why) => {
                     tracing::warn!("{} doesn't serve a Wi-Fi: {why}", radio.interface);
