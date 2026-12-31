@@ -26,7 +26,7 @@ use crate::{
 /// The question. For each radio the device (`$1`) is on, it tells `on <bssid> <signal> <packets>` twice,
 /// the packets those received from it so far, `told <uptime> <notification>` for each answer, and last `done <uptime>`. LuCI's own rules leave what is
 /// between single quotes as it is.
-const ASK: Command = Command {
+pub const ASK: Command = Command {
     section: "wrenway_hearing",
     name: "Wi-Fi measurement (Wrenway)",
     line: concat!(
@@ -71,7 +71,11 @@ impl Hearing for Asking {
         if address.split(':').count() != 6 || !address.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
             return Err(Failure::new(format!("{address:?} is no hardware address")));
         }
-        Ok(heard(&self.luci.run(&ASK, &address.replace(':', "%3A")).await?))
+        let told = self.luci.run(&ASK, &address).await?;
+        if !told.lines().any(|line| line.starts_with("done ")) {
+            return Err(Failure::new("its Wi-Fi measurement didn't finish"));
+        }
+        Ok(heard(&told))
     }
 }
 

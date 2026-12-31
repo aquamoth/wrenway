@@ -7,8 +7,10 @@
 //! refuses an uploaded one (`UNTRUSTED signature`).
 //!
 //! - **Read**: the command [`COMMAND`] is kept in `luci` (written again where it differs), LuCI is
-//!   signed in to with its own form, and the command run at `admin/system/commands/run`. What a
-//!   bridge port learned is the table ([`learned`]); the switch's own and multicast addresses aren't.
+//!   signed in to with its own form, and the command run at `admin/system/commands/run`, posted with
+//!   the session's token, which LuCI's pages carry ([`token`]) and which it requires since
+//!   2026-12-30 (#501). What a bridge port learned is the table ([`learned`]); the switch's own and
+//!   multicast addresses aren't.
 //! - **Installed on sight** ([`install`]): a read that finds a package missing, after the adoption
 //!   or after a firmware upgrade wiped them, installs what is missing in the background, never
 //!   waited on, and not while the switch's settings change ([`changing`]); after a failed install,
@@ -46,6 +48,8 @@ pub const LINE: &str = "/usr/sbin/bridge -j fdb show";
 pub const MANAGER: &str = "/usr/libexec/package-manager-call";
 /// Where LuCI signs in.
 const LUCI: &str = "/cgi-bin/luci/";
+/// LuCI's Custom Commands, under [`LUCI`].
+const COMMANDS: &str = "admin/system/commands";
 /// How many times an install whose call went unanswered is made ([`install_these`]).
 const TRIES: usize = 3;
 /// How long after a failed install the next is tried.
@@ -168,6 +172,7 @@ pub async fn run(ubus: &Ubus, at: Ipv4Addr, password: &str, command: &Command) -
 pub struct Luci {
     web: Web,
     at: Ipv4Addr,
+    token: String,
 }
 
 impl Luci {
@@ -175,15 +180,21 @@ impl Luci {
         let mut web = ubus.web.alongside();
         let fields = form(&[("luci_username", crate::ROOT), ("luci_password", password)]);
         web.request(at, "POST", LUCI, Some(&fields)).await?;
-        Ok(Luci { web, at })
+        let page = web.request(at, "GET", &format!("{LUCI}{COMMANDS}"), None).await?;
+        let page = page.ok_or_else(|| Failure::new("LuCI gave no answer"))?;
+        let token = token(&page).ok_or_else(|| Failure::new("LuCI's page has no token to run a command with"))?;
+        Ok(Luci { web, at, token: token.to_string() })
     }
 
-    /// Runs the kept `command` with `argument`, of letters, digits and `%XX` alone, if any: what it told.
+    /// Runs the kept `command` with `argument`, if any, as LuCI's own page does: what it told.
     pub async fn run(&mut self, command: &Command, argument: &str) -> Result<String, Failure> {
         let Command { section, name, what, .. } = command;
-        let argument = if argument.is_empty() { String::new() } else { format!("?args={argument}") };
-        let target = format!("{LUCI}admin/system/commands/run/{section}{argument}");
-        let answer = self.web.request(self.at, "GET", &target, None).await?;
+        let mut fields = vec![("token", self.token.as_str())];
+        if !argument.is_empty() {
+            fields.push(("args", argument));
+        }
+        let target = format!("{LUCI}{COMMANDS}/run/{section}");
+        let answer = self.web.request(self.at, "POST", &target, Some(&form(&fields))).await?;
         let answer = answer.ok_or_else(|| Failure::new(format!("{what}: LuCI gave no answer")))?;
         let ran: Value = serde_json::from_str(answer.trim())
             .map_err(|_| Failure::new(format!("{what}: LuCI didn't run the command")))?;
@@ -225,6 +236,16 @@ pub async fn ready(
         keep(&mut ubus, at, command).await?;
     }
     Ok(ubus)
+}
+
+/// The session's token on a `page` LuCI serves it (`"token": "619f…"` in the page's `L`), which it
+/// takes a form with, against forged ones.
+fn token(page: &str) -> Option<&str> {
+    page.split("\"token\"").skip(1).find_map(|after| {
+        let value = after.trim_start().strip_prefix(':')?.trim_start().strip_prefix('"')?;
+        let token = &value[..value.find('"')?];
+        (!token.is_empty() && token.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(token)
+    })
 }
 
 /// What `bridge -j fdb show` (`table`) tells each front port learned, each hardware address once: an
@@ -435,6 +456,14 @@ mod tests {
             {"mac":"02:00:00:00:00:06","ifname":"eth0","flags":["self"]}
         ]);
         assert_eq!(learned(&table), [Learned { hardware_address: "02:00:00:00:00:05".into(), port: 1 }]);
+    }
+
+    #[test]
+    fn the_sessions_token_is_read_from_luci_s_page() {
+        let page = r#"<script>L = new LuCI({ "media": "\/luci-static", "token": "619f40654d1bf43b", "apply_holdoff": 4 });</script>"#;
+        assert_eq!(token(page), Some("619f40654d1bf43b"));
+        assert_eq!(token("<form>Authorization Required</form>"), None);
+        assert_eq!(token(r#"{ "token": null, "x": "y" }"#), None);
     }
 
     #[test]

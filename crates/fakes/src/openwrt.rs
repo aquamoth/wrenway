@@ -701,8 +701,9 @@ impl OpenWrt {
     }
 
     /// LuCI at `target` (#214), as its ucode dispatcher answers: its sign-in form at `/cgi-bin/luci/`,
-    /// which sets the session's cookie, and luci-app-commands' `admin/system/commands/run/<id>`,
-    /// which runs the command kept in `luci` for a signed-in session. Only `bridge -j fdb show`
+    /// which sets the session's cookie, and luci-app-commands' `admin/system/commands`, whose page
+    /// carries the session's token, and its `run/<id>`, which runs the command kept in `luci` for a
+    /// signed-in session, posted with that token alone (#501). Only `bridge -j fdb show`
     /// runs, with the bridge's own addresses and what it learned, `iperf3 -s`, which serves nothing, and
     /// the router's Wi-Fi measurement (`wrenway_hearing`, #421), for a device on its Wi-Fi.
     fn luci(&self, head: &str, target: &str, body: &str) -> String {
@@ -731,23 +732,37 @@ impl OpenWrt {
             );
             return reply("302 Found", &cookie, "");
         }
-        let signed_in = head.lines().filter_map(|l| l.split_once(':')).any(|(name, value)| {
-            name.eq_ignore_ascii_case("cookie")
-                && value
-                    .split(';')
-                    .filter_map(|c| c.trim().split_once('='))
-                    .any(|(n, token)| n.starts_with("sysauth") && inner.sessions.contains_key(token))
-        });
-        let Some(id) = target.strip_prefix("/cgi-bin/luci/admin/system/commands/run/") else {
+        // The token of the session its cookie names: never the cookie's own value, as in LuCI.
+        let token = head
+            .lines()
+            .filter_map(|l| l.split_once(':'))
+            .filter(|(name, _)| name.eq_ignore_ascii_case("cookie"))
+            .flat_map(|(_, value)| value.split(';').filter_map(|c| c.trim().split_once('=')))
+            .find(|(n, session)| n.starts_with("sysauth") && inner.sessions.contains_key(*session))
+            .map(|(_, session)| session.chars().rev().collect::<String>());
+        let Some(rest) = target.strip_prefix("/cgi-bin/luci/admin/system/commands") else {
             return reply("404 Not Found", "", "");
         };
-        let (id, argument) = id.split_once("?args=").unwrap_or((id, ""));
-        if !signed_in {
+        let Some(token) = token else {
             return reply("403 Forbidden", "Content-Type: text/html\r\n", "<form>Authorization Required</form>");
-        }
+        };
         if !inner.packages.contains("luci-app-commands") {
             return reply("404 Not Found", "", "");
         }
+        if rest.is_empty() {
+            let page = format!("<script>L = new LuCI({{ \"token\": \"{token}\", \"apply_holdoff\": 4 }});</script>");
+            return reply("200 OK", "Content-Type: text/html\r\n", &page);
+        }
+        let Some(id) = rest.strip_prefix("/run/") else { return reply("404 Not Found", "", "") };
+        if !head.starts_with("POST") {
+            return reply("405 Method Not Allowed", "Allow: POST\r\n", "");
+        }
+        let fields = crate::request::form_fields(body);
+        let field = |name: &str| fields.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
+        if field("token") != Some(token.as_str()) {
+            return reply("403 Forbidden", "Content-Type: text/html\r\n", "<h2>Form token mismatch</h2>");
+        }
+        let argument = field("args").unwrap_or_default();
         let command =
             inner.running.get("luci").into_iter().flatten().find(|(n, s)| n == id && s.kind == "command").and_then(
                 |(_, s)| {
@@ -763,7 +778,7 @@ impl OpenWrt {
                 false => (127, String::new(), "/usr/bin/iperf3: not found".into()),
             }
         } else if id == "wrenway_hearing" {
-            (0, inner.hears(&argument.replace("%3A", ":")), String::new())
+            (0, inner.hears(argument), String::new())
         } else if command != "/usr/sbin/bridge -j fdb show" {
             (127, String::new(), format!("{command}: not found"))
         } else if !inner.packages.contains("ip-bridge") {

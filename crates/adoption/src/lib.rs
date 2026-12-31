@@ -653,7 +653,7 @@ pub trait Driver: Send + Sync {
 
     /// Signs in to an adopted access point with the `password` the router gave it, to ask the devices
     /// on its Wi-Fi what they hear (#421), with what it asks with put in place first. Only for a model
-    /// that says so ([`ModelSpec::hears`]).
+    /// that says so ([`WifiCapabilities::measures_coverage`]).
     async fn hearing(&self, _reach: &Reach, _password: &str) -> Result<Box<dyn Hearing>, Failure> {
         Err(Failure::new("its driver asks no device what it hears"))
     }
