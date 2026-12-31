@@ -25,12 +25,17 @@ impl Engine {
         })
     }
 
-    /// Changes them.
-    pub fn update_floor_plans(&self, patch: FloorPlansSpecPatch, by: Option<Author>) -> Result<FloorPlans, Error> {
+    /// Changes them. What was measured of the access points that `moved` in the home goes.
+    pub fn update_floor_plans(
+        &self,
+        patch: FloorPlansSpecPatch,
+        moved: &[InfrastructureId],
+        by: Option<Author>,
+    ) -> Result<FloorPlans, Error> {
         the_root(by, "arrange the network map")?;
         // Told under the lock, so clients hear the changes in the order they were made.
         let mut kept = lock(&self.floor_plans);
-        let (now, new) = kept.save(patch)?;
+        let (now, new) = kept.save(patch, moved)?;
         if new {
             self.announce(Changed::FloorPlans(now.clone()));
         }

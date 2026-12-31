@@ -32,7 +32,7 @@ describe('wifiRows', () => {
 
   it('says what it does with groups and roaming, orange only where it could do better', () => {
     expect(texts(ap(radio({ group_vlans: true, fast_handover: true })))).toEqual(['Wi-Fi: On', 'Groups on Wi-Fi: Kept apart'])
-    const unsupported = { group_vlans: 'unsupported', fast_handover: 'unsupported', restores_hand_edits: false, reads_clients: false } as const
+    const unsupported = { group_vlans: 'unsupported', fast_handover: 'unsupported', restores_hand_edits: false, reads_clients: false, measures_coverage: false } as const
     const plain = ap(radio({ group_vlans: false, fast_handover: false, capabilities: unsupported }))
     expect(texts(plain)).toEqual(['Wi-Fi: On', 'Groups on Wi-Fi: Not kept apart by this model', 'Fast roaming: Not on this model'])
     expect(wifiRows(plain)[1].value.tone).toBe('plain')

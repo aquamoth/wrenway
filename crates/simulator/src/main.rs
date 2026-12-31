@@ -191,6 +191,17 @@ enum Command {
         /// Its hardware address, such as 02:00:00:00:00:01.
         hardware_address: String,
     },
+    /// What a device hears of the access points: it answers so when an OpenWrt access point it is on
+    /// (`openwrt --wifi-router`, `lease --on`) asks it, as when someone measures the Wi-Fi with it. Until
+    /// then it answers nothing.
+    Hears {
+        /// The device's hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// Each radio it hears, on 2.4 or 5 GHz, with its signal in dBm:
+        /// 02:00:00:00:00:23/5=-61. None: it hears nothing.
+        #[arg(value_name = "ACCESS_POINT/BAND=DBM", value_parser = heard_radio)]
+        radios: Vec<control::devices::HeardRadio>,
+    },
     /// A browser on a device that has a lease: a port on 127.0.0.1 that reaches the core as that
     /// device, from its address. Open https://localhost:PORT in a browser of its own. It prints
     /// the port's address as JSON.
@@ -838,6 +849,19 @@ fn default_control() -> Endpoint {
     Endpoint::development("simulator.sock", wrenway_varlink::DEVELOPMENT_CONTROL_PORT)
 }
 
+/// `02:00:00:00:00:23/5=-61`: a radio a device hears (`hears`).
+fn heard_radio(told: &str) -> Result<control::devices::HeardRadio, String> {
+    let parts = told.split_once('=').and_then(|(radio, signal)| Some((radio.split_once('/')?, signal)));
+    let ((access_point, band), signal) = parts.ok_or("give ACCESS_POINT/BAND=DBM")?;
+    let five_ghz = match band {
+        "5" => true,
+        "2.4" => false,
+        _ => return Err("the band is 2.4 or 5".into()),
+    };
+    let signal_dbm = signal.parse().ok().filter(|dbm| (-110..0).contains(dbm)).ok_or("the signal is -110 to -1 dBm")?;
+    Ok(control::devices::HeardRadio { access_point: access_point.into(), five_ghz, signal_dbm })
+}
+
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("a Tokio runtime");
@@ -1101,6 +1125,11 @@ async fn run(cli: Cli) -> Result<(), String> {
             let mut conn = control::connect(&cli.control).await?;
             conn.join(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             Ok(())
+        }
+        Command::Hears { hardware_address, radios } => {
+            let mut conn = control::connect(&cli.control).await?;
+            let told = conn.hears(&hardware_address, &radios).await.map_err(|e| e.to_string())?;
+            told.map_err(|e| format!("{e:?}"))
         }
         Command::Browse { hardware_address } => {
             let mut conn = control::connect(&cli.control).await?;

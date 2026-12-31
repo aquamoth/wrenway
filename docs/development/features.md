@@ -220,6 +220,37 @@ Tests: `crates/core/src/sites/tests.rs`, `crates/core/tests/api/sites.rs`, `web/
 
 **In the web UI** (`web/src/pages/network/`): `plans.ts` is all the arithmetic, `layout.ts` puts placed items at their places and fans the rest round what they hang off, and `ArrangeMap.tsx` changes a draft (`arranging.ts`) that Done saves. `PlanCanvas.tsx` draws the plans with WebGL, on a canvas under the map: its shader is `lens` in `layout.ts` the other way round, so **a change to `lens` is a change to the shader too**; `web/e2e/floor-plans.spec.ts` looks at the screen to see that an item stays on its spot. A browser with no WebGL says so instead of the plans. With the fisheye off (`fisheye.ts`, #477) the map is as flat as while arranging: `fit` is the view it opens with, and `spacing` decides how large its items stay when it is zoomed out.
 
+## Wi-Fi coverage
+
+(issue #421; `crates/core/src/measuring.rs` and `engine/measuring.rs`, `floor_plans/`; the API in [`docs/design/rest-api.md`](../design/rest-api.md), "Floor plans".) Someone walks through the home with a phone and taps the floor plan where they stand; the router asks the phone, through the access points, which of them it hears.
+
+**What can measure** is up to the model: `measures_coverage: true` in the driver's `WifiCapabilities`, and `Driver::hearing`. Of what the router adopts only OpenWrt can. An access point is asked about only once it is signed in to, since that is how its radios' BSSIDs are known; a BSSID nobody knows is left out.
+
+**On an adopted OpenWrt** (`crates/drivers/openwrt/src/hearing.rs`) hostapd sends an 802.11k beacon request, by a LuCI custom command, `Wi-Fi measurement (Wrenway)`, run as the forwarding table is read. The Wi-Fi the router sets up has `ieee80211k` on for it. Tried on two real access points with one Android phone:
+
+- It answers a request for its **beacon table** alone, within some 10 ms, with every access point on every band. It refuses to scan or to listen when asked.
+- The table is of **its own last scan**, 20 to 107 seconds apart, so an answer may be of the place before. Each answer carries the start of the beacon as it was heard, with the access point's own clock in it, which tells when (`Walk::heard`).
+- **Asleep it answers nothing.** The page's requests, one a second, are there to keep it awake.
+- The access point hears the phone within 1 dB of what the phone hears on 5 GHz.
+
+**A place is done** after 5 seconds once the phone told what it heard there. One that hasn't told waits up to 10 seconds, or 30 if it told something earlier on the walk; then what the access point heard of the phone is kept, marked `heard_by: access_point`. A phone that never tells so still gives a heatmap of each access point it is on. A place within a fiftieth of the plan of an older one (`SAME_PLACE`) takes its place. No more than that: one just inside an outer wall and one just outside are two, and what tells most of the wall. A walk months later therefore adds to the older one; Start over is for a fresh map.
+
+**The rest of the plan is a guess** (`guessed` in `web/src/pages/network/coverage.ts`), made for each access point and band by itself. Where the access point is placed on the plan, its signal is taken to fall with the distance from there, as fast as the places measured say; near each place it is drawn to what was measured. Where it isn't placed on that plan, the guess goes by the places alone. Best is the strongest guess at each point. The guess knows nothing of the walls, except by what was measured behind them.
+
+What it takes for granted before anything is measured (`PRIOR`) was tuned on made-up homes: random rooms, walls of 3 to 9 dB, and a phone that is off by 2 dB. The typical error on 250 others, in dB, away from the places measured:
+
+| Places measured | 3 | 5 | 10 | 20 | 40 |
+| --- | --- | --- | --- | --- | --- |
+| Blending between the places | 11.5 | 9.4 | 7.3 | 5.8 | 4.8 |
+| The guess, access point not placed | 10.7 | 8.7 | 6.6 | 5.1 | 4.2 |
+| The guess, access point placed | 6.2 | 5.6 | 5.1 | 4.4 | 3.9 |
+
+No real home has been compared yet: a walk of 30 places or more would do it, by guessing each from the others.
+
+**In the web UI** (`web/src/pages/network/`): `coverage.ts` is the arithmetic, from signals to pixels, the guess below included. `PlanCanvas.tsx` draws it with the plan's own shader, multiplied, so that the walls show. `Coverage.tsx` is the map with its card, and `useMeasuring.ts` the requests while someone measures.
+
+Tests: `crates/core/src/measuring.rs`, `crates/core/tests/api/floor_plans.rs`, the driver's in `crates/drivers/openwrt`, `web/src/pages/network/coverage.test.ts` and `web/e2e/coverage.spec.ts`. Try it: adopt a `wrenway-sim openwrt … --wifi-router`, then `wrenway-sim lease PHONE --on` it, `wrenway-sim hears PHONE 02:00:00:00:00:42/5=-61`, and open the web UI on the phone with `wrenway-sim browse PHONE`.
+
 ## Speed tests
 
 (issue #417; `crates/core/src/engine/speed.rs`, `derive/speed_tests.rs`, `resources/speed_tests.rs`, `api/speed_tests.rs`; the API in [`docs/design/rest-api.md`](../design/rest-api.md), "Speed tests"; the HAL's part and the server in [`docs/design/hal.md`](../design/hal.md), "Speed tests".) The owner measures the internet, and the way from the router to a switch or an access point.

@@ -316,6 +316,10 @@ pub struct WifiCapabilities {
     pub restores_hand_edits: bool,
     /// Whether the driver can read connected Wi-Fi clients and their signal strength.
     pub reads_clients: bool,
+    /// Whether its driver tells what it and a device on its Wi-Fi hear of each other
+    /// ([`crate::Driver::hearing`], #421).
+    #[serde(default)]
+    pub measures_coverage: bool,
 }
 
 /// Whether a model can deliver one household Wi-Fi feature.
@@ -370,6 +374,7 @@ mod tests {
             fast_handover: FeatureSupport::DependsOnDevice,
             restores_hand_edits: true,
             reads_clients: false,
+            measures_coverage: false,
         });
         let manifest = DriverManifest {
             admin_user: Some("admin".into()),

@@ -24,6 +24,7 @@
 //! install's), `firmware` (upgrades), `releases` (the versions online, and the router updating itself
 //! at night), `plugins`, `name_filters` (what plugins have some access groups refused),
 //! `device_firmware` (the adopted devices' newer firmware), `speed` (the speed tests),
+//! `measuring` (a phone measures the Wi-Fi for the heatmaps),
 //! `door` (the open door, by which a new device goes straight into an access group),
 //! `heard` (what is heard shows up by itself, and is asked what it is over SNMP),
 //! `readings` (reading the switches and access points over SNMP), `counting` (what everything sent and
@@ -68,6 +69,8 @@
 //! - `name_filtering` holds a plain lock on the name filters made last, held while they are made again
 //!   from the lists on the disk, never with another;
 //! - `speed` (a plain lock) guards the speed tests, held only to read or change them, never with another;
+//! - `measuring` (a plain lock) guards the phones that measure the Wi-Fi, held only to read or change
+//!   them, never with another;
 //! - `doors` (a plain lock) guards the open door, held only to read or change it, never with another.
 //!
 //! **Time.** Whatever depends on the time (which schedule blocks run, so which groups' internet is
@@ -107,6 +110,7 @@ mod icons;
 mod jobs;
 mod locating;
 mod log;
+mod measuring;
 mod name_filters;
 mod plugins;
 mod readings;
@@ -423,6 +427,8 @@ pub struct Engine {
     sites: Mutex<crate::sites::Kept>,
     /// The speed tests (`speed`).
     speed: Mutex<speed::Speed>,
+    /// The phones that measure the Wi-Fi (`measuring`), by hardware address: in memory only.
+    measuring: Mutex<BTreeMap<String, measuring::Asked>>,
     /// The open door (`door`): in memory only, so a core that starts has none open.
     doors: Mutex<door::Doors>,
     /// Optional scrypt work factor override for exported configuration files (0 = production default).
@@ -567,6 +573,7 @@ impl Engine {
             floor_plans: Mutex::default(),
             sites: Mutex::default(),
             speed: Mutex::new(speed),
+            measuring: Mutex::default(),
             doors: Mutex::default(),
             configuration_work_factor: std::sync::atomic::AtomicU8::new(0),
         })

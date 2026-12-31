@@ -33,7 +33,8 @@ pub use changesets::{
 };
 pub use devices::{AttachmentPoint, Device, DeviceStatus, Lockout, Moving};
 pub use floor_plans::{
-    FloorPlan, FloorPlanImage, FloorPlans, FloorPlansSpec, FloorPlansSpecPatch, FloorPlansStatus, Place, PlacedItem,
+    Band, FloorPlan, FloorPlanImage, FloorPlans, FloorPlansSpec, FloorPlansSpecPatch, FloorPlansStatus, HeardBy,
+    MeasuredSignal, Measurement, Measuring, MeasuringPlace, MeasuringTrouble, Place, PlacedItem, Spot,
 };
 pub use groups::{Access, Group, GroupStatus};
 pub use icons::{UploadedIcon, UploadedIconStatus};
