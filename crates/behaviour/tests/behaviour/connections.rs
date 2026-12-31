@@ -4,7 +4,8 @@
 //! internet keeps the other groups it may reach, and so does one whose internet a schedule turns off.
 //!
 //! A group finds the devices of the groups it may connect to, over mDNS and SSDP, on another subnet and on
-//! a group VLAN, and no others; and what a device sends to everyone stays in its own group.
+//! a group VLAN, and no others; it finds the box's web UI when it may open it; and what a device sends to
+//! everyone stays in its own group.
 
 use std::time::Duration;
 
@@ -14,6 +15,7 @@ use wrenway_hal::{Hal, InternetOff, InternetOffGroup, Networks, Reachability};
 use crate::{
     group_subnets::{HOME, VISITORS, dhcp, in_subnet_of, networks, reachability},
     networks::LAN,
+    resolver::the_web_ui,
 };
 
 const TABLET: &str = "02:00:00:00:00:01";
@@ -233,4 +235,35 @@ async fn what_is_passed_on_to_a_group_goes_to_the_ports_its_devices_are_on() {
 
     assert!(bed.what_reached(&tablet).await.contains("camera.local"), "the camera's own words, passed on");
     assert_eq!(bed.what_reached(&laptop).await, "", "the laptop hears nothing of it");
+}
+
+#[tokio::test]
+async fn a_group_that_may_open_the_web_ui_finds_it_when_it_browses_and_another_doesnt() {
+    let (bed, core) = the_box(&[]).await;
+    let tablet = bed.plug_dhcp_client(2, "tablet", TABLET).await;
+    let camera = bed.plug_dhcp_client(3, "camera", CAMERA).await;
+    for device in [&tablet, &camera] {
+        bed.ask_for_address(device).await.expect("an address");
+    }
+    bed.serve_as_core().await;
+    let mut area = home_reaches_visitors(true);
+    area.groups[1].management = false;
+    core.apply_reachability(area.clone()).await.expect("the reachability area converges");
+    // The responder looks at its file once a second.
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    bed.record_searches(&camera).await;
+
+    let listed = bed.browse(&tablet, "_https._tcp").await;
+    assert_eq!(listed, [the_web_ui(HOME, 443)]);
+    assert_eq!(bed.browse(&camera, "_https._tcp").await, [], "Visitors may not open it");
+    let heard = bed.what_reached(&camera).await;
+    assert!(!heard.contains("Wrenway"), "nor does it hear what the tablet is told: {heard}");
+    let it = tcp(format!("{}:{}", listed[0].address, listed[0].port));
+    assert_eq!(bed.answered(&[(&tablet, it)]).await, [true], "it opens where it is listed");
+
+    area.groups[1].management = true;
+    core.apply_reachability(area).await.expect("the reachability area converges");
+    tokio::time::sleep(Duration::from_secs(2)).await;
+
+    assert_eq!(bed.browse(&camera, "_https._tcp").await, [the_web_ui(VISITORS, 443)]);
 }

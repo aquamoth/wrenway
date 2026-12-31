@@ -230,6 +230,7 @@ fn a_reverse_name_goes_to_its_own_subnet_and_the_boxs_own_names_nowhere() {
     assert_eq!(networks(&laptops), [(LAN, HOME)]);
     assert_eq!(net.mdns(HOME, HOME_VLAN, &asks(&reverse(["1", "43", "168", "192"]), PTR)), []);
     assert_eq!(net.mdns(HOME, HOME_VLAN, &asks(&name(&["router", "local"]), A)), []);
+    assert_eq!(net.mdns(HOME, HOME_VLAN, &asks(&name(&["Wrenway", "_https", "_tcp", "local"]), SRV)), []);
 }
 
 #[test]
@@ -354,6 +355,8 @@ fn no_device_passes_for_the_box_in_another_group() {
     assert_eq!(net.mdns(THINGS, LAN, &hidden), [], "in the authority section");
     let own = record(&name(&["20", "43", "168", "192", "in-addr", "arpa"]), PTR, 120, &name(&["router", "local"]));
     assert_eq!(net.mdns(THINGS, LAN, &message(0x8400, &[], [&[own], &[], &[]])), [], "as its address's name");
+    let listed = record(&name(&["_http", "_tcp", "local"]), PTR, 4500, &name(&["wrenway", "_http", "_tcp", "local"]));
+    assert_eq!(net.mdns(THINGS, LAN, &message(0x8400, &[], [&[listed], &[], &[]])), [], "as a web site");
 }
 
 const SEARCH: &str = "M-SEARCH * HTTP/1.1\r\nHost: 239.255.255.250:1900\r\nMan: \"ssdp:discover\"\r\nMX: 30\r\n\

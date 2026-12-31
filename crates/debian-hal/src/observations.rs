@@ -6,6 +6,7 @@
 
 use std::{
     collections::BTreeMap,
+    net::Ipv4Addr,
     sync::{Mutex, MutexGuard},
     time::Duration,
 };
@@ -13,7 +14,7 @@ use std::{
 use futures_util::{StreamExt, stream::BoxStream};
 use tokio::sync::{broadcast, watch};
 use wrenway_hal::{
-    ClockReading, DhcpClient, Drift, DroppedVlans, Heard, HeldAddresses, Lease, LldpNeighbours, Observation,
+    Announced, ClockReading, DhcpClient, Drift, DroppedVlans, Heard, HeldAddresses, Lease, LldpNeighbours, Observation,
     PluginStates, PortSpeed, Presence, RadiusRequest, Time, Upstream, VlanServer, VlanServers, live_until_behind,
 };
 
@@ -65,6 +66,8 @@ struct Known {
     /// The hardware addresses on the LAN now, each as last told: with the address it answered at, and
     /// the VLAN it answered on.
     online: BTreeMap<String, Presence>,
+    /// What each device last announced of itself, by its hardware address (#506).
+    announced: BTreeMap<String, Announced>,
     /// Every hardware address heard on the ports, once the HAL listens.
     heard: Option<Heard>,
     /// What each port runs at, as last reported.
@@ -297,6 +300,27 @@ impl Observations {
         }
     }
 
+    /// What a device announced of itself (#506): sent to every observing core when it is another than before.
+    pub fn announced(&self, announced: Announced) {
+        let mut known = self.lock();
+        let Announced { hardware_address, name, kind } = &announced;
+        if known.announced.get(hardware_address) != Some(&announced) {
+            tracing::info!("{hardware_address} announces itself as {name:?} ({kind:?})");
+            let _ = self.live.send(Observation::announced(announced.clone()));
+            known.announced.insert(hardware_address.clone(), announced);
+        }
+    }
+
+    /// The hardware address of the device at `address`: the one that answers there, or else the one that has
+    /// the lease of it.
+    pub fn device_at(&self, address: Ipv4Addr) -> Option<String> {
+        let known = self.lock();
+        let at = address.to_string();
+        let online = known.online.values().find(|p| p.ip_address.as_deref() == Some(&at)).map(|p| &p.hardware_address);
+        let leased = || known.leases.values().find(|l| l.ip_address == at).map(|l| &l.hardware_address);
+        online.or_else(leased).map(|address| address.to_ascii_lowercase())
+    }
+
     /// Each hardware address the HAL told is on the LAN now, as it told it.
     pub fn told_online(&self) -> Vec<Presence> {
         self.lock().online.values().cloned().collect()
@@ -416,9 +440,10 @@ impl Observations {
     }
 
     /// The stream for a core that starts observing now: first what the HAL knows (each device's
-    /// lease, each hardware address on the LAN, each port with a lease upstream or listened on, what
-    /// it heard on the ports, once it listens, what each port runs at, the tagged frames it
-    /// drops, the neighbours it hears by LLDP, and the plugins), then each new thing it sees, and each reading of the clock from `clock` (subscribed by
+    /// lease, each hardware address on the LAN, the name each device announced, each port with a lease
+    /// upstream or listened on, what it heard on the ports, once it listens, what each port runs at, the
+    /// tagged frames it drops, the neighbours it hears by LLDP, and the plugins), then each new thing it
+    /// sees, and each reading of the clock from `clock` (subscribed by
     /// the caller, so a reading is heard only by those observing then). It ends when the core falls behind either: it then observes again.
     pub async fn observe(&self, clock: broadcast::Receiver<ClockReading>) -> BoxStream<'static, Observation> {
         let (mut looked, mut read) = (self.looked.subscribe(), self.read_leases.subscribe());
@@ -433,6 +458,7 @@ impl Observations {
         let known = self.lock();
         let leases = known.leases.values().cloned().map(Observation::lease);
         let online = known.online.values().cloned().map(Observation::presence);
+        let announced = known.announced.values().cloned().map(Observation::announced);
         let upstream =
             known.upstream.values().filter(|u| u.lease.is_some() || u.listened).cloned().map(Observation::upstream);
         let heard = known.heard.clone().map(Observation::heard);
@@ -444,6 +470,7 @@ impl Observations {
         let plugins = known.plugins.clone().map(Observation::plugins);
         let first: Vec<Observation> = leases
             .chain(online)
+            .chain(announced)
             .chain(upstream)
             .chain(heard)
             .chain(speeds)
@@ -533,6 +560,33 @@ mod tests {
         }
 
         assert_eq!(stream.next().await, None);
+    }
+
+    #[tokio::test]
+    async fn a_core_hears_the_name_each_device_last_announced_and_each_new_one_once() {
+        let observations = looked();
+        let named =
+            |name: &str| Announced { hardware_address: "02:00:00:00:00:01".into(), name: name.into(), kind: None };
+        observations.announced(named("Living Room"));
+
+        let mut stream = observations.observe(no_clock()).await;
+        observations.announced(named("Living Room"));
+        observations.announced(named("Loft"));
+
+        assert_eq!(stream.next().await, Some(Observation::announced(named("Living Room"))));
+        assert_eq!(stream.next().await, Some(Observation::announced(named("Loft"))));
+    }
+
+    #[test]
+    fn the_device_at_an_address_is_the_one_that_answers_there_before_the_one_with_its_lease() {
+        let observations = looked();
+        let at = "192.168.37.10".parse().unwrap();
+        assert_eq!(observations.device_at(at), None);
+
+        observations.leased(lease(1, "192.168.37.10"), true, None, time("12:00:00"));
+        assert_eq!(observations.device_at(at).as_deref(), Some("02:00:00:00:00:01"));
+        observations.presence(Presence::online("02:00:00:00:00:02", Some("192.168.37.10".into())));
+        assert_eq!(observations.device_at(at).as_deref(), Some("02:00:00:00:00:02"));
     }
 
     #[tokio::test]

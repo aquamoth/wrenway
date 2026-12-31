@@ -274,6 +274,16 @@ impl Engine {
                 self.read_if_restarted(&address);
             }
         }
+        if let Some(announced) = observation.announced {
+            let before = self.shown()?;
+            if self.store().record_announced(
+                &announced.hardware_address,
+                &announced.name,
+                announced.kind.map(Into::into),
+            )? {
+                changed.extend(before.changes(self.shown()?));
+            }
+        }
         if let Some(speed) = observation.port_speed {
             changed.extend(self.change_ports(|known| {
                 known.get_or_insert_with(Ports::default).speeds.insert(speed.port, speed);

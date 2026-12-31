@@ -8,7 +8,7 @@ FROM docker.io/library/debian:trixie@sha256:3cda3ca472ce45507a5109c6a3907093e24d
 # stand-in and for connections from clients, tcpdump for a pcap of each port, busybox for its DHCP
 # client (udhcpc), which clients ask for an address with, openssl for the MD5 a RADIUS packet is signed
 # with, and avahi-daemon with libnss-mdns, which a client looks router.local up with as a desktop Linux
-# does. Two more come with the shipped image, which needs them itself: radclient (freeradius-utils),
+# does, and avahi-utils, whose avahi-browse lists what is on the network. Two more come with the shipped image, which needs them itself: radclient (freeradius-utils),
 # which a switch asks the box's RADIUS server with, and iperf3, for the throughput of a client to and
 # from the fake internet.
 ARG PACKAGES
@@ -16,7 +16,7 @@ RUN apt-get update \
  && DEBIAN_FRONTEND=noninteractive apt-get upgrade -y --no-install-recommends \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES \
  && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends socat tcpdump busybox openssl \
-      avahi-daemon libnss-mdns \
+      avahi-daemon avahi-utils libnss-mdns \
  && rm -rf /var/lib/apt/lists/*
 
 # avahi-daemon is a client's, never the box's: it runs only in a client's namespaces, for one

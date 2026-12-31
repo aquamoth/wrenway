@@ -177,6 +177,16 @@ enum Command {
         #[arg(long, value_name = "HARDWARE_ADDRESS")]
         on: Option<String>,
     },
+    /// A device announces a name for itself on the network, and what it is, as a printer or a TV does over mDNS (#506).
+    Announce {
+        /// Its hardware address, such as 02:00:00:00:00:01.
+        hardware_address: String,
+        /// The name, such as "Kitchen printer".
+        name: String,
+        /// What it is, where it tells.
+        #[arg(long, value_enum)]
+        kind: Option<AnnouncedAs>,
+    },
     /// A device leaves the network: it is offline until it asks for an address again (`lease`). A
     /// switch, an access point or a printer (`snmp`) leaves as when it is unplugged: it stops
     /// answering SNMP too, until `snmp` starts it again.
@@ -650,6 +660,24 @@ enum Command {
     },
 }
 
+/// What a device announces it is.
+#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+enum AnnouncedAs {
+    Tv,
+    Speaker,
+    Printer,
+}
+
+impl From<AnnouncedAs> for wrenway_hal::AnnouncedKind {
+    fn from(kind: AnnouncedAs) -> Self {
+        match kind {
+            AnnouncedAs::Tv => Self::Tv,
+            AnnouncedAs::Speaker => Self::Speaker,
+            AnnouncedAs::Printer => Self::Printer,
+        }
+    }
+}
+
 /// What answers SNMP, by what it says of itself.
 /// The box's own radio (`run --radio`).
 #[derive(Debug, Clone, Copy, clap::ValueEnum)]
@@ -1117,6 +1145,14 @@ async fn run(cli: Cli) -> Result<(), String> {
             let present =
                 conn.leave(&hardware_address).await.map_err(|e| e.to_string())?.map_err(|e| format!("{e:?}"))?;
             println!("{}", serde_json::to_string_pretty(&present.presence).expect("JSON"));
+            Ok(())
+        }
+        Command::Announce { hardware_address, name, kind } => {
+            let mut conn = control::connect(&cli.control).await?;
+            conn.announce(&hardware_address, &name, kind.map(Into::into))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("{e:?}"))?;
             Ok(())
         }
         Command::Join { hardware_address } => {

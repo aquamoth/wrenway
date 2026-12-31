@@ -83,8 +83,12 @@ The few minutes in which a new device goes straight into one access group instea
 _Avoid_: group code or group password (the code has nothing of the group in it), pairing, invitation
 
 **Icon**:
-The picture a device or an access group shows wherever it appears, picked by a person from the icon pack bundled with the web UI (Tabler Icons), or an image of their own they uploaded, and kept by name in the item's spec. Without one, a device shows the logo of its likely operating system, or the icon for any device when there is none, and a built-in group its own.
+The picture a device or an access group shows wherever it appears, picked by a person from the icon pack bundled with the web UI (Tabler Icons), or an image of their own they uploaded, and kept by name in the item's spec. Without one, a device shows what it likely is, where it announces that, or the logo of its likely operating system, or the icon for any device when there is none, and a built-in group its own.
 _Avoid_: avatar, logo, emoji
+
+**Likely kind**:
+What a device likely is, by the services it announces on the network: a TV, a speaker or a printer. Observed, never set, and never shown as fact: it only picks a device's default icon.
+_Avoid_: type, category, device class
 
 **Likely operating system**:
 The appliance's best guess at the system a device runs, from what the device sent: its DHCP client's vendor class and the options it asked for, the name it gave for itself, and the browser someone signed in from on it. Observed, never set, and never shown as fact: it only picks a device's default icon.

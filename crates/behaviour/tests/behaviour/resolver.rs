@@ -1,7 +1,8 @@
 //! The resolver and the appliance's names, standing rules: a client on the LAN resolves names
 //! through the box, which forwards to the DNS servers the WAN lease names, and `router.home.arpa`
 //! and `wrenway.home.arpa` to the appliance, with nothing in `home.arpa` asked upstream;
-//! `router.local` and `wrenway.local` answer over mDNS on the LAN and never on the WAN; and the resolver keeps going through new DNS servers (with its
+//! `router.local` and `wrenway.local` answer over mDNS on the LAN and never on the WAN, and whoever browses the
+//! LAN finds the web UI; and the resolver keeps going through new DNS servers (with its
 //! cache), its own crash and a HAL restart, and so does `router.local`.
 
 use std::{
@@ -9,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use wrenway_behaviour::{Client, Core, EXAMPLE_AT, ISP_DNS, Testbed};
+use wrenway_behaviour::{Client, Core, EXAMPLE_AT, ISP_DNS, Listed, Testbed};
 use wrenway_hal::{Dhcp, Hal, UpstreamLease};
 
 use crate::networks::{LAN, lease_on, networks, no_lease_on};
@@ -29,6 +30,11 @@ async fn the_box() -> (Testbed, Core, Client, UpstreamLease) {
     core.apply_dhcp(Dhcp { ports: vec![2, 3], ..Dhcp::default() }).await.expect("the bridge follows the DHCP area");
     let lease = lease_on(&core, 1, 0).await;
     (bed, core, tablet, lease)
+}
+
+/// The box as a browser lists it, at its address `at`.
+pub(crate) fn the_web_ui(at: &str, port: u16) -> Listed {
+    Listed { name: "Wrenway".into(), host: "router.local".into(), address: at.into(), port }
 }
 
 /// Waits until the box answers names under `example.com` from the ISP's DNS server `n`, asking
@@ -101,6 +107,20 @@ async fn router_local_and_wrenway_local_answer_over_mdns_on_the_lan_and_nothing_
     assert_eq!(mdns_on_the_wan, Err("no answer from 224.0.0.251:5353 within 1 s".into()));
     assert_eq!(wrenway_local_on_the_wan, Err("no answer from 224.0.0.251:5353 within 1 s".into()));
     assert_eq!(dns_on_the_wan, Err(format!("no answer from {}:53 within 1 s", lease.address)));
+}
+
+#[tokio::test]
+async fn whoever_browses_the_lan_finds_the_web_ui_and_whoever_browses_the_wan_finds_nothing() {
+    let (bed, _core, tablet, _) = the_box().await;
+    let isp = bed.isp();
+    bed.record_searches(&isp).await;
+
+    for (kind, port) in [("_https._tcp", 443), ("_http._tcp", 80)] {
+        assert_eq!(bed.browse(&tablet, kind).await, [the_web_ui(LAN, port)], "{kind}");
+        assert_eq!(bed.browse(&isp, kind).await, [], "{kind} on the WAN");
+    }
+    let sent = bed.what_reached(&isp).await;
+    assert!(!sent.contains("Wrenway") && !sent.contains("router.local"), "{sent}");
 }
 
 #[tokio::test]

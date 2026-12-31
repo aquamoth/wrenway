@@ -3,8 +3,8 @@
 // too), so the icons a
 // household mostly uses draw at once, with no chunk to load. The build checks each is in the pack
 // (web/tabler.ts). Its imports name their files whole, since the build reads it too.
-import { DEVICE_ICON, LIKELY_DEVICE_ICONS, OS_ICONS } from '../devices/icon.ts'
+import { DEVICE_ICON, KIND_ICONS, LIKELY_DEVICE_ICONS, OS_ICONS } from '../devices/icon.ts'
 import { CONNECTION_ICONS, LIKELY_GROUP_ICONS, LOOK_ICONS } from '../groups/look.ts'
 import { tablerIcon, UPLOAD_ICON } from './name.ts'
 
-export const BUNDLED = [...new Set([DEVICE_ICON, ...Object.values(OS_ICONS), ...LOOK_ICONS, ...Object.values(CONNECTION_ICONS), ...LIKELY_DEVICE_ICONS, ...LIKELY_GROUP_ICONS, UPLOAD_ICON].map((name) => tablerIcon(name) ?? name))]
+export const BUNDLED = [...new Set([DEVICE_ICON, ...Object.values(OS_ICONS), ...Object.values(KIND_ICONS), ...LOOK_ICONS, ...Object.values(CONNECTION_ICONS), ...LIKELY_DEVICE_ICONS, ...LIKELY_GROUP_ICONS, UPLOAD_ICON].map((name) => tablerIcon(name) ?? name))]

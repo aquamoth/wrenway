@@ -53,7 +53,7 @@ function ReservedRow({ reserved, device }: { reserved: ReservedAddress; device?:
     <li>
       <button type="button" onClick={() => openSheet((sheet) => <ReservedAddressSheet id={reserved.id} {...sheet} />)} className="flex min-h-14 w-full items-center gap-3 py-2 text-left active:bg-slate-50">
         <span className="flex w-8 justify-center text-2xl text-slate-600" aria-hidden="true">
-          <DeviceIcon icon={device?.spec.icon} os={device?.status.likely_os} />
+          <DeviceIcon icon={device?.spec.icon} likely={device?.status} />
         </span>
         <span className="min-w-0 flex-1">
           <span className="block truncate font-medium">{nameOf(reserved, device)}</span>

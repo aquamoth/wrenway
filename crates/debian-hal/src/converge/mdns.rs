@@ -8,8 +8,9 @@
 
 use crate::{
     discovery::Group,
+    mdns::Held,
     readback::files::settings,
-    render::mdns::{CONFIG, UNIT, groups},
+    render::mdns::{CONFIG, UNIT, groups, unlisted},
     services,
 };
 
@@ -71,9 +72,9 @@ pub async fn drifted(config: &str) -> Result<Vec<String>, String> {
     Ok(differences)
 }
 
-/// The groups the file on disk names, none without one.
-pub fn groups_now() -> Result<Vec<Group>, String> {
-    Ok(on_disk()?.map(|text| groups(&text)).unwrap_or_default())
+/// The groups the file on disk names, and the subnets the box isn't listed for: none without one.
+pub fn groups_now() -> Result<(Vec<Group>, Vec<Held>), String> {
+    Ok(on_disk()?.map(|text| (groups(&text), unlisted(&text))).unwrap_or_default())
 }
 
 fn on_disk() -> Result<Option<String>, String> {
@@ -102,8 +103,8 @@ mod tests {
 
     #[test]
     fn its_first_file_is_written_and_it_is_started_and_a_new_one_only_written() {
-        let lan = config(&["lan".into()], &[]);
-        let vlans = config(&["lan".into(), "lan.10".into()], &[]);
+        let lan = config(&["lan".into()], &[], &[]);
+        let vlans = config(&["lan".into(), "lan.10".into()], &[], &[]);
 
         assert_eq!(plan(&lan, None, false), [Step::Write, Step::Start]);
         assert_eq!(plan(&lan, Some(&format!("# a note\n{lan}")), true), []);

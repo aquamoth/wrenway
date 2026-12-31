@@ -19,6 +19,25 @@ pub const IPERF: u16 = 5201;
 /// What the throughput script prints between two clients' results.
 const RESULTS_APART: &str = "--- next client ---";
 
+/// A service [`Testbed::browse`] lists, and where it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Listed {
+    pub name: String,
+    pub host: String,
+    pub address: String,
+    pub port: u16,
+}
+
+impl Listed {
+    /// A line of `avahi-browse --parsable`: `=;eth0;IPv4;Wrenway;_https._tcp;local;router.local;192.0.2.1;443;`
+    /// for one it resolved.
+    fn read(line: &str) -> Option<Listed> {
+        let fields: Vec<&str> = line.split(';').collect();
+        let ["=", _, _, name, _, _, host, address, port, ..] = fields[..] else { return None };
+        Some(Listed { name: name.into(), host: host.into(), address: address.into(), port: port.parse().ok()? })
+    }
+}
+
 impl Testbed {
     /// `client` pings `to` once (busybox's `ping`), and says whether an answer came within two
     /// seconds.
@@ -151,17 +170,69 @@ impl Testbed {
         }
     }
 
+    /// What `avahi-browse` lists on `from` of the services of type `kind` (`_https._tcp`), looking for as long
+    /// as it takes to have them all: an avahi-daemon of the client's own, with a system bus of its own, as in
+    /// [`Self::resolve_as_a_desktop`].
+    pub async fn browse(&self, from: &Client, kind: &str) -> Vec<Listed> {
+        let client = &from.name;
+        let out = self
+            .run(&format!(
+                "d=$(mktemp -d)\n\
+                 printf '[server]\\nhost-name={client}\\nuse-ipv4=yes\\nuse-ipv6=no\\nallow-interfaces=eth0\\n\
+                   [wide-area]\\nenable-wide-area=no\\n[publish]\\ndisable-publishing=yes\\n' > $d/avahi-daemon.conf\n\
+                 mkdir -p /run/avahi-daemon\n\
+                 cat > $d/browse <<'EOF'\n\
+                 mount -t tmpfs tmpfs /run/avahi-daemon\n\
+                 mount -t tmpfs tmpfs /run/dbus\n\
+                 dbus-daemon --system --nofork --nopidfile > $1/bus.log 2>&1 &\n\
+                 bus=$!\n\
+                 for i in $(seq 50); do [ -S /run/dbus/system_bus_socket ] && break; sleep 0.1; done\n\
+                 avahi-daemon --no-drop-root --no-chroot --no-rlimits -f $1/avahi-daemon.conf > $1/avahi.log 2>&1 &\n\
+                 avahi=$!\n\
+                 for i in $(seq 50); do grep -q 'Server startup complete' $1/avahi.log && break; sleep 0.1; done\n\
+                 timeout 10 avahi-browse --resolve --parsable --terminate $2 > $1/listed 2> $1/browse.log \
+                   || echo failed >> $1/listed\n\
+                 kill $avahi $bus; wait\n\
+                 EOF\n\
+                 nsenter --net=/run/netns/{client} unshare --mount sh $d/browse $d {kind}\n\
+                 cat $d/listed; grep -q failed $d/listed && cat $d/*.log\n\
+                 rm -r $d\n"
+            ))
+            .await;
+        assert!(!out.contains("failed"), "avahi-browse on {client}: {out}");
+        out.lines().filter_map(Listed::read).collect()
+    }
+
     /// `client` has a name of its own, `<its name>.local`, as a printer or a TV has: an avahi-daemon
     /// in its namespaces tells it and answers for it, until the testbed ends.
     pub async fn has_an_mdns_name(&self, client: &Client) {
+        self.answers_as(client, "").await;
+    }
+
+    /// `client` has the service `service` of type `kind` (`_ipp._tcp`), with the text `text`, as well as a
+    /// name of its own ([`Self::has_an_mdns_name`]): its avahi-daemon announces it.
+    pub async fn has_a_service(&self, client: &Client, service: &str, kind: &str, text: &str) {
+        self.answers_as(
+            client,
+            &format!(
+                "<service-group><name>{service}</name><service><type>{kind}</type><port>631</port>\
+                 <txt-record>{text}</txt-record></service></service-group>"
+            ),
+        )
+        .await;
+    }
+
+    /// `client` runs an avahi-daemon of its own, with the service file `service` unless that is empty.
+    async fn answers_as(&self, client: &Client, service: &str) {
         let name = &client.name;
         self.run(&format!(
             "d={TESTBED}/{name}.avahi\n\
-             mkdir -p $d /run/avahi-daemon\n\
+             mkdir -p $d/services /run/avahi-daemon /etc/avahi/services\n\
+             [ -z '{service}' ] || echo '{service}' > $d/services/one.service\n\
              printf '[server]\\nhost-name={name}\\nuse-ipv4=yes\\nuse-ipv6=no\\nallow-interfaces=eth0\\n\
                enable-dbus=no\\n[wide-area]\\nenable-wide-area=no\\n' > $d/avahi-daemon.conf\n\
              systemd-run --quiet --unit=avahi-{name} nsenter --net=/run/netns/{name} unshare --mount sh -c \
-               \"mount -t tmpfs tmpfs /run/avahi-daemon && \
+               \"mount -t tmpfs tmpfs /run/avahi-daemon && mount --bind $d/services /etc/avahi/services && \
                  exec avahi-daemon --no-drop-root --no-chroot --no-rlimits -f $d/avahi-daemon.conf > $d/log 2>&1\"\n\
              for i in $(seq 100); do grep -q 'Server startup complete' $d/log 2>/dev/null && exit 0; sleep 0.1; done\n\
              cat $d/log; exit 1\n"

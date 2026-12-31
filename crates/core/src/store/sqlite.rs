@@ -5,7 +5,7 @@ use wrenway_hal::Lease;
 
 use super::{HeardItem, KeptPlugin, Store, StoreError, Window, WindowAfter};
 use crate::{
-    observations::{SeenDevice, SeenInfrastructure, Told},
+    observations::{LikelyKind, SeenDevice, SeenInfrastructure, Told},
     resources::{Author, Revision, RevisionId, RevisionStatus, SpeedResult, Via},
     snmp::Found,
     state::{
@@ -38,6 +38,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/0020_plugin_filters.sql"),
     include_str!("migrations/0021_first_leased.sql"),
     include_str!("migrations/0022_waits_for_trust.sql"),
+    include_str!("migrations/0023_announced.sql"),
 ];
 
 /// The version of the store's schema this core knows: how many migrations it has. A store made by a
@@ -142,7 +143,8 @@ impl SqliteStore {
     /// or an access point's too.
     fn recorded_device(&self, id: i64) -> Result<SeenDevice, StoreError> {
         let sql = "SELECT id, ip_address, hostname, first_seen, last_seen, generation, vendor_class,
-                   parameter_request_list, user_agent, first_leased FROM seen_devices WHERE id = ?1";
+                   parameter_request_list, user_agent, first_leased, announced_name,
+                    announced_kind FROM seen_devices WHERE id = ?1";
         let row = self.db.query_row(sql, [id], seen_device_row)?;
         self.seen_device_from(row)
     }
@@ -153,7 +155,8 @@ impl SqliteStore {
     fn select_seen_devices(&self, filter: &str, params: impl rusqlite::Params) -> Result<Vec<SeenDevice>, StoreError> {
         let sql = format!(
             "SELECT id, ip_address, hostname, first_seen, last_seen, generation, vendor_class, parameter_request_list,
-                    user_agent, first_leased FROM seen_devices
+                    user_agent, first_leased, announced_name,
+                    announced_kind FROM seen_devices
              WHERE id NOT IN (
                  SELECT device_id FROM seen_hardware_addresses
                  WHERE hardware_address IN (SELECT hardware_address FROM seen_infrastructure)
@@ -335,13 +338,17 @@ fn requested(options: &[u8]) -> String {
 type SeenDeviceRow = (i64, Option<String>, Option<String>, String, String, u32, Told, Option<String>);
 
 /// A row of `seen_devices`, selected as its id, `ip_address`, `hostname`, `first_seen`, `last_seen`,
-/// `generation`, `vendor_class`, `parameter_request_list`, `user_agent` and `first_leased`.
+/// `generation`, `vendor_class`, `parameter_request_list`, `user_agent`, `first_leased`,
+/// `announced_name` and `announced_kind`.
 fn seen_device_row(r: &rusqlite::Row) -> rusqlite::Result<SeenDeviceRow> {
     let list: Option<String> = r.get(7)?;
+    let kind: Option<String> = r.get(11)?;
     let told = Told {
         vendor_class: r.get(6)?,
         parameter_request_list: list.iter().flat_map(|l| l.split(',')).filter_map(|code| code.parse().ok()).collect(),
         user_agent: r.get(8)?,
+        announced_name: r.get(10)?,
+        announced_kind: kind.as_deref().and_then(LikelyKind::parse),
     };
     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, told, r.get(9)?))
 }
@@ -619,6 +626,23 @@ impl Store for SqliteStore {
             let changed = store.db.execute(
                 "UPDATE seen_devices SET user_agent = ?2 WHERE id = ?1 AND user_agent IS NOT ?2",
                 params![device.0, user_agent],
+            )?;
+            Ok(changed > 0)
+        })
+    }
+
+    fn record_announced(
+        &mut self,
+        hardware_address: &str,
+        name: &str,
+        kind: Option<LikelyKind>,
+    ) -> Result<bool, StoreError> {
+        self.unsynced(|store| {
+            let changed = store.db.execute(
+                "UPDATE seen_devices SET announced_name = ?2, announced_kind = coalesce(?3, announced_kind)
+                 WHERE id IN (SELECT device_id FROM seen_hardware_addresses WHERE hardware_address = ?1)
+                 AND (announced_name IS NOT ?2 OR announced_kind IS NOT coalesce(?3, announced_kind))",
+                params![hardware_address.to_ascii_lowercase(), name, kind.map(LikelyKind::as_str)],
             )?;
             Ok(changed > 0)
         })
