@@ -4,6 +4,9 @@
 //!
 //! - **Iterator only:** Unbound forwards to the DNS servers the WAN lease named, and validates
 //!   nothing itself. With none named (no WAN, or no lease yet), it resolves from the root itself.
+//! - **A server that was silent is soon asked again:** by default Unbound leaves one that didn't answer
+//!   alone for up to 15 minutes, which would keep the home offline that long after an outage. It forgets
+//!   so after 10 seconds, about as often as the internet is checked.
 //! - **A normal listener** on the LAN address, which every client on the LAN may ask, and one on the
 //!   loopback for the box's own lookups and the plugins'. Nothing listens on the WAN side.
 //! - **`router.home.arpa`** and **`wrenway.home.arpa`** ([`NAMES`], #317) are the appliance, at
@@ -167,6 +170,8 @@ pub fn render(lan: Ipv4Addr, groups: &[(String, Ipv4Addr)], forwarders: &[Ipv4Ad
          \tip-freebind: yes\n\
          \thide-identity: yes\n\
          \thide-version: yes\n\
+         \t# A server that was silent, as in an outage, is asked again this many seconds later.\n\
+         \tinfra-host-ttl: 10\n\
          \t# The box's own lookups.\n\
          \tinterface: 127.0.0.1\n\
          \t# The LAN's: every client on it may ask. No access-control line covers the LAN, so each\n\
@@ -242,6 +247,7 @@ mod tests {
 
         let lines: Vec<&str> = unbound.config.lines().map(str::trim).collect();
         assert!(lines.contains(&"module-config: \"iterator\""), "{}", unbound.config);
+        assert!(lines.contains(&"infra-host-ttl: 10"), "a DNS server that was silent in an outage is soon asked again");
         let interfaces: Vec<&&str> = lines.iter().filter(|l| l.starts_with("interface:")).collect();
         assert_eq!(
             interfaces,
