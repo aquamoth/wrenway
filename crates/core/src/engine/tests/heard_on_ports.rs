@@ -209,3 +209,42 @@ async fn an_unnamed_unit_serving_dhcp_is_shown_as_a_router() {
     engine.observed(super::dhcp_servers::another_server(Some(SWITCH))).await.unwrap();
     assert_eq!(found_items(&engine)[0].spec.name, "Router 00:41");
 }
+
+/// The access point of the network in front of the box tells of itself on the internet port, as the
+/// home's do on theirs.
+#[tokio::test]
+async fn what_is_heard_on_the_internet_port_is_never_taken_in() {
+    let (engine, _, _) = hearing(vec![]).await;
+    engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
+    let bridge: Option<&[LldpCapability]> = Some(&[LldpCapability::Bridge, LldpCapability::AccessPoint]);
+
+    engine
+        .observed(lldp(&[neighbour(SWITCH, 1, Some("next-door"), bridge), neighbour(PHONE, 1, None, None)]))
+        .await
+        .unwrap();
+    engine.observed(tagged(1, 10, SWITCH)).await.unwrap();
+
+    assert_eq!(found_items(&engine), vec![]);
+    assert_eq!(engine.devices().unwrap(), vec![]);
+
+    // Its cable is moved to another port: now it is the home's.
+    engine.observed(lldp(&[neighbour(SWITCH, 2, Some("next-door"), bridge)])).await.unwrap();
+    assert_eq!(found_items(&engine).len(), 1);
+}
+
+#[tokio::test]
+async fn one_taken_in_before_its_port_was_the_internet_port_goes_again() {
+    let (engine, _, _) = hearing(vec![answering(65, 2, false, "GS1900")]).await;
+    hear(&engine, 65).await;
+    let upstairs = "02:00:00:00:00:4c";
+    engine
+        .observed(lldp(&[neighbour(SWITCH, 1, None, None), neighbour(upstairs, 1, Some("next-door"), None)]))
+        .await
+        .unwrap();
+    assert_eq!(found_items(&engine).len(), 2);
+
+    engine.observed(upstream(1, 0, Some(0), true)).await.unwrap();
+
+    let left: Vec<_> = found_items(&engine).into_iter().filter_map(|item| item.status.hardware_address).collect();
+    assert_eq!(left, [SWITCH], "one that answered at an address here stays");
+}

@@ -293,6 +293,8 @@ pub trait Store: Send {
         model: &str,
         name: Option<&str>,
     ) -> Result<bool, StoreError>;
+    /// Removes switch or access point `id`: it was never the home's. Its id isn't given to another.
+    fn remove_infrastructure(&mut self, id: &InfrastructureId) -> Result<(), StoreError>;
     /// Records switch or access point `id` as a new one, heard or found again at `at` once someone
     /// forgot it, as [`Store::record_device_anew`] records a device: the next generation of it, under
     /// the same id, with all it last answered, first found then.

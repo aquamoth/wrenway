@@ -394,6 +394,8 @@ impl Engine {
             })?);
             // Before Activate, a lease that landed in a subnet moves it.
             settled = self.pick_for_itself().map(|picked| changed.extend(picked));
+            // The internet port may be another now, and with it what is heard there is the home's or not.
+            changed.extend(self.heard_on_ports(&conn, &hal).await?);
         }
         // A phone in the picture: how long the cable has worked counts from now.
         let phones = self.ports().as_ref().is_some_and(|p| !p.phone_leases.is_empty());
