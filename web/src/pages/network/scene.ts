@@ -13,6 +13,7 @@
 // - **Badges.** A Wi-Fi device's signal and a slow cable's speed go on a free stretch of their line:
 //   from the item at its end outwards, the first spot where the badge covers no icon, disc, name or
 //   group mark and nothing covers it (`placeBadge`). Where there is none, it is left out.
+// - **What is on another level** of the home (`faded`, #519) is faint, its line too, which has no badge.
 // - **Labels.** A device's name and group mark show while it is drawn at half its size or more; a
 //   hub's name while it is the selected one or at 0.42 or more; the Internet's above 0.45.
 import { badged, lens, type Drawn, type Lens, type Placed, type Pt } from './layout'
@@ -131,8 +132,8 @@ export function placeBadge(from: Pt, to: Pt, half: { w: number; h: number }, kee
 /** A badge's half size at full size: the signal's (bars and dBm) a little wider than a speed's. */
 export const BADGE = { unknown: { w: 9, h: 9 }, signal: { w: 25, h: 9 }, speed: { w: 20, h: 9 } }
 
-export type HubDrawn = { placed: Placed; at: Drawn; shape: Shape; ifaces: Iface[]; selected: boolean; labels: boolean }
-export type DeviceDrawn = { placed: Placed; at: Drawn; labels: boolean }
+export type HubDrawn = { placed: Placed; at: Drawn; shape: Shape; ifaces: Iface[]; selected: boolean; labels: boolean; faded: boolean }
+export type DeviceDrawn = { placed: Placed; at: Drawn; labels: boolean; faded: boolean }
 /** A line to the item `key`, from its parent; `k` its size where it runs, `scale` at its end. */
 export type LineDrawn = { key: string; from: Pt; to: Pt; stroke: string; width: number; opacity: number; greyed: boolean; attach: Attach; k: number; scale: number }
 /** A badge on the line to the item `key`: its centre on screen and its size, and what it says. */
@@ -145,7 +146,7 @@ export type Scene = {
   lines: LineDrawn[]
   hubs: HubDrawn[]
   devices: DeviceDrawn[]
-  internet?: { placed: Placed; at: Drawn; labels: boolean }
+  internet?: DeviceDrawn
   /** By the key of the item at the line's end. */
   badges: Map<string, BadgeDrawn>
 }
@@ -160,9 +161,14 @@ export type SceneInput = {
   selected: string
   /** The quiet mark under an item's name, if any: a device's access group, or a group a switch or an access point is apart in. */
   mark: (node: Node) => Mark | undefined
+  /** The items on another level, by key. */
+  faded?: ReadonlySet<string>
 }
 
-export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
+/** How faint what is on another level is. */
+export const FADED = 0.3
+
+export function scene({ placed, at, view, selected, mark, faded = new Set() }: SceneInput): Scene {
   const list = [...placed.values()].filter((p) => at.has(p.node.key))
   const screen = new Map(list.map((p) => [p.node.key, lens(view, at.get(p.node.key)!)]))
   const shapes = new Map(list.map((p) => [p.node.key, shapeOf(p.node, !p.parent)]))
@@ -194,6 +200,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     return { x: s.x + Math.cos(a) * r * s.scale, y: s.y + Math.sin(a) * r * s.scale, scale: s.scale }
   }
 
+  const opacity = (p: Placed) => (p.node.kind === 'device' && !p.node.online ? 0.45 : 1) * (faded.has(p.node.key) ? FADED : 1)
   const lines: LineDrawn[] = []
   for (const p of list) {
     const parent = p.parent && placed.get(p.parent.key)
@@ -202,8 +209,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
     const from = end(parent, slotOf(a), screen.get(p.node.key)!)
     const to = end(p, a.uplink, screen.get(parent.node.key)!)
     const k = (from.scale + to.scale) / 2
-    const offline = p.node.kind === 'device' && !p.node.online
-    lines.push({ key: p.node.key, from, to, k, scale: to.scale, stroke: lineColour(a), width: Math.max(1, lineWidth(a) * k), opacity: offline ? 0.45 : 1, greyed: !!p.node.dim, attach: a })
+    lines.push({ key: p.node.key, from, to, k, scale: to.scale, stroke: lineColour(a), width: Math.max(1, lineWidth(a) * k), opacity: opacity(p), greyed: !!p.node.dim, attach: a })
     // A device's lines from its other places (#256).
     for (const e of p.node.elsewhere ?? []) {
       const there = placed.get(e.parent.key)
@@ -211,7 +217,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
       const eFrom = end(there, e.attach.port, screen.get(p.node.key)!)
       const eTo = end(p, undefined, screen.get(there.node.key)!)
       const ek = (eFrom.scale + eTo.scale) / 2
-      lines.push({ key: elsewhereKey(p.node, e.parent), from: eFrom, to: eTo, k: ek, scale: eTo.scale, stroke: lineColour(e.attach), width: Math.max(1, lineWidth(e.attach) * ek), opacity: offline ? 0.45 : 1, greyed: !!e.cut, attach: e.attach })
+      lines.push({ key: elsewhereKey(p.node, e.parent), from: eFrom, to: eTo, k: ek, scale: eTo.scale, stroke: lineColour(e.attach), width: Math.max(1, lineWidth(e.attach) * ek), opacity: opacity(p), greyed: !!e.cut, attach: e.attach })
     }
   }
 
@@ -226,11 +232,11 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
       const usb = new Set([p.node.internet?.usb, ...p.node.children.map((c) => c.usb)])
       const ifaces = r === undefined ? [] : [...(angles.get(p.node.key) ?? [])].map(([port, a]) => ({ port, usb: usb.has(port), x: Math.cos(a) * r, y: Math.sin(a) * r, attention: portAttention(port), down: down(port) }))
       const isSelected = p.node.key === selected
-      return { placed: p, at: s, shape, ifaces, selected: isSelected, labels: isSelected || s.scale >= 0.42 }
+      return { placed: p, at: s, shape, ifaces, selected: isSelected, labels: isSelected || s.scale >= 0.42, faded: faded.has(p.node.key) }
     })
-  const devices: DeviceDrawn[] = list.filter((p) => p.node.kind === 'device' || p.node.kind === 'phone').map((p) => ({ placed: p, at: screen.get(p.node.key)!, labels: screen.get(p.node.key)!.scale >= 0.5 }))
+  const devices: DeviceDrawn[] = list.filter((p) => p.node.kind === 'device' || p.node.kind === 'phone').map((p) => ({ placed: p, at: screen.get(p.node.key)!, labels: screen.get(p.node.key)!.scale >= 0.5, faded: faded.has(p.node.key) }))
   const internetPlaced = list.find((p) => p.node.kind === 'internet')
-  const internet = internetPlaced && { placed: internetPlaced, at: screen.get(internetPlaced.node.key)!, labels: screen.get(internetPlaced.node.key)!.scale > 0.45 }
+  const internet = internetPlaced && { placed: internetPlaced, at: screen.get(internetPlaced.node.key)!, labels: screen.get(internetPlaced.node.key)!.scale > 0.45, faded: faded.has(internetPlaced.node.key) }
 
   // Everything a badge must keep off, on screen: every icon, disc, name and group mark.
   const keepOff: Obstacle[] = []
@@ -248,7 +254,7 @@ export function scene({ placed, at, view, selected, mark }: SceneInput): Scene {
   }
   const badges = new Map<string, BadgeDrawn>()
   for (const l of lines) {
-    if (!badged(l.attach) || l.scale < 0.5) continue
+    if (!badged(l.attach) || l.scale < 0.5 || faded.has(l.key.split('@')[0])) continue
     const signal = l.attach.wifi ? l.attach.signal : undefined
     const speed = signal === undefined ? l.attach.speed : undefined
     const k = Math.min(1, l.k)

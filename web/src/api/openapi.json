@@ -9000,7 +9000,8 @@
           "x",
           "y",
           "width",
-          "turns"
+          "turns",
+          "level"
         ],
         "properties": {
           "id": {
@@ -9011,6 +9012,13 @@
           "image": {
             "type": "string",
             "description": "Its image: the hash that `POST /floor-plans/images` answered."
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Which floor of the home it is of: 0 is the ground floor, 1 the one above it, -1 the basement, from\n-99 to 99 (#519). Several plans can be on one. Plans on different levels lie over each other on the\nmap, so that a point of it is right above the same point on the level below.",
+            "maximum": 99,
+            "minimum": -99
           },
           "turns": {
             "type": "integer",

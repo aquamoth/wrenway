@@ -1,6 +1,6 @@
 // The home's floor plans behind the network map (#419): the owner taps Arrange, adds an image, and
 // moves, turns, resizes and removes it; drags items to where they are; and saves it all with Done or
-// drops it with Cancel. What is placed on a plan stays on the same spot of it, on every screen, also as
+// drops it with Cancel. Each plan is on a level of the home, lined up with the one below (#519). What is placed on a plan stays on the same spot of it, on every screen, also as
 // the focus bends the map. The images are made here, never a real home's. How places are worked out is
 // the unit tests' (src/pages/network/plans.test.ts, layout.test.ts), what the appliance takes and keeps
 // the core's API tests' (crates/core/tests/api/floor_plans.rs).
@@ -256,6 +256,63 @@ test('a removed floor plan gives its items back, Unplace gives back one, and Can
   const left = await places()
   expect(left.plans).toHaveLength(1)
   expect(left.places).toEqual([])
+})
+
+test('a floor is lined up with a trace of the one towards the ground, and the map shows one level at a time', async ({ testbed }) => {
+  await home(testbed)
+  const page = await networkTab(testbed)
+  const level = page.getByRole('group', { name: 'Level' })
+  const on = (text: string) => expect(level.getByRole('status')).toHaveText(text)
+  const trace = (n: number) => expect(page.locator('canvas')).toHaveAttribute('data-trace', String(n))
+  const faint = async (name: string) => Number(await device(page, name).evaluate((el) => getComputedStyle(el.parentElement!).opacity)) < 1
+  await expect(level).toHaveCount(0)
+  await button(page, 'Arrange').click()
+  await on('Ground')
+  await addPlan(page)
+  await trace(0)
+  await drag(page, await icon(page, 'desktop'), await mark(page))
+
+  // Two up, past a floor with no plan: lined up with the ground floor, right over it.
+  await button(page, 'Up').click()
+  await button(page, 'Up').click()
+  await on('2')
+  await expect(plan(page)).toHaveCount(0)
+  await trace(1)
+  expect(await faint('desktop')).toBe(true)
+  await addPlan(page)
+  await drawn(page, 1)
+  await trace(1)
+  const above = await plan(page).getAttribute('points')
+  for (const way of ['Down', 'Down']) await button(page, way).click()
+  await on('Ground')
+  expect(await plan(page).getAttribute('points')).toBe(above)
+  for (const way of ['Up', 'Up']) await button(page, way).click()
+  // What is on the ground floor isn't taken hold of from here; what isn't placed can be.
+  const still = await icon(page, 'desktop')
+  await drag(page, await icon(page, 'laptop'), await mark(page))
+  expect(Math.hypot((await icon(page, 'laptop')).x - still.x, (await icon(page, 'laptop')).y - still.y)).toBeLessThan(2)
+  await button(page, 'Down').click()
+  await on('1')
+  await trace(1)
+  await button(page, 'Done').click()
+  await expect(button(page, 'Arrange')).toBeVisible()
+
+  const { spec } = (await testbed.get('/api/v1/floor-plans')).body as { spec: { plans: { level: number }[]; places: { plan: string | null }[] } }
+  expect(spec.plans.map((p) => p.level)).toEqual([0, 2])
+  expect(spec.places.map((p) => p.plan)).toEqual(['plan-1', 'plan-2'])
+
+  // The map goes past the floor with no plan, and nothing moves as it does.
+  await page.reload()
+  await drawn(page, 1)
+  await on('Ground')
+  expect([await faint('desktop'), await faint('laptop')]).toEqual([false, true])
+  const before = await icon(page, 'desktop')
+  await button(page, 'Up').click()
+  await on('2')
+  await expect(button(page, 'Up')).toBeDisabled()
+  expect([await faint('desktop'), await faint('laptop')]).toEqual([true, false])
+  const after = await icon(page, 'desktop')
+  expect(Math.hypot(after.x - before.x, after.y - before.y)).toBeLessThan(1)
 })
 
 test('an image the appliance doesn’t take is refused in its words', async ({ testbed }) => {

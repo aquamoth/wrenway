@@ -6,16 +6,19 @@
 // part of its image's width and height, so it goes along when the plan is moved, resized or turned; one
 // placed beside every plan is at a point of the map itself. An item that isn't placed sits by what it
 // hangs off (layout.ts).
+//
+// Each plan is on a level (#519), 0 the ground floor, and one level is looked at at a time (level.ts).
+// The levels lie over each other on the map, lined up: a point of it is right above the same one below.
 import type { Schemas } from '../../api/client'
-import type { Pt } from './layout'
+import type { Placed, Pt } from './layout'
 import type { Node } from './tree'
 
 export type FloorPlans = Schemas['FloorPlans']
 type Plan = Schemas['FloorPlan']
 type Item = Schemas['PlacedItem']
 
-/** A plan as it lies on the map: its middle, and its image's size there before it is turned. */
-export type Laid = { id: string; image: string; x: number; y: number; w: number; h: number; turns: number }
+/** A plan as it lies on the map: its middle, its image's size there before it is turned, and its level. */
+export type Laid = { id: string; image: string; x: number; y: number; w: number; h: number; turns: number; level: number }
 
 /** The longer side of a plan as it is added, on the map: as much as the focus shows well at once on a phone. */
 const ADDED = 600
@@ -35,10 +38,38 @@ const keyOfItem = (item: Item) => (item.kind === 'internet' ? 'internet' : item.
 
 /** The plans, each over those before it. One whose image the appliance lost is left out. */
 export function laid({ spec, status }: FloorPlans): Laid[] {
-  return spec.plans.flatMap(({ id, image, x, y, width, turns }) => {
+  return spec.plans.flatMap(({ id, image, x, y, width, turns, level }) => {
     const size = status.images.find((i) => i.id === image)
-    return size ? [{ id, image, x, y, w: width, h: (width * size.height) / size.width, turns }] : []
+    return size ? [{ id, image, x, y, w: width, h: (width * size.height) / size.width, turns, level }] : []
   })
+}
+
+/** The levels there is a plan on, from the lowest. */
+export const levelsOf = ({ spec }: FloorPlans) => [...new Set(spec.plans.map((p) => p.level))].sort((a, b) => a - b)
+
+/** The level that is shown where only those with a plan are: the one wanted, or the nearest to it, towards the ground where two are. */
+export const nearestLevel = (levels: number[], wanted: number) => [...levels].sort((a, b) => Math.abs(a - wanted) - Math.abs(b - wanted) || Math.abs(a) - Math.abs(b))[0] ?? 0
+
+/** What a level is lined up with: the plans of the nearest one towards the ground that has any. The ground floor has none. */
+export function traceOf(plans: Laid[], level: number): Laid[] {
+  const towards = plans.map((p) => p.level).filter((l) => (level > 0 ? l >= 0 && l < level : l <= 0 && l > level))
+  const nearest = level > 0 ? Math.max(...towards) : Math.min(...towards)
+  return plans.filter((p) => p.level === nearest)
+}
+
+/** The items placed on a plan of another level, by key. */
+export function placedElsewhere({ spec }: FloorPlans, level: number): Set<string> {
+  const levels = new Map(spec.plans.map((p) => [p.id, p.level]))
+  return new Set(spec.places.filter((p) => p.plan != null && levels.get(p.plan) !== level).map((p) => keyOfItem(p.item)))
+}
+
+/** The same, with what sits by them: an item that isn't placed is where what it hangs off is. */
+export function elsewhere(floorPlans: FloorPlans, placed: Map<string, Placed>, level: number): Set<string> {
+  const own = new Set(floorPlans.spec.places.map((p) => keyOfItem(p.item)))
+  const away = placedElsewhere(floorPlans, level)
+  // What an item hangs off comes before it.
+  for (const [key, { parent }] of placed) if (parent && !own.has(key) && away.has(parent.key)) away.add(key)
+  return away
 }
 
 /** `p` turned about 0,0, a quarter clockwise `turns` times. */
@@ -84,9 +115,9 @@ export function planAt(plans: Laid[], at: Pt): { id: string; part: Pt } | undefi
   return parts.reverse().find(({ part }) => part.x >= 0 && part.x <= 1 && part.y >= 0 && part.y <= 1)
 }
 
-/** An item is placed at a point of the map: on the topmost plan there, or beside them all. */
-export function put(plans: FloorPlans, node: Pick<Node, 'kind' | 'id' | 'key'>, at: Pt): FloorPlans {
-  const on = planAt(laid(plans), at)
+/** An item is placed at a point of the map: on the topmost plan there on the level, or beside them all. */
+export function put(plans: FloorPlans, node: Pick<Node, 'kind' | 'id' | 'key'>, at: Pt, level: number): FloorPlans {
+  const on = planAt(laid(plans).filter((p) => p.level === level), at)
   const place = { item: itemOf(node), plan: on?.id ?? null, ...(on?.part ?? { x: at.x, y: at.y }) }
   return withSpec(plans, { places: [...plans.spec.places.filter((p) => keyOfItem(p.item) !== node.key), place] })
 }
@@ -133,12 +164,20 @@ export function resizePlan(plans: FloorPlans, id: string, corner: number, to: Pt
 /** A plan is taken away, and the items on it are placed no longer. */
 export const removePlan = (plans: FloorPlans, id: string) => withSpec(plans, { plans: plans.spec.plans.filter((p) => p.id !== id), places: plans.spec.places.filter((p) => p.plan !== id) })
 
-/** A plan is added for an image: the first round 0,0, where the router starts, any other right of those there. */
-export function addPlan(plans: FloorPlans, id: string, image: Schemas['FloorPlanImage']): FloorPlans {
+/**
+ * A plan is added for an image on a level: the first round 0,0, where the router starts, any other right of
+ * those there; the first of a level right over what it is lined up with, as wide on the map.
+ */
+export function addPlan(plans: FloorPlans, id: string, image: Schemas['FloorPlanImage'], level: number): FloorPlans {
+  const all = laid(plans)
+  const on = all.filter((p) => p.level === level)
+  const under = on.length ? undefined : traceOf(all, level)[0]
+  const status = { ...plans.status, images: [...plans.status.images.filter((i) => i.id !== image.id), image] }
+  const added = (plan: Pick<Plan, 'x' | 'y' | 'width'>) => ({ ...withSpec(plans, { plans: [...plans.spec.plans, { id, image: image.id, ...plan, turns: 0, level }] }), status })
+  if (under) return added({ x: under.x, y: under.y, width: under.turns % 2 ? under.h : under.w })
   const width = image.width >= image.height ? ADDED : (ADDED * image.width) / image.height
-  const there = laid(plans).flatMap(corners)
+  const there = on.flatMap(corners)
   const x = there.length ? Math.max(...there.map((p) => p.x)) + GAP + width / 2 : 0
   const y = there.length ? (Math.min(...there.map((p) => p.y)) + Math.max(...there.map((p) => p.y))) / 2 : 0
-  const status = { ...plans.status, images: [...plans.status.images.filter((i) => i.id !== image.id), image] }
-  return { ...withSpec(plans, { plans: [...plans.spec.plans, { id, image: image.id, x, y, width, turns: 0 }] }), status }
+  return added({ x, y, width })
 }

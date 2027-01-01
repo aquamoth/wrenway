@@ -230,6 +230,8 @@ Tests: `crates/core/src/sites/tests.rs`, `crates/core/tests/api/sites.rs`, `web/
 
 **In the web UI** (`web/src/pages/network/`): `plans.ts` is all the arithmetic, `layout.ts` puts placed items at their places and fans the rest round what they hang off, and `ArrangeMap.tsx` changes a draft (`arranging.ts`) that Done saves. `PlanCanvas.tsx` draws the plans with WebGL, on a canvas under the map: its shader is `lens` in `layout.ts` the other way round, so **a change to `lens` is a change to the shader too**; `web/e2e/floor-plans.spec.ts` looks at the screen to see that an item stays on its spot. A browser with no WebGL says so instead of the plans. With the fisheye off (`fisheye.ts`, #477) the map is as flat as while arranging: `fit` is the view it opens with, and `spacing` decides how large its items stay when it is zoomed out.
 
+**Levels** (#519): a plan has a `level`, and the plans of every level lie in the same map coordinates, so that lining them up is all there is to knowing what is above what. `level.ts` holds the one looked at and `LevelPicker.tsx` steps between them. `traceOf` in `plans.ts` picks what a level is lined up with, which the plan shader draws in one light colour. An item has no level of its own: it has its plan's, and one placed beside every plan is on them all.
+
 ## Wi-Fi coverage
 
 (issue #421; `crates/core/src/measuring.rs` and `engine/measuring.rs`, `floor_plans/`; the API in [`docs/design/rest-api.md`](../design/rest-api.md), "Floor plans".) Someone walks through the home with a phone and taps the floor plan where they stand; the router asks the phone, through the access points, which of them it hears.
@@ -245,7 +247,7 @@ Tests: `crates/core/src/sites/tests.rs`, `crates/core/tests/api/sites.rs`, `web/
 
 **A place is done** after 5 seconds once the phone told what it heard there. One that hasn't told waits up to 10 seconds, or 30 if it told something earlier on the walk; then what the access point heard of the phone is kept, marked `heard_by: access_point`, and the other access points aren't measured there. A phone that hears a radio nobody knows while an access point is still being signed in to waits for that too, since it may be that one's. A place left before it is done isn't kept. A phone that never tells so still gives a heatmap of each access point it is on. A place within a fiftieth of the plan of an older one (`SAME_PLACE`) takes its place. No more than that: one just inside an outer wall and one just outside are two, and what tells most of the wall. A walk months later therefore adds to the older one; Start over is for a fresh map.
 
-**The rest of the plan is a guess** (`guessed` in `web/src/pages/network/coverage.ts`), made for each access point and band by itself. Where the access point is placed on the plan, its signal is taken to fall with the distance from there, as fast as the places measured say; near each place it is drawn to what was measured. Where it isn't placed on that plan, the guess goes by the places alone. Best is the strongest guess at each point. The guess knows nothing of the walls, except by what was measured behind them.
+**The rest of the plan is a guess** (`guessed` in `web/src/pages/network/coverage.ts`), made for each access point and band by itself. Where the access point is placed on a plan, its signal is taken to fall with the distance from there, as fast as the places measured say; near each place it is drawn to what was measured. Where it isn't placed on any, the guess goes by the places alone. The plans of every level count (#519): an access point is as far off as it is across the map and the levels between, and each level between costs some signal, 12 dB until the places measured say otherwise. Best is the strongest guess at each point. The guess knows nothing of the walls, except by what was measured behind them.
 
 What it takes for granted before anything is measured (`PRIOR`) was tuned on made-up homes: random rooms, walls of 3 to 9 dB, and a phone that is off by 2 dB. The typical error on 250 others, in dB, away from the places measured:
 
@@ -255,7 +257,14 @@ What it takes for granted before anything is measured (`PRIOR`) was tuned on mad
 | The guess, access point not placed | 10.7 | 8.7 | 6.6 | 5.1 | 4.2 |
 | The guess, access point placed | 6.2 | 5.6 | 5.1 | 4.4 | 3.9 |
 
-No real home has been compared yet: a walk of 30 places or more would do it, by guessing each from the others.
+What another level's places are worth, on 150 made-up homes of two floors, with a floor between that costs 8 to 25 dB, the access point downstairs and six places measured there. The typical error upstairs, in dB:
+
+| Places measured upstairs | 0 | 1 | 3 | 6 |
+| --- | --- | --- | --- | --- |
+| By those upstairs alone | none | 7.9 | 5.4 | 4.3 |
+| By both floors | 8.2 | 5.4 | 4.4 | 3.5 |
+
+The guess downstairs is as good as without them. No real home has been compared yet: a walk of 30 places or more would do it, by guessing each from the others.
 
 **In the web UI** (`web/src/pages/network/`): `coverage.ts` is the arithmetic, from signals to pixels, the guess below included. `PlanCanvas.tsx` draws it with the plan's own shader, multiplied, so that the walls show. `Coverage.tsx` is the map with its card, `MeasuringScreen.tsx` what fills the screen while a place is measured, and `useMeasuring.ts` the requests while someone measures.
 

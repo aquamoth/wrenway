@@ -39,6 +39,12 @@ pub struct FloorPlan {
     /// How many quarter turns clockwise it is turned, 0 to 3.
     #[schema(maximum = 3)]
     pub turns: u8,
+    /// Which floor of the home it is of: 0 is the ground floor, 1 the one above it, -1 the basement, from
+    /// -99 to 99 (#519). Several plans can be on one. Plans on different levels lie over each other on the
+    /// map, so that a point of it is right above the same point on the level below.
+    #[serde(default)]
+    #[schema(required = true, minimum = -99, maximum = 99)]
+    pub level: i32,
 }
 
 /// Where an item is placed.

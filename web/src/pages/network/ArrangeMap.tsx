@@ -7,6 +7,10 @@
 // moves the map until then; picked, it has a handle on each corner, which resizes it. Two fingers pinch
 // and move the map; the wheel moves it, and zooms with Ctrl. The arrow keys move what is picked. The
 // view fits everything until the owner first touches it, and again when a plan is added.
+//
+// One level of the home is arranged at a time (#519): its plans, lined up with a trace of the level nearest
+// towards the ground that has any. What is placed on another level is faint and can't be taken hold of; an
+// item that isn't placed can be, on any level.
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
 import { api, FILE_REQUEST } from '../../api/client'
 import { write } from '../../api/write'
@@ -17,9 +21,10 @@ import { Spinner } from '../../ui/Spinner'
 import { arrange } from './arranging'
 import { SELECTED, type Reach } from './art'
 import { fit, layout, lens, type Placed, type Pt } from './layout'
+import { PICKER_ROOM } from './level'
 import { MapDrawing } from './MapDrawing'
 import { PlanCanvas } from './PlanCanvas'
-import { addPlan, corners, laid, movePlan, put, removePlan, resizePlan, spots, turnPlan, unplace, type FloorPlans } from './plans'
+import { addPlan, corners, laid, movePlan, placedElsewhere, put, removePlan, resizePlan, spots, traceOf, turnPlan, unplace, type FloorPlans } from './plans'
 import { scene, type Mark } from './scene'
 import type { Node } from './tree'
 import { useSize } from './useSize'
@@ -36,10 +41,12 @@ const ARROWS: Record<string, Pt> = { ArrowLeft: { x: -1, y: 0 }, ArrowRight: { x
 
 const clampZoom = (z: number) => Math.min(4, Math.max(0.02, z))
 
-export function ArrangeMap({ root, draft, reach, internet, mark }: {
+export function ArrangeMap({ root, draft, level, reach, internet, mark }: {
   root: Node
   /** The arrangement as it is so far. */
   draft: FloorPlans
+  /** The level that is arranged. */
+  level: number
   reach: (node: Node) => Reach
   internet: Reach
   mark: (node: Node) => Mark | undefined
@@ -50,14 +57,21 @@ export function ArrangeMap({ root, draft, reach, internet, mark }: {
   const [picked, setPicked] = useState<Thing>()
   const [removing, setRemoving] = useState<string>()
 
-  const plans = laid(draft)
+  const [wasOn, setWasOn] = useState(level)
+  if (level !== wasOn) {
+    setWasOn(level)
+    setPicked(undefined)
+  }
+
+  const all = laid(draft)
+  const plans = all.filter((p) => p.level === level)
   const placed = layout(root, 0, spots(draft))
-  const { centre, zoom } = camera ?? fit([...placed.values()], plans.flatMap(corners), size, BUTTONS)
+  const { centre, zoom } = camera ?? fit([...placed.values()], all.flatMap(corners), size, BUTTONS, PICKER_ROOM)
   const view = { ...size, centre, zoom, flat: true }
 
-  const live = useRef({ camera: { centre, zoom }, placed, plans })
+  const live = useRef({ camera: { centre, zoom }, placed, plans, level })
   useEffect(() => {
-    live.current = { camera: { centre, zoom }, placed, plans }
+    live.current = { camera: { centre, zoom }, placed, plans, level }
   })
 
   /** Puts a thing at a point of the map; a corner of a plan resizes it. */
@@ -66,7 +80,7 @@ export function ArrangeMap({ root, draft, reach, internet, mark }: {
       if (!d) return d
       if ('item' in thing) {
         const node = live.current.placed.get(thing.item)?.node
-        return node ? put(d, node, to) : d
+        return node ? put(d, node, to, live.current.level) : d
       }
       return thing.corner === undefined ? movePlan(d, thing.plan, to) : resizePlan(d, thing.plan, thing.corner, to)
     })
@@ -174,14 +188,14 @@ export function ArrangeMap({ root, draft, reach, internet, mark }: {
     arrange((d) => {
       if (!d) return d
       for (let n = 1; !id || d.spec.plans.some((p) => p.id === id); n++) id = `plan-${n}`
-      return addPlan(d, id, image)
+      return addPlan(d, id, image, level)
     })
     setCamera(undefined)
     setPicked({ plan: id })
   }
 
   const screen = (p: Pt) => lens(view, p)
-  const s = size.w > 0 ? scene({ placed, at: placed, view, selected: pickedItem ?? '', mark }) : undefined
+  const s = size.w > 0 ? scene({ placed, at: placed, view, selected: pickedItem ?? '', mark, faded: placedElsewhere(draft, level) }) : undefined
   return (
     <>
       <div
@@ -194,7 +208,7 @@ export function ArrangeMap({ root, draft, reach, internet, mark }: {
         onKeyDown={onKeyDown}
         onClick={(e) => (e.target as Element).tagName === 'svg' && tap(() => setPicked(undefined))}
       >
-        {s && <PlanCanvas plans={plans} view={view} />}
+        {s && <PlanCanvas plans={plans} trace={traceOf(all, level)} view={view} />}
         {s && (
           <MapDrawing
             scene={s}

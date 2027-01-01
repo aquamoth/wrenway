@@ -17,7 +17,7 @@ fn upload(width: u32, height: u32, format: ImageFormat) -> Vec<u8> {
 }
 
 fn plan(id: &str, image: &Image) -> FloorPlan {
-    FloorPlan { id: id.into(), image: image.about.id.clone(), x: 0.0, y: 0.0, width: 1000.0, turns: 0 }
+    FloorPlan { id: id.into(), image: image.about.id.clone(), x: 0.0, y: 0.0, width: 1000.0, turns: 0, level: 0 }
 }
 
 fn plans(plans: Vec<FloorPlan>) -> FloorPlansSpecPatch {
@@ -135,6 +135,7 @@ fn what_cannot_be_drawn_is_refused_and_changes_nothing() {
         FloorPlan { id: "".into(), ..ground.clone() },
         FloorPlan { id: "a b".into(), ..ground.clone() },
         FloorPlan { turns: 4, ..ground.clone() },
+        FloorPlan { level: 100, ..ground.clone() },
         FloorPlan { width: 0.0, ..ground.clone() },
         FloorPlan { x: f64::NAN, ..ground.clone() },
     ] {
@@ -260,4 +261,10 @@ fn what_was_measured_of_an_access_point_that_moved_goes_and_the_rest_stays() {
     assert!(new);
     let left: Vec<_> = now.status.measurements.iter().map(|m| (m.spot.x, m.signals.clone())).collect();
     assert_eq!(left, [(0.2, both.signals[1..].to_vec())], "a place that says nothing any more goes too");
+}
+
+#[test]
+fn a_plan_kept_before_there_were_levels_is_on_the_ground_floor() {
+    let kept = r#"{"id":"ground","image":"","x":0.0,"y":0.0,"width":1000.0,"turns":0}"#;
+    assert_eq!(serde_json::from_str::<FloorPlan>(kept).unwrap().level, 0);
 }

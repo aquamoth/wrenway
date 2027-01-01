@@ -20,6 +20,8 @@
 // ArrangeMap.tsx), the plans are bent by the focus as the items are (PlanCanvas.tsx), and the map stays
 // where it is let go.
 //
+// Where the plans are on several levels (#519), those of one (`level`) are drawn, and what is on another is faint.
+//
 // With the fisheye off (`flat`, #477) the map is an ordinary flat one: it opens showing everything, stays
 // where it is let go, and zooms about the pointer, or the fingers.
 //
@@ -33,9 +35,10 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { Reach } from './art'
 import type { Heat } from './coverage'
 import { fit, layout, lens, spacing, type Placed, type Pt } from './layout'
+import { PICKER_ROOM } from './level'
 import { MapDrawing } from './MapDrawing'
 import { PlanCanvas } from './PlanCanvas'
-import { arranged, corners, laid, spots, type FloorPlans } from './plans'
+import { arranged, corners, elsewhere, laid, spots, type FloorPlans } from './plans'
 import { scene, type Mark } from './scene'
 import { isHub } from './shapes'
 import type { Node } from './tree'
@@ -74,6 +77,8 @@ export type NetworkMapProps = {
   focus?: { key: string }
   /** The home's floor plans, and where the owner placed items on them (#419). */
   floorPlans?: FloorPlans
+  /** The level whose plans are drawn. */
+  level?: number
   /** Without the fisheye (#477). */
   flat?: boolean
   cover?: Cover
@@ -91,7 +96,7 @@ type Camera = { offset: Pt; zoom: number }
 /** An offset zoomed from `z` to `next` about a point of the screen, `at` from its middle: what is there stays there. */
 const about = (offset: Pt, at: Pt, z: number, next: number): Pt => ({ x: offset.x + at.x / z - at.x / next, y: offset.y + at.y / z - at.y / next })
 
-export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, floorPlans, flat = false, tapOpens, ticks, cover }: NetworkMapProps) {
+export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen, focus, floorPlans, level = 0, flat = false, tapOpens, ticks, cover }: NetworkMapProps) {
   const box = useRef<HTMLDivElement>(null)
   const size = useSize(box)
   // On a wide screen the router's biggest spoke runs sideways, on a tall one down, and things are drawn a little larger.
@@ -105,8 +110,10 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   const pos = useTweened(target)
   const foot = cover?.foot ?? 0
   // The flat map's view of everything: where it opens, and as far as it zooms out where that is further.
-  const whole = useMemo(() => fit([...target.values()], plans.flatMap(corners), size, foot), [target, plans, size, foot])
-  const apart = useMemo(() => spacing([...target.values()]), [target])
+  const whole = useMemo(() => fit([...target.values()], plans.flatMap(corners), size, foot, plans.some((p) => p.level !== plans[0].level) ? PICKER_ROOM : 0), [target, plans, size, foot])
+  const shown = useMemo(() => plans.filter((p) => p.level === level), [plans, level])
+  const faded = useMemo(() => (own ? elsewhere(own, target, level) : undefined), [own, target, level])
+  const apart = useMemo(() => spacing([...target.values()].filter((p) => !faded?.has(p.node.key))), [target, faded])
   const out = Math.min(own ? OUT.plans : OUT.plain, flat ? whole.zoom / base : Infinity)
 
   // The camera: the selected hub, how far the view is off it, and the zoom; none until it is first moved,
@@ -276,7 +283,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     go(p.node.key)
   }
 
-  const s = size.w > 0 ? scene({ placed: target, at: pos, view, selected: cover ? (cover.chosen ?? '') : selected, mark }) : undefined
+  const s = size.w > 0 ? scene({ placed: target, at: pos, view, selected: cover ? (cover.chosen ?? '') : selected, mark, faded }) : undefined
 
   const onTap = cover?.onTap
   return (
@@ -292,7 +299,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerUp}
     >
-      {s && plans.length > 0 && <PlanCanvas plans={plans} view={view} heat={cover?.heat} />}
+      {s && plans.length > 0 && <PlanCanvas plans={shown} view={view} heat={cover?.heat} />}
       {s && (
         <div inert={!!onTap}>
           <MapDrawing scene={s} size={size} mark={mark} reach={reach} internet={internetReach} ticks={ticks} onHub={tap(onHub)} onDevice={tap((p) => onOpen(p.node))} />
