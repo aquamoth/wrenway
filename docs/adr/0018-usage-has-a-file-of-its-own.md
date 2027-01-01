@@ -15,6 +15,8 @@ The appliance counts what every device, access group and port of its own sent an
 - **It never keeps the core from starting or working.** A file that is damaged, found as it is opened, written or read, or that a newer core wrote, is set aside as `traffic.sqlite.unreadable` (the one before goes), and a new one begun. One that can't be opened for another reason, such as a full disk, is left alone: it is counted in memory until the file opens, and then goes on from the counters in it. A write that fails is logged and made again with the next.
 - **A power cut may lose the last few minutes**, never the file: it is written every 5 minutes, what was counted and the counters it was counted by in one transaction.
 
+**Amended** ([#400](https://github.com/aquamoth/wrenway/issues/400)), 2027-01-01: a configuration file with **everything** holds the usage too, copied by SQLite while the core goes on counting, and a restore of it takes the place of the usage the box has. The one with the settings alone is as above, and stays small.
+
 ## Considered options
 
 - **In the store:** the configuration file would grow by the year and tell whoever opens it when somebody was home, and every restore and image of the store would carry it.
