@@ -149,6 +149,8 @@ test('with reduced motion the confirm window\'s outcome goes by itself, without 
   await page.mouse.move(200, 400)
   await page.emulateMedia({ reducedMotion: 'reduce' })
   const card = page.getByRole('main').getByRole('button', { name: /^1 device/ })
+  // No cable is in the internet port, so Home says so above the devices: measured once that is there.
+  await expect(page.getByRole('main').getByRole('button', { name: /^The internet is down/ })).toBeVisible()
   const before = await card.boundingBox()
 
   await rollBackByScript(testbed, '1')
@@ -170,6 +172,8 @@ test('while a change is pending every signed-in page shows the banner without mo
   const [{ page }, { page: other }] = [await cutOff(testbed), await cutOff(testbed)]
   // A control above anything the rollback itself changes on the Home tab.
   const card = page.getByRole('main').getByRole('button', { name: /^1 device/ })
+  // No cable is in the internet port, so Home says so above it: measured once that is there.
+  await expect(page.getByRole('main').getByRole('button', { name: /^The internet is down/ })).toBeVisible()
   const before = await card.boundingBox()
 
   const { status: { deadline } } = await rollBackByScript(testbed, '1')
