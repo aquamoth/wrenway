@@ -19,6 +19,12 @@ use crate::{
     RateLimits, Reachability, Relay, ServerCounters, SpeedProgress, Time, UpgradeProgress,
 };
 
+/// What the HAL says at the end of a long call ([`VarlinkHal::done`]).
+#[derive(Debug, Deserialize)]
+struct Done {
+    done: bool,
+}
+
 /// How long the HAL has to answer each call, connecting included. The first call after the core
 /// starts, or after the HAL went away, waits while systemd starts the HAL, so this covers its start.
 pub const CALL_TIME_LIMIT: Duration = Duration::from_secs(10);
@@ -282,6 +288,14 @@ impl Hal for VarlinkHal {
         Ok(())
     }
 
+    async fn save_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        self.done(&format!("{}.SaveData", names::PLUGINS), json!({ "id": id, "file": file })).await
+    }
+
+    async fn restore_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        self.done(&format!("{}.RestoreData", names::PLUGINS), json!({ "id": id, "file": file })).await
+    }
+
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
         let parameters = json!({ "client": client, "hardware_address": hardware_address });
         let _: Value = self.call(&format!("{}.Disconnect", names::RADIUS), parameters).await?;
@@ -384,6 +398,17 @@ impl Hal for VarlinkHal {
 }
 
 impl VarlinkHal {
+    /// A call that takes as long as what it is given to do, so it is streamed ([`VarlinkHal::streamed`]):
+    /// the HAL says once that it is done.
+    async fn done(&self, method: &str, parameters: Value) -> Result<(), HalError> {
+        let said = self.streamed::<Done>(method, parameters).await?.next().await;
+        match said {
+            Some(Ok(Done { done: true })) => Ok(()),
+            Some(Err(e)) => Err(e),
+            _ => Err(HalError::Unreachable(format!("{}: {method} got no answer", self.endpoint))),
+        }
+    }
+
     /// A streamed call, on a connection of its own: starting it has the time limit, and it runs for
     /// as long as it takes. It ends after an error, after the last reply, or when the HAL goes away,
     /// as it does when the box restarts.

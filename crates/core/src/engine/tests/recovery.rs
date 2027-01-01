@@ -311,7 +311,7 @@ async fn an_activated_box_started_with_no_link_serves_the_household_wifi_only_an
         assert!(!engine.recovery_open(Some(&phone)).await.unwrap());
         for refused in [
             engine.factory_reset_alone(Some(&phone)).await,
-            engine.restore_alone(Some(&phone), vec![], PASSWORD, true).await.map(|_| ()),
+            engine.restore_alone(Some(&phone), brought(engine.upload().unwrap().0), PASSWORD).await.map(|_| ()),
         ] {
             let Err(Error::Refused(refusal)) = refused else { panic!("{refused:?}") };
             assert_eq!(refusal.code(), "not_alone");

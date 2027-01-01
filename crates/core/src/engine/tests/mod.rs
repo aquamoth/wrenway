@@ -387,3 +387,8 @@ pub(super) async fn an_empty_name_is_refused_and_nothing_changes() {
     assert_eq!(engine.device(&id).unwrap().spec.name, "tablet");
     assert!(live.try_recv().is_err(), "nothing was announced");
 }
+
+/// The configuration file `file`, as a restore takes it, from whichever box.
+pub(super) fn brought(file: std::fs::File) -> Brought {
+    Brought { file, file_password: None, another_box: true, settings_only: false }
+}

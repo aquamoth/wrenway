@@ -117,7 +117,7 @@ What is sent and received as it goes by: the bytes the whole home, an access gro
 _Avoid_: bandwidth (what a link could carry), load
 
 **Usage**:
-How much the whole home, an access group or a device received from and sent to the internet in a day, a month or a year, added up, and what a usual week there is. Counted by the hour from the appliance's first start, and kept until a factory reset; what a device used in a group stays that group's when the device moves or is forgotten. It is in no configuration file. Shown, never enforced.
+How much the whole home, an access group or a device received from and sent to the internet in a day, a month or a year, added up, and what a usual week there is. Counted by the hour from the appliance's first start, and kept until a factory reset; what a device used in a group stays that group's when the device moves or is forgotten. Of the configuration files, only one with everything has it. Shown, never enforced.
 _Avoid_: consumption, data plan, quota, statistics, time online (that is hours, not bytes)
 
 **Site**:
@@ -209,7 +209,7 @@ Something that joins several devices behind one port without saying what it is: 
 _Avoid_: unknown switch, hub
 
 **Floor plan**:
-An image the owner puts behind the network map, of a floor or a building, any number of them, each on a **level**: 0 the ground floor, those above it from 1, those below it from −1. The owner **places** devices, switches, access points, the appliance and the Internet on it, or beside it: a placed item keeps its spot on the map, any other sits by what it hangs off. Extra information for the owner, no configuration: it is in no revision and no configuration file, and kept until a factory reset.
+An image the owner puts behind the network map, of a floor or a building, any number of them, each on a **level**: 0 the ground floor, those above it from 1, those below it from −1. The owner **places** devices, switches, access points, the appliance and the Internet on it, or beside it: a placed item keeps its spot on the map, any other sits by what it hangs off. Extra information for the owner, no configuration: it is in no revision, and of the configuration files only in one with everything, and kept until a factory reset.
 _Avoid_: blueprint, background, pin (an item is placed)
 
 **Coverage**:
@@ -380,11 +380,11 @@ Regaining access with proof that someone is at the box: for the first 10 minutes
 _Avoid_: rescue mode, password reset, recovery mode
 
 **Configuration file**:
-The router whole in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), and the box it was made on. Not the certificate or its private key: they belong to the box. The owner downloads it from the Settings tab, and restores it in the danger zone, at first boot, or during a recovery. A restore warns first when the file comes from another box. On a router with History it is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
+The router in one file, encrypted with the admin password: everything in the store (configuration, accounts, History, sessions, everything observed), and the box it was made on. The owner chooses whether it holds the **settings**, which is that, or **everything**: the usage, the sites, the floor plans and what each plugin keeps (such as its sign-in) too, so that a router restored from it signs in as the one that was saved. Not the certificate or its private key: they belong to the box. The owner downloads it from the Settings tab, and restores it in the danger zone, at first boot, or during a recovery. A restore warns first when the file comes from another box. On a router with History it is a risky change: unless confirmed it goes back to what the router had. It is the manual backup; a readable, editable "configuration as code" export is something else.
 _Avoid_: backup (alone), export, config
 
 **Restore**:
-Putting a configuration file back on a router. On a router with History, the file's configuration becomes a new revision, "Restored a configuration", which can be rolled back as any other; the router keeps its History, sessions, certificate and what it observed. On a router without History yet (first boot, after a factory reset, live before Activate), the file replaces everything in the store, History included, and is kept at once: it is no risky change, since the only way back would be the empty first boot. Either way the router keeps its own certificate.
+Putting a configuration file back on a router. On a router with History, the file's configuration becomes a new revision, "Restored a configuration", which can be rolled back as any other; the router keeps its History, sessions, certificate and what it observed. What a file with everything brings beside the settings takes the place of the router's own once the restore is confirmed. The owner may restore the settings alone from such a file. On a router without History yet (first boot, after a factory reset, live before Activate), the file replaces everything in the store, History included, and is kept at once: it is no risky change, since the only way back would be the empty first boot. Either way the router keeps its own certificate.
 _Avoid_: rollback (kept for revisions), import, load
 
 ## Development and testing

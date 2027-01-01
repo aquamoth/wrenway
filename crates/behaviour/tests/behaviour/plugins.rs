@@ -283,6 +283,41 @@ async fn a_plugin_taken_off_the_list_keeps_what_it_stored_and_one_erased_doesnt(
 }
 
 #[tokio::test]
+async fn what_a_plugin_keeps_is_saved_while_it_runs_and_goes_on_on_another_box() {
+    let (Some(here), Some(there)) = tokio::join!(a_box_that_runs_plugins(), a_box_that_runs_plugins()) else { return };
+    let core = here.core();
+    core.connect().await.unwrap();
+    let file = here.download("example", &plugin_files::example("1.0.0")).await;
+    let states = hand(&core, 1, vec![run("example", "1.0.0", Some(&file))], PluginActivity::Running).await;
+    let plugin = here.plugin(example(&states), greeting("Hello"));
+    assert_eq!(says(&plugin).await, "Hello! Started once.");
+
+    let (saved, none) = (here.beside_the_store("saved", b"").await, here.beside_the_store("none", b"").await);
+    core.save_plugin_data("example", &saved).await.unwrap();
+    core.save_plugin_data("unheard-of", &none).await.unwrap();
+    assert_eq!(says(&plugin).await, "Hello! Started once.", "it ran on, on the same connection");
+    let refused = core.save_plugin_data("example", &saved).await;
+    assert!(refused.is_err(), "a file that holds something is never written over: {refused:?}");
+    assert_eq!(here.read_cores_file(&none).await, b"", "one that keeps nothing");
+
+    // Onto a box that never had it, before its files come; and over what it keeps there by then.
+    let saved = there.beside_the_store("saved", &here.read_cores_file(&saved).await).await;
+    let core = there.core();
+    core.connect().await.unwrap();
+    core.restore_plugin_data("example", &saved).await.unwrap();
+    let file = there.download("example", &plugin_files::example("1.0.0")).await;
+    let states = hand(&core, 1, vec![run("example", "1.0.0", Some(&file))], PluginActivity::Running).await;
+    assert_eq!(example_says(&there, &states).await, "Hello! Started 2 times.");
+    there.crash_plugin("example").await;
+    let states = told(&core, 1, |s| example(s).restarts == 1 && example(s).state == PluginActivity::Running).await;
+    assert_eq!(example_says(&there, &states).await, "Hello! Started 3 times.", "what it keeps is its own to write");
+
+    core.restore_plugin_data("example", &saved).await.unwrap();
+    let states = hand(&core, 2, vec![run("example", "1.0.0", None)], PluginActivity::Running).await;
+    assert_eq!(example_says(&there, &states).await, "Hello! Started 2 times.");
+}
+
+#[tokio::test]
 async fn a_hal_that_starts_again_leaves_the_plugins_running_and_tells_of_them() {
     let Some(bed) = a_box_that_runs_plugins().await else { return };
     let core = bed.core();

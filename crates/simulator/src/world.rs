@@ -537,6 +537,12 @@ impl World {
         self.plugins.get()
     }
 
+    /// What plugin `id` keeps, saved into `file`, or put back from it.
+    pub fn plugin_data(&self, id: &str, file: &str, back: bool) -> Result<(), String> {
+        let host = &self.plugins().ok_or("this box runs no plugins")?.host;
+        if back { host.restore_data(id, file.as_ref()) } else { host.save_data(id, file.as_ref()) }
+    }
+
     /// The core handed over the plugins area.
     pub fn handed_plugins(&self, desired: Plugins) -> Result<(), String> {
         if let Some(plugins) = self.plugins() {

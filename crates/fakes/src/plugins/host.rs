@@ -55,6 +55,8 @@ enum Order {
     Hardware(Vec<String>),
     Boot,
     Erase,
+    Save(PluginId, PathBuf, Sender<std::io::Result<()>>),
+    Restore(PluginId, PathBuf, Sender<std::io::Result<()>>),
 }
 
 impl Host {
@@ -76,6 +78,7 @@ impl Host {
             behaves: BTreeMap::new(),
             refuses: BTreeMap::new(),
             fails_to_start: BTreeSet::new(),
+            starts: BTreeMap::new(),
         };
         let thread = thread::Builder::new().name("plugins".into());
         thread.spawn(move || work.run(&taken)).expect("a thread");
@@ -145,6 +148,23 @@ impl Host {
         self.order(Order::Erase);
     }
 
+    /// Writes what plugin `id` keeps into `file`, or leaves it empty: of the example, how many times it
+    /// started.
+    pub fn save_data(&self, id: &str, file: &Path) -> Result<(), String> {
+        self.answered(|answer| Ok(Order::Save(id.parse()?, file.to_owned(), answer)))
+    }
+
+    /// Stops plugin `id` and gives it what [`Host::save_data`] wrote into `file`.
+    pub fn restore_data(&self, id: &str, file: &Path) -> Result<(), String> {
+        self.answered(|answer| Ok(Order::Restore(id.parse()?, file.to_owned(), answer)))
+    }
+
+    fn answered(&self, order: impl FnOnce(Sender<std::io::Result<()>>) -> Result<Order, String>) -> Result<(), String> {
+        let (answer, answered) = channel();
+        self.order(order(answer)?);
+        answered.recv().map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+    }
+
     fn order(&self, order: Order) {
         // The thread is there for as long as this is.
         let _ = self.orders.lock().expect("the orders' lock").send(order);
@@ -165,14 +185,14 @@ struct Work {
     behaves: BTreeMap<PluginId, Program>,
     refuses: BTreeMap<PluginId, PluginRefusal>,
     fails_to_start: BTreeSet<PluginId>,
+    /// How many times each has started since its data was erased: the example's data.
+    starts: BTreeMap<PluginId, u32>,
 }
 
 /// One plugin on the box.
 #[derive(Default)]
 struct Kept {
     on_disk: BTreeMap<String, Manifest>,
-    /// How many times it has started since its data was erased: the example's data.
-    starts: u32,
     runs: Option<Runs>,
     state: Option<PluginActivity>,
     reason: Option<PluginRefusal>,
@@ -235,7 +255,23 @@ impl Work {
             }
             Order::Erase => {
                 self.area = None;
+                self.starts.clear();
                 std::mem::take(&mut self.plugins).keys().for_each(|id| drop(fs::remove_dir_all(self.at(id))));
+            }
+            Order::Save(id, file, answer) => {
+                let data = self.starts.get(&id).map(u32::to_string).unwrap_or_default();
+                let _ = answer.send(fs::write(file, data));
+            }
+            Order::Restore(id, file, answer) => {
+                if let Some(plugin) = self.plugins.get_mut(&id) {
+                    plugin.runs = None;
+                }
+                let read = fs::read_to_string(file);
+                match read.as_ref().ok().and_then(|data| data.parse().ok()) {
+                    Some(starts) => drop(self.starts.insert(id, starts)),
+                    None => drop(self.starts.remove(&id)),
+                }
+                let _ = answer.send(read.map(drop));
             }
         }
     }
@@ -294,6 +330,7 @@ impl Work {
         for id in &area.erase {
             let Ok(id) = id.parse::<PluginId>() else { continue };
             let _ = fs::remove_dir_all(self.at(&id));
+            self.starts.remove(&id);
             self.plugins.insert(id, Kept { state: Some(PluginActivity::Erased), ..Kept::default() });
         }
         for run in &area.run {
@@ -393,7 +430,9 @@ impl Work {
             fs::read_to_string(program).ok().and_then(|text| text.parse().ok()).unwrap_or(Program::Stops)
         };
         let program = behaves.unwrap_or_else(its_own);
-        plugin.starts += 1;
+        let starts = self.starts.entry(id.clone()).or_default();
+        *starts += 1;
+        let starts = *starts;
         runs.again = None;
         let served = (program != Program::Stops).then(|| {
             // The family filter needs nothing of a box, so it runs itself.
@@ -406,7 +445,7 @@ impl Work {
                 }
             }
             let info = Info { id: id.to_string(), version: runs.version.to_string() };
-            serve(Arc::new(Running { info, program, starts: plugin.starts, configuration: Mutex::default() }))
+            serve(Arc::new(Running { info, program, starts, configuration: Mutex::default() }))
         });
         match served {
             Some(Ok(served)) => runs.served = Some(served),

@@ -41,7 +41,7 @@ use wrenway_core::{
     plugins::{Source, Timing},
     releases, snapshot,
     snmp::SnmpReader,
-    store::SqliteStore,
+    store::{SqliteStore, Store},
     web::certificate::Certificate,
 };
 use wrenway_fakes::plugins::{Host, Published};
@@ -200,6 +200,19 @@ impl PluginBox {
     }
 }
 
+/// A box's host, which keeps the plugins' data for its mock HAL.
+struct KeptBy(Arc<Host>);
+
+impl wrenway_hal::mock::PluginData for KeptBy {
+    fn save(&self, id: &str, file: &Path) -> Result<(), String> {
+        self.0.save_data(id, file)
+    }
+
+    fn restore(&self, id: &str, file: &Path) -> Result<(), String> {
+        self.0.restore_data(id, file)
+    }
+}
+
 /// Where a burst's datagrams toward each device's address go, among the fake OpenWrt switches
 /// (#221): to the switch it is behind, out of that port, through every switch that one is plugged
 /// into.
@@ -273,7 +286,9 @@ impl TestCore {
         let files = Files::beside(db);
         snapshot::put_in_place(&files).unwrap();
         Certificate::load_or_create(db.parent().unwrap()).unwrap();
-        Self::with_box(SqliteStore::open(db).unwrap(), Some(files), the_box).await
+        let store = SqliteStore::open(db).unwrap();
+        snapshot::put_held_in_place(&files, store.window().unwrap().is_some()).unwrap();
+        Self::with_box(store, Some(files), the_box).await
     }
 
     /// A fresh appliance whose admin password is saved ([`PASSWORD`]), with its client signed in
@@ -384,6 +399,7 @@ impl TestCore {
         let source = Source::named(from, wrenway_upgrade_file::Trust::default()).unwrap();
         self.engine.plugins_from(source, plugins.cache.clone(), timing);
         *plugins.hal.lock().unwrap() = Some(self.mock.clone());
+        self.mock.keeps_plugin_data(Arc::new(KeptBy(plugins.host.clone())));
         self.mock.report(Observation::plugins(plugins.host.states()));
         let (mock, host) = (self.mock.clone(), plugins.host.clone());
         self.tasks.push(tokio::spawn(async move {
@@ -983,12 +999,16 @@ impl Client {
     /// Downloads the configuration file with `password`, as the Settings tab does: the status, the
     /// file, and the name the answer gives it (from `Content-Disposition`).
     pub async fn download(&self, password: &str) -> (u16, Vec<u8>, Option<String>) {
-        let response = self
-            .write(Method::POST, "/api/v1/system/configuration")
-            .json(&json!({ "password": password }))
-            .send()
-            .await
-            .unwrap();
+        self.download_as(json!({ "password": password })).await
+    }
+
+    /// [`Client::download`], of everything.
+    pub async fn download_everything(&self, password: &str) -> (u16, Vec<u8>, Option<String>) {
+        self.download_as(json!({ "password": password, "everything": true })).await
+    }
+
+    async fn download_as(&self, what: Value) -> (u16, Vec<u8>, Option<String>) {
+        let response = self.write(Method::POST, "/api/v1/system/configuration").json(&what).send().await.unwrap();
         let status = response.status().as_u16();
         let disposition = response.headers().get("content-disposition").map(|value| value.to_str().unwrap().to_owned());
         (status, response.bytes().await.unwrap().to_vec(), disposition)
@@ -1017,6 +1037,14 @@ impl Client {
         if another_box {
             form = form.text("another_box", "true");
         }
+        answer(self.write(Method::POST, path).multipart(form).send().await.unwrap()).await
+    }
+
+    /// Restores only the settings of `file`, a file with everything.
+    pub async fn restore_settings_only(&self, path: &str, file: &[u8], password: &str) -> (u16, Value) {
+        let file = reqwest::multipart::Part::bytes(file.to_vec()).file_name("wrenway-everything.age");
+        let form = reqwest::multipart::Form::new().part("file", file).text("password", password.to_owned());
+        let form = form.text("settings_only", "true");
         answer(self.write(Method::POST, path).multipart(form).send().await.unwrap()).await
     }
 

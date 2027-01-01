@@ -31,6 +31,9 @@ const HELD: &str = "/var/lib/wrenway-plugins/held";
 /// Where the plugins' sockets are.
 pub(super) const PLUGIN_SOCKETS: &str = "/run/wrenway-plugins";
 
+/// The core's state directory, where systemd has that of a dynamic user.
+const CORE_STATE: &str = "/var/lib/private/wrenway";
+
 /// Where the core keeps what it downloads: its own user's alone.
 const DOWNLOADS: &str = "/var/cache/wrenway";
 
@@ -51,10 +54,28 @@ impl Testbed {
     /// The core's download `file`, as it leaves one for the HAL: in a directory that only the core's
     /// own user may look into. Gives the path the core names it by.
     pub async fn download(&self, name: &str, file: &[u8]) -> String {
-        let here = tempfile::NamedTempFile::new().expect("a file for the download");
-        std::fs::write(here.path(), file).expect("the download");
-        let to = format!("{DOWNLOADS}/{name}.wrenway-plugin");
-        self.on_the_box(&format!("install -d -m 0700 -o 4242 -g 4242 {DOWNLOADS}")).await;
+        self.cores_file(DOWNLOADS, &format!("{name}.wrenway-plugin"), file).await
+    }
+
+    /// A file beside the core's store, as it makes one for the HAL to save what a plugin keeps to, or to
+    /// restore it from. Gives the path the core names it by.
+    pub async fn beside_the_store(&self, name: &str, file: &[u8]) -> String {
+        self.cores_file(CORE_STATE, name, file).await
+    }
+
+    /// What is in the core's file `path` now.
+    pub async fn read_cores_file(&self, path: &str) -> Vec<u8> {
+        let here = tempfile::NamedTempFile::new().expect("a file for the copy");
+        podman(&["cp", &format!("{}:{path}", self.container), &here.path().to_string_lossy()]).expect("podman cp");
+        std::fs::read(here.path()).expect("the copy")
+    }
+
+    async fn cores_file(&self, folder: &str, name: &str, file: &[u8]) -> String {
+        let here = tempfile::NamedTempFile::new().expect("a file for the core's");
+        std::fs::write(here.path(), file).expect("the core's file");
+        let to = format!("{folder}/{name}");
+        self.on_the_box(&format!("install -d -m 0700 /var/lib/private && install -d -m 0700 -o 4242 -g 4242 {folder}"))
+            .await;
         podman(&["cp", &here.path().to_string_lossy(), &format!("{}:{to}", self.container)]).expect("podman cp");
         self.on_the_box(&format!("chown 4242:4242 {to} && chmod 0600 {to}")).await;
         to

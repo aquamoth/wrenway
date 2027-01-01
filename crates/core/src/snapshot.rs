@@ -16,6 +16,12 @@
 //! still there finishes the move: a file moved already is no longer in the snapshot, and the rest
 //! still are. A snapshot without its marker was cut off while it was written, and is thrown away.
 //!
+//! **What a file with everything holds beside the store** ([`crate::backup`]) comes with the store, each
+//! file under its own name. On a router with History it isn't put in place at once: it waits in [`HELD`] for
+//! the restore's confirm window ([`hold`]), and nothing of the router's own is touched before. Confirmed,
+//! the core starts again and puts it in place ([`put_held_in_place`]); reverted, it is thrown away first
+//! ([`let_go`]). So what is held with no window open was confirmed, whatever stopped the core.
+//!
 //! **An install carries one** onto the box's disk ([`Snapshot::carry`]): the same snapshot, with the
 //! live box's certificate and key, and one more marker, [`CARRIED`], written before [`MARKER`]. The
 //! installed core puts it in place at its first start as it does a restore's, but keeps nothing of
@@ -23,9 +29,18 @@
 //!
 //! It is built as the factory reset's marker is ([`crate::factory_reset`]), with the same files.
 
-use std::{io, path::PathBuf};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
-use crate::{factory_reset::Files, web::certificate};
+use crate::{
+    backup::{self, Scratch},
+    factory_reset::Files,
+    own_file,
+    state::PluginId,
+    web::certificate,
+};
 
 /// The directory next to the store that a snapshot is written into.
 pub const DIR: &str = "snapshot";
@@ -37,14 +52,19 @@ pub const MARKER: &str = "complete";
 /// before [`MARKER`].
 pub const CARRIED: &str = "carried";
 
+/// The directory next to the store in which what a restore brought beside the store waits until its
+/// confirm window is confirmed.
+pub const HELD: &str = "restored";
+
 /// What a snapshot holds: what a restore or an install puts in place.
-#[derive(Clone, PartialEq, Eq)]
 pub struct Snapshot {
     /// The whole store, as a SQLite database image.
     pub store: Vec<u8>,
     /// The box's certificate and its private key, which an install carries onto the box's disk. A
     /// restore's snapshot has none: the box keeps its own.
     pub certificate: Option<CertificatePair>,
+    /// What else goes in place ([`crate::backup`]): the router keeps its own of whatever isn't there.
+    pub beside: Option<Scratch>,
 }
 
 /// The appliance's certificate and its private key, as they are kept next to the store.
@@ -66,20 +86,20 @@ impl std::fmt::Debug for Snapshot {
 impl Snapshot {
     /// The snapshot a restore puts in place: the store `store`, and no certificate, since the box
     /// keeps its own.
-    pub fn restoring(store: Vec<u8>) -> Snapshot {
-        Snapshot { store, certificate: None }
+    pub fn restoring(store: Vec<u8>, beside: Option<Scratch>) -> Snapshot {
+        Snapshot { store, certificate: None, beside }
     }
 
     /// The snapshot of the core whose files are `files`, as an install carries it: its store as
-    /// `store` gives it (the store is open, so the engine reads it), and its certificate and key, read
-    /// from its files.
-    pub fn of(files: &Files, store: Vec<u8>) -> io::Result<Snapshot> {
+    /// `store` gives it (the store is open, so the engine reads it), its certificate and key, read
+    /// from its files, and `beside`.
+    pub fn of(files: &Files, store: Vec<u8>, beside: Option<Scratch>) -> io::Result<Snapshot> {
         let read = |name: &str| std::fs::read_to_string(files.dir().join(name));
         let certificate = CertificatePair {
             certificate: read(certificate::CERTIFICATE_FILE)?,
             private_key: read(certificate::PRIVATE_KEY_FILE)?,
         };
-        Ok(Snapshot { store, certificate: Some(certificate) })
+        Ok(Snapshot { store, certificate: Some(certificate), beside })
     }
 
     /// Writes the snapshot next to the core's store, `files`, and then its marker: from then on it is
@@ -112,6 +132,9 @@ impl Snapshot {
         if let Some(pair) = &self.certificate {
             certificate::write_pair(&dir, &pair.certificate, &pair.private_key).map_err(io::Error::other)?;
         }
+        if let Some(beside) = &self.beside {
+            bring(beside, &dir)?;
+        }
         sync(&dir)?;
         if carried {
             std::fs::File::create(dir.join(CARRIED))?.sync_all()?;
@@ -136,7 +159,7 @@ pub enum Placed {
 
 /// Puts a whole snapshot that waits next to the store in place, as the core starts, before it opens
 /// its store: its store goes in place of the core's own, and so do the certificate and key an
-/// install's holds. A restore's snapshot holds no certificate, so the core's own stays in place.
+/// install's holds, and whatever it holds beside the store. A restore's snapshot holds no certificate, so the core's own stays in place.
 /// Nothing of what it replaces is kept: a restore is kept at once, and an install's starts on an
 /// empty `/var`.
 ///
@@ -151,6 +174,7 @@ pub fn put_in_place(files: &Files) -> io::Result<Placed> {
     let carried = dir.join(CARRIED).exists();
     let names: Vec<String> = [store_name(files)].into_iter().chain(certificate::FILES.map(String::from)).collect();
     move_in(files, &dir, &names)?;
+    move_beside_in(files, &dir)?;
     remove(&dir.join(MARKER))?;
     sync(&dir)?;
     remove_dir(&dir)?;
@@ -164,6 +188,89 @@ fn move_in(files: &Files, from: &std::path::Path, names: &[String]) -> io::Resul
     sidecars_away(files)?;
     for name in names {
         move_if_there(&from.join(name), &files.dir().join(name))?;
+    }
+    files.sync_dir()
+}
+
+/// Puts what waits in [`HELD`] in place, as the core starts, once its store is open and before it opens
+/// any of the files: what is there with no confirm window `pending` was confirmed. What was cut off while it
+/// was written is thrown away. Whether anything was put in place.
+pub fn put_held_in_place(files: &Files, pending: bool) -> io::Result<bool> {
+    let dir = files.dir().join(HELD);
+    if !dir.join(MARKER).exists() {
+        remove_dir(&dir)?;
+        return Ok(false);
+    }
+    if pending {
+        return Ok(false);
+    }
+    move_beside_in(files, &dir)?;
+    remove(&dir.join(MARKER))?;
+    sync(&dir)?;
+    let_go(files)?;
+    Ok(true)
+}
+
+/// Writes `beside` into [`HELD`], in place of whatever waited there. It counts for nothing until
+/// [`held_whole`] says that its confirm window is open.
+pub fn hold(files: &Files, beside: &Scratch) -> io::Result<()> {
+    let_go(files)?;
+    let dir = files.dir().join(HELD);
+    std::fs::create_dir_all(&dir)?;
+    bring(beside, &dir)?;
+    sync(&dir)
+}
+
+/// What [`hold`] wrote waits for the confirm window that is open now.
+pub fn held_whole(files: &Files) -> io::Result<()> {
+    let dir = files.dir().join(HELD);
+    std::fs::File::create(dir.join(MARKER))?.sync_all()?;
+    sync(&dir)?;
+    files.sync_dir()
+}
+
+/// Throws away what is held: its confirm window reverts.
+pub fn let_go(files: &Files) -> io::Result<()> {
+    remove_dir(&files.dir().join(HELD))?;
+    files.sync_dir()
+}
+
+/// Whether anything waits for the confirm window.
+pub fn holds(files: &Files) -> bool {
+    files.dir().join(HELD).join(MARKER).exists()
+}
+
+/// The plugins whose data waits for the confirm window.
+pub fn held_plugins(files: &Files) -> Vec<PluginId> {
+    backup::plugins_in(&files.dir().join(HELD)).into_iter().map(|(id, _)| id).collect()
+}
+
+/// Moves the files of `beside` into `dir`, each on the disk before it is there.
+fn bring(beside: &Scratch, dir: &Path) -> io::Result<()> {
+    for name in backup::all_in(beside.path()) {
+        let from = beside.path().join(&name);
+        std::fs::File::options().write(true).open(&from)?.sync_all()?;
+        std::fs::rename(&from, dir.join(&name))?;
+    }
+    Ok(())
+}
+
+/// Moves what `from` holds beside the store in place of the core's own. The usage and the sites may be on
+/// another disk, where each is copied beside its place first.
+fn move_beside_in(files: &Files, from: &Path) -> io::Result<()> {
+    for name in backup::all_in(from) {
+        let (from, to) = (from.join(&name), files.beside_store(&name));
+        own_file::sidecars_away(&to)?;
+        match std::fs::rename(&from, &to) {
+            Err(e) if e.kind() == io::ErrorKind::CrossesDevices => {
+                let copy = to.with_extension("new");
+                std::fs::copy(&from, &copy)?;
+                std::fs::File::options().write(true).open(&copy)?.sync_all()?;
+                std::fs::rename(&copy, &to)?;
+                std::fs::remove_file(&from)?;
+            }
+            moved => moved?,
+        }
     }
     files.sync_dir()
 }
@@ -256,13 +363,13 @@ mod tests {
 
     /// A restore's snapshot: a store, and no certificate.
     fn snapshot() -> Snapshot {
-        Snapshot::restoring(b"the snapshot's store".to_vec())
+        Snapshot::restoring(b"the snapshot's store".to_vec(), None)
     }
 
     /// An install's snapshot: a store, with the live box's certificate and key.
     fn carried() -> Snapshot {
         let certificate = CertificatePair { certificate: CERTIFICATE.into(), private_key: KEY.into() };
-        Snapshot { store: b"the snapshot's store".to_vec(), certificate: Some(certificate) }
+        Snapshot { store: b"the snapshot's store".to_vec(), certificate: Some(certificate), beside: None }
     }
 
     fn read(dir: &tempfile::TempDir, name: &str) -> Option<String> {
@@ -390,6 +497,66 @@ mod tests {
         assert!(!dir.path().join(DIR).exists());
     }
 
+    /// What a restore brought beside the store: the traffic and what a plugin keeps, each with `text`.
+    fn beside(files: &Files, text: &str) -> Scratch {
+        let scratch = Scratch::new(Some(files)).unwrap();
+        for name in ["traffic.sqlite", "plugin-data-example.tar"] {
+            std::fs::write(scratch.path().join(name), text).unwrap();
+        }
+        scratch
+    }
+
+    #[test]
+    fn what_comes_beside_the_store_replaces_the_cores_own_and_the_rest_stays() {
+        let (dir, files) = place();
+        for name in ["traffic.sqlite", "traffic.sqlite-wal", "floor-plans.sqlite"] {
+            std::fs::write(dir.path().join(name), "the core's own").unwrap();
+        }
+        let store = b"the snapshot's store".to_vec();
+        Snapshot::restoring(store, Some(beside(&files, "restored"))).write(&files).unwrap();
+
+        // The power goes once one of them is moved in.
+        std::fs::rename(dir.path().join(DIR).join("traffic.sqlite"), dir.path().join("traffic.sqlite")).unwrap();
+        std::fs::remove_file(dir.path().join("traffic.sqlite-wal")).unwrap();
+        assert_eq!(put_in_place(&files).unwrap(), Placed::Restored);
+
+        assert!(restored(&dir));
+        assert_eq!(read(&dir, "traffic.sqlite").as_deref(), Some("restored"));
+        assert_eq!(read(&dir, "plugin-data-example.tar").as_deref(), Some("restored"));
+        assert_eq!(read(&dir, "floor-plans.sqlite").as_deref(), Some("the core's own"));
+    }
+
+    #[test]
+    fn what_is_held_goes_in_place_only_once_its_window_is_confirmed() {
+        let (dir, files) = place();
+        std::fs::write(dir.path().join("traffic.sqlite"), "the core's own").unwrap();
+        let usage = tempfile::tempdir().unwrap();
+
+        // Cut off before its window was open.
+        hold(&files, &beside(&files, "restored")).unwrap();
+        assert!(!holds(&files));
+        assert!(!put_held_in_place(&files, false).unwrap());
+        assert!(!dir.path().join(HELD).exists());
+
+        // Reverted.
+        hold(&files, &beside(&files, "restored")).unwrap();
+        held_whole(&files).unwrap();
+        assert!(holds(&files) && held_plugins(&files) == ["example".parse().unwrap()]);
+        assert!(!put_held_in_place(&files, true).unwrap(), "its window is still open");
+        let_go(&files).unwrap();
+        assert!(!put_held_in_place(&files, false).unwrap());
+        assert_eq!(read(&dir, "traffic.sqlite").as_deref(), Some("the core's own"));
+
+        // Confirmed, with the usage kept elsewhere.
+        let files = files.with_usage_in(usage.path().into());
+        hold(&files, &beside(&files, "restored")).unwrap();
+        held_whole(&files).unwrap();
+        assert!(put_held_in_place(&files, false).unwrap());
+        assert_eq!(std::fs::read_to_string(usage.path().join("traffic.sqlite")).unwrap(), "restored");
+        assert_eq!(read(&dir, "plugin-data-example.tar").as_deref(), Some("restored"));
+        assert!(!dir.path().join(HELD).exists() && its_own(&dir));
+    }
+
     #[test]
     fn a_power_cut_at_each_step_of_putting_it_in_place_is_finished_at_the_next_start() {
         // The power goes after the core's journal went, then after the snapshot's store was moved in.
@@ -439,7 +606,7 @@ mod tests {
     fn an_installs_snapshot_is_read_from_the_cores_files_with_the_store_it_is_given() {
         let (_dir, files) = place();
 
-        let snapshot = Snapshot::of(&files, b"image".to_vec()).unwrap();
+        let snapshot = Snapshot::of(&files, b"image".to_vec(), None).unwrap();
 
         assert_eq!(snapshot.store, b"image");
         let pair = snapshot.certificate.as_ref().unwrap();

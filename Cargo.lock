@@ -5038,6 +5038,7 @@ dependencies = [
  "sd-notify",
  "serde",
  "serde_json",
+ "tar",
  "tempfile",
  "tokio",
  "tokio-rustls",

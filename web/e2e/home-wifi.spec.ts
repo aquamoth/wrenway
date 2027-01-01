@@ -189,8 +189,9 @@ test('a Wi-Fi password the appliance refuses outlines its field red, and Change 
 test('an access point adopted after Activate is adopted once the Wi-Fi runs on it, a change of the Wi-Fi is a task under way, not a warning, and unplugged it says nothing of its Wi-Fi', async ({ testbed }) => {
   await testbed.start()
   await testbed.zyxelNwa('02:00:00:00:00:61', 2, 'label-pass-61')
-  await testbed.activate()
+  // Found during setup it is trusted by cable (#203); heard only after Activate it would wait for trust (#487).
   const ap = await testbed.found('NWA50AX PRO 00:61')
+  await testbed.activate()
   const page = await testbed.phone({ signedIn: true })
   await page.goto('/')
   await page.getByRole('navigation', { name: 'Tabs' }).getByRole('button', { name: 'Network' }).click()

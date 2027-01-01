@@ -122,7 +122,7 @@ use futures_util::stream::BoxStream;
 use serde::{Deserialize, Serialize};
 
 /// The one version of the contract. A core refuses a HAL whose handshake names another.
-pub const CONTRACT_VERSION: u32 = 63;
+pub const CONTRACT_VERSION: u32 = 64;
 
 /// What a HAL says about itself when the core connects: the contract it speaks, what it is, and the
 /// box it runs on.
@@ -323,6 +323,16 @@ pub trait Hal: Send + Sync {
     /// that isn't one, for a plugin that is named twice, and by a box that runs none
     /// ([`Handshake::plugins`]).
     async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError>;
+
+    /// Writes all that the plugin `id` keeps into `file`, an empty file the core made, as a tar, for a
+    /// backup. The plugin is held still meanwhile, so what is written is of one moment, and runs on after.
+    /// The file stays empty for a plugin that keeps nothing. Answers once it is written.
+    async fn save_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError>;
+
+    /// Puts what [`Hal::save_plugin_data`] wrote into `file` in place of all that the plugin `id` keeps, on
+    /// this box or another. The plugin is stopped first, and runs again once the area is next handed; its
+    /// next version to run need not be here yet. Done again, as after a power cut, it comes to the same.
+    async fn restore_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError>;
 
     /// Sends a RADIUS Disconnect-Request (RFC 5176) to the switch or access point at `client`, one of
     /// the RADIUS area's clients, on UDP port 3799: `Calling-Station-Id` names `hardware_address`

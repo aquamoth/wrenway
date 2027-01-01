@@ -133,6 +133,14 @@ impl Hal for Guarded {
         guarded("the plugins area", self.0.apply_plugins(desired)).await
     }
 
+    async fn save_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        guarded("saving a plugin's data", self.0.save_plugin_data(id, file)).await
+    }
+
+    async fn restore_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        guarded("restoring a plugin's data", self.0.restore_plugin_data(id, file)).await
+    }
+
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
         guarded("the RADIUS Disconnect", self.0.radius_disconnect(client, hardware_address)).await
     }

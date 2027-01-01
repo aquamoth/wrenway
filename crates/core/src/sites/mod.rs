@@ -32,6 +32,9 @@ pub const FILE: &str = "sites.sqlite";
 
 const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_sites.sql")];
 
+/// How many migrations the file has had.
+pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
 /// The bytes a site carries in a minute it is used in, at least.
 const LEAST: u64 = 100_000;
 /// And its part of everything the device carried in it: a tenth.
