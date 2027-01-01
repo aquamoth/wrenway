@@ -2,7 +2,7 @@
 
 The Wi-Fi heatmaps (issue #421) are measured by tapping the floor plan where one stands. This asks whether a plain web page can follow the phone's position instead, by WebXR (`immersive-ar`) in Chrome on Android, so that Wrenway needs no native app for it.
 
-**Yes, on Android with Chrome.** It starts on the router's kind of certificate, follows a walk closely enough to place measurements (most taps within 0.1 to 0.6 m of the dot, the finger's error included) and knows the floor by the height. One thing has to be handled by the page: after the phone loses track, its map may come back turned, and the dot is metres off until it is put right. Two taps put it right.
+**Yes, on Android with Chrome.** It starts on the router's kind of certificate, follows a walk closely enough to place measurements (taps within 0.1 to 0.6 m of the dot while its map holds, the finger's error included) and knows the floor by the height. One thing has to be handled by the page: after the phone loses track, its map may come back turned, and the dot is metres off until it is put right. Two taps put it right.
 
 iPhones have no WebXR in Safari, so tapping each place has to stay.
 
