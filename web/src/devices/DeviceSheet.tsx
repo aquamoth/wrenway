@@ -200,11 +200,11 @@ function connectedTo(device: Device, infrastructure: Infrastructure[], follow?: 
   ))
 }
 
-/** One place the device joins the network, in words: an item's port, an access point's Wi-Fi or the router's own, or behind an item whose port can't be told; "Unknown" where the appliance only puts it at an access point since it can't tell where it is (`unknown`), which would read as its Wi-Fi; the item follows the cable to it, arriving on that port. */
+/** One place the device joins the network, in words: an item's port, an access point's Wi-Fi or the router's own, or behind an item whose port can't be told; "Unknown" where the appliance only puts it at the item since it can't tell where it is (`unknown`); the item follows the cable to it, arriving on that port. */
 function attachment(point: Schemas['ItemPort'] | null | undefined, infrastructure: Infrastructure[], unknown?: boolean, follow?: Follow): ReactNode {
   if (!point) return '—'
   const item = infrastructure.find((i) => i.id === point.item)
-  if (unknown && !point.port && item?.spec.kind === 'access_point') return 'Unknown'
+  if (unknown && !point.port) return 'Unknown'
   const name = (
     <FollowLink to={{ kind: 'item', id: point.item, port: point.port ?? undefined }} follow={follow}>
       {item?.spec.name ?? point.item}
