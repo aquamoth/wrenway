@@ -361,3 +361,62 @@ pub(super) async fn an_adopted_switch_unplugged_keeps_its_port_on_the_hall_switc
     let up = engine.links().unwrap().into_iter().find(|l| l.status.ends[1].item == ids[1]).expect("still placed");
     assert_eq!((up.status.ends[0].item.clone(), up.status.ends[0].port), (hall.clone(), Some(2)));
 }
+
+/// The hall switch goes silent, and the core starts again: it is heard nowhere, though what it passes on
+/// still is. Clients see it where it was, with the two behind it, while nothing is set by that; and what
+/// is held to those behind it lasts, whichever of them looks like the first on the port meanwhile.
+#[tokio::test]
+pub(super) async fn a_switch_gone_silent_is_shown_where_it_was_after_a_restart_and_nothing_is_set_by_it() {
+    const ATTIC: &str = "02:00:00:00:00:17";
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let (engine, _mock, _bench, [hall, desk]) = two_adopted_switches_in(SqliteStore::open(file.path()).unwrap()).await;
+    drop(engine);
+
+    let store = SqliteStore::open(file.path()).unwrap();
+    let bench = Arc::new(Bench::default());
+    bench.readings.lock().unwrap().insert(DESK_AT, reading(&[]));
+    let answers = ["desk-switch", "attic-switch"];
+    let answers = (22..).zip(answers).map(|(n, name)| super::heard::answering(n, 2, false, name)).collect();
+    let (engine, _mock, _) = super::heard::hearing_in(store, answers).await;
+    engine.adopts_with(Arc::new(Registry::new().with_driver(Arc::new(Follows(bench.clone())))));
+    super::heard::hear(&engine, 22).await;
+    super::heard::hear(&engine, 23).await;
+    let attic = found_items(&engine).into_iter().find(|i| i.spec.name == "attic-switch").unwrap().id;
+    {
+        let mut store = engine.store();
+        let mut state = store.state().unwrap();
+        crate::adoption::adopt(&mut state, ATTIC, "r5hk2wm8zc4tj7qe", None);
+        store.save_state(&state).unwrap();
+    }
+    let to_the_attic = {
+        let mut link = engine.readings().held[&desk].clone();
+        link.ends[0].port = Some(4);
+        link.ends[1].item = attic.clone();
+        link
+    };
+    engine.readings().held.insert(attic.clone(), to_the_attic);
+    // One after another, as they are heard once the box starts: the desk switch is alone there at first.
+    for heard in [&[(DESK, 3)][..], &[(DESK, 3), (ATTIC, 3), (LAPTOP, 3)]] {
+        engine.observed(super::wiring::heard(heard)).await.unwrap();
+        engine.read_infrastructure().await.unwrap();
+    }
+    engine.read_infrastructure().await.unwrap();
+
+    let up = |id: &InfrastructureId| {
+        let links = engine.links().unwrap();
+        let link = links.into_iter().find(|l| l.status.ends[1].item == *id)?;
+        Some((link.status.ends[0].item.clone(), link.status.ends[0].port))
+    };
+    assert!(!engine.infrastructure_item(&hall).unwrap().status.online);
+    assert_eq!(up(&hall), Some((crate::wiring::appliance(), Some(3))));
+    assert_eq!(up(&desk), Some((hall.clone(), Some(2))));
+    assert_eq!(up(&attic), Some((hall.clone(), Some(4))));
+    let router = engine.infrastructure().unwrap().into_iter().find(|i| i.id == crate::wiring::appliance()).unwrap();
+    assert_eq!(router.status.ports.iter().find(|p| p.port == 3).unwrap().link, Some(hall.clone()));
+
+    engine.follow_plan(None).await.unwrap();
+    assert_eq!(bench.calls(), Vec::<String>::new(), "no port is set by where a cable was");
+    let held = engine.readings().held.clone();
+    assert_eq!(held[&desk].ends[0].item, hall, "still held, though one of the two looks like the first there");
+    assert_eq!(held[&attic].ends[0].item, hall);
+}

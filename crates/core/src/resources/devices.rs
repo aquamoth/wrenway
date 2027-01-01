@@ -113,6 +113,9 @@ pub struct AttachmentPoint {
     /// Its Wi-Fi signal there, in dBm, while it is online, where the access point tells.
     #[schema(example = -62)]
     pub signal_dbm: Option<i32>,
+    /// Whether the appliance can't tell where it is: `at` is then only the switch or access point its port
+    /// of the appliance leads to first, and the device isn't on that one's Wi-Fi as far as anyone knows.
+    pub unknown: bool,
 }
 
 /// A device on its way to the subnet it is served from: what it waits for, and by when (#197).

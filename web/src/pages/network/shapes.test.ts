@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { ATTENTION, BLUE, CABLE, cablePorts, GREEN, IFACE, lineColour, lineWidth, portsInUse, RED, shapeOf, WIFI } from './shapes'
+import { ATTENTION, BLUE, CABLE, cablePorts, isNumbered, GREEN, IFACE, lineColour, lineWidth, portsInUse, RED, shapeOf, WIFI } from './shapes'
 import { INTERNET } from './layout'
 import type { Attach, Node } from './tree'
 
@@ -50,6 +50,13 @@ describe('a hub', () => {
   it('counts an access point’s cable ports, not its radio: one only, its interface has no number', () => {
     const ap: Node = { key: 'item:2', id: '2', kind: 'access_point', name: 'Attic AP', online: true, ports: [{ port: 1, wan: false }, { port: 2, wan: false, wifi: true }], children: [] }
     expect(cablePorts(ap)).toBe(1)
+    expect(isNumbered(ap)).toBe(false)
+  })
+
+  it('numbers the interfaces of a switch that lists no ports, since it hasn’t answered', () => {
+    const silent: Node = { key: 'item:1', id: '1', kind: 'switch', name: 'Hall switch', online: false, ports: [], children: [] }
+    expect(isNumbered(silent)).toBe(true)
+    expect(isNumbered({ ...silent, ports: ports(1) })).toBe(false)
   })
 
   it('counts the router’s WAN as a port in use, and no uplink', () => {

@@ -473,7 +473,8 @@ impl DebianHal {
     /// as long as the HAL runs, and reports what it heard: once as soon as it listens, with nobody in
     /// it, and again each time it hears someone new, or someone heard already somewhere else
     /// ([`crate::hearing`]). The links are listed again when a frame comes in on an interface the HAL
-    /// doesn't know, which a NIC plugged in since makes, or the radio as it starts serving a Wi-Fi.
+    /// doesn't know, which a NIC plugged in since makes, or the radio as it starts serving a Wi-Fi; and
+    /// every [`LOOK_AT_VLANS_EVERY`], since the filter drops such a frame from someone heard already.
     #[cfg(target_os = "linux")]
     pub async fn hear(&self) {
         use crate::{packet::PacketSocket, readback::ip};
@@ -481,7 +482,10 @@ impl DebianHal {
         let list = || async {
             match tools::run("ip", &["-j", "address", "show"]).await.and_then(|json| ip::links(&json)) {
                 Ok(links) => self.hearing().links(&self.ports(), &crate::interfaces::radio(&self.sysfs), &links),
-                Err(e) => tracing::warn!("hearing can't list the links: {e}"),
+                Err(e) => {
+                    tracing::warn!("hearing can't list the links: {e}");
+                    false
+                }
             }
         };
         list().await;
@@ -493,8 +497,20 @@ impl DebianHal {
             tokio::time::sleep(Duration::from_secs(1)).await;
         };
         self.observations.heard(self.hearing().report());
+        let mut every = tokio::time::interval(LOOK_AT_VLANS_EVERY);
         loop {
-            let (received, frame) = match socket.receive().await {
+            let received = tokio::select! {
+                _ = every.tick() => {
+                    if list().await
+                        && let Err(e) = socket.set_filter(&self.hearing().filter())
+                    {
+                        tracing::warn!("can't tell the packet socket where it hears now: {e}");
+                    }
+                    continue;
+                }
+                received = socket.receive() => received,
+            };
+            let (received, frame) = match received {
                 Ok(received) => received,
                 Err(e) => {
                     tracing::warn!("the packet socket the ports are heard on: {e}");

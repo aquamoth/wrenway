@@ -4,8 +4,8 @@
 // extender on its Wi-Fi (#174) is listed too, by the link over its Wi-Fi, with its signal.
 import type { Device, Infrastructure, Schemas } from '../api/client'
 
-/** A device's place on the Wi-Fi of the access point `id`, one of the places it is on (#256), if it is there. */
-const onWifiOf = (device: Device, id: string) => device.status.attachment_points.find(({ at }) => at.item === id && at.port == null)
+/** A device's place on the Wi-Fi of the access point `id`, one of the places it is on (#256), if it is there; not one only drawn there while the appliance can't tell where it is (`unknown`). */
+const onWifiOf = (device: Device, id: string) => device.status.attachment_points.find(({ at, unknown }) => at.item === id && at.port == null && !unknown)
 
 /** The devices online on the Wi-Fi of the access point `id`, by name, those on the network elsewhere too (#256). */
 export function wifiClients(id: string, devices: Device[]): Device[] {
