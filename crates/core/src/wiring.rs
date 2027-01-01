@@ -345,6 +345,8 @@ pub struct WiredPort {
     pub wan: bool,
     /// Whether it is an access point's Wi-Fi rather than a cable's port.
     pub wifi: bool,
+    /// Whether it has a link, where its NIC or its switch tells.
+    pub connected: Option<bool>,
     /// The speed it runs at now, in Mbit/s.
     pub speed_mbps: Option<u32>,
     /// The fastest speed it and the far end both advertise, in Mbit/s, where it tells (the box's own
@@ -473,6 +475,7 @@ pub fn wire(facts: Facts) -> Wiring {
             port,
             wan: Some(port) == facts.wan,
             wifi: false,
+            connected: speed.and_then(connected),
             speed_mbps,
             both_can_mbps,
             link: None,
@@ -726,6 +729,7 @@ fn unlinked(
         port: p.port,
         wan: false,
         wifi: p.wifi,
+        connected: p.speed_mbps.map(|_| true),
         speed_mbps: p.speed_mbps,
         both_can_mbps: p.both_can_mbps,
         link: None,
@@ -1140,6 +1144,7 @@ impl Tree {
                 port: p.port,
                 wan: false,
                 wifi: p.wifi,
+                connected: p.speed_mbps.map(|_| true),
                 speed_mbps: p.speed_mbps,
                 both_can_mbps: p.both_can_mbps,
                 link: match Some(p.port) == self.up_port(id) {
@@ -1323,6 +1328,15 @@ fn reading_of<'a>(facts: &Facts<'a>, id: &InfrastructureId) -> Option<&'a ItemRe
     facts.readings.get(id)
 }
 
+/// Whether a port has a link: it has while it runs at a speed, and a NIC that tells what it advertises but
+/// no speed has none. `None` where the NIC tells neither, as a virtual one.
+fn connected(speed: &PortSpeed) -> Option<bool> {
+    match speed.speed_mbps {
+        Some(_) => Some(true),
+        None => (!speed.advertised_mbps.is_empty()).then_some(false),
+    }
+}
+
 /// The fastest speed a port and the far end both advertise; `None` when either doesn't tell.
 fn both_can(speed: &PortSpeed) -> Option<u32> {
     speed.advertised_mbps.iter().filter(|s| speed.partner_mbps.contains(s)).max().copied()
@@ -1434,6 +1448,7 @@ mod tests {
                 port: 2,
                 wan: false,
                 wifi: false,
+                connected: Some(true),
                 speed_mbps: Some(1000),
                 both_can_mbps: Some(1000),
                 link: None,
@@ -1608,6 +1623,17 @@ mod tests {
         });
 
         assert_eq!((wiring.links[0].speed_mbps, wiring.links[0].both_can_mbps), (Some(100), Some(1000)));
+    }
+
+    #[test]
+    fn a_port_has_a_link_or_none_where_its_nic_tells() {
+        let told = |speed_mbps, advertised_mbps: &[u32]| {
+            connected(&PortSpeed { port: 2, speed_mbps, advertised_mbps: advertised_mbps.into(), partner_mbps: vec![] })
+        };
+
+        assert_eq!(told(Some(1000), &[1000, 100]), Some(true));
+        assert_eq!(told(None, &[1000, 100]), Some(false), "its cable was pulled");
+        assert_eq!(told(None, &[]), None, "a virtual NIC tells nothing");
     }
 
     #[test]
@@ -2306,6 +2332,7 @@ mod tests {
                 port: 1,
                 wan: false,
                 wifi: false,
+                connected: Some(true),
                 speed_mbps: Some(1000),
                 both_can_mbps: None,
                 link: None,

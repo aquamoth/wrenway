@@ -72,6 +72,23 @@ describe('a hub’s ports, for its port panel', () => {
     expect(ports[5].far).toBeUndefined()
   })
 
+  it('has a link where its item says so, whatever belongs on it', () => {
+    const own = (ports: Record<number, Partial<Port>>) => portsOf(infra('appliance', 'appliance', 'Router', numbered(6, ports)), live)
+    const pulled = own({ 1: { wan: true, connected: false }, 2: { connected: false }, 3: { connected: false }, 5: { connected: false }, 6: { connected: true } })
+    expect(pulled.map((p) => p.linked)).toEqual([false, false, false, true, false, true])
+    // What belongs on it is still named, but for a free port there is nothing to miss.
+    expect(pulled.map((p) => p.unplugged)).toEqual([true, true, true, false, false, false])
+    expect(pulled[2]).toMatchObject({ far: { name: 'Hall switch' } })
+    expect(pulled[2].speed).toBeUndefined()
+  })
+
+  it('has a link while what is on it is online, where its item doesn’t say', () => {
+    const quiet = { ...live, links: live.links.map((l) => ({ ...l, status: { ...l.status, speed_mbps: null } })), devices: [device('1', 'desktop', ['appliance', 2], { online: false })], infrastructure: [router, { ...hall, status: { ...hall.status, online: false } }, inferred] }
+    const ports = portsOf(infra('appliance', 'appliance', 'Router', numbered(6, { 1: { wan: true } })), quiet)
+    expect(ports.map((p) => p.linked)).toEqual([true, false, false, true, false, false])
+    expect(ports.some((p) => p.unplugged)).toBe(false)
+  })
+
   it('names the end of a switch’s link toward the router, and an anomaly on one of its ports that nobody accepted', () => {
     const ports = portsOf(hall, live)
     expect(ports).toHaveLength(8)

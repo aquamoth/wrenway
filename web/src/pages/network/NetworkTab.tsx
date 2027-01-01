@@ -41,14 +41,12 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { api, type Wan } from '../../api/client'
 import { useLive, useReachable } from '../../api/live'
 import { write } from '../../api/write'
-import { DeviceSheet } from '../../devices/DeviceSheet'
 import type { TabProps } from '../../daily/tab'
-import type { Target } from '../../infrastructure/follow'
-import { InfrastructureSheet } from '../../infrastructure/InfrastructureSheet'
+import { useOpenTarget } from '../../infrastructure/openTarget'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { cx } from '../../ui/cx'
 import { blocked, useSend } from '../../ui/send'
-import { useOpenSheet, type SheetProps } from '../../ui/sheets'
+import { useOpenSheet } from '../../ui/sheets'
 import { Spinner } from '../../ui/Spinner'
 import { reached as internetThere } from '../../wan/internet'
 import { InternetSheet } from '../../wan/InternetSheet'
@@ -85,21 +83,12 @@ export function NetworkTab({ go }: TabProps) {
 
   const known = (reach: Reach): Reach => (reached ? reach : 'unknown')
   const reach = (node: Node): Reach => (node.id === ROUTER ? state(reached) : known(state(node.online)))
-  /** The sheet of a device or an item of infrastructure, which follows from itself to another item. */
-  const draw = ({ kind, id, port }: Target, sheet: SheetProps) => {
-    const follow = (to: Target) => {
-      sheet.onClose()
-      setFocus({ key: keyOf(to.kind, to.id) })
-      openSheet((next) => draw(to, next))
-    }
-    return kind === 'device' ? <DeviceSheet id={id} follow={follow} {...sheet} /> : <InfrastructureSheet id={id} port={port} onSettings={id === ROUTER ? () => go('settings') : undefined} follow={follow} {...sheet} />
+  const openTarget = useOpenTarget(go, (to) => setFocus({ key: keyOf(to.kind, to.id) }))
+  const onOpen = (node: Node) => {
+    if (node.kind === 'internet') openSheet((sheet) => <InternetSheet daily {...sheet} />)
+    else if (node.kind === 'phone') openSheet((sheet) => <PhoneSheet daily id={node.id} {...sheet} />)
+    else openTarget({ kind: node.kind === 'device' ? 'device' : 'item', id: node.id })
   }
-  const onOpen = (node: Node) =>
-    openSheet((sheet) => {
-      if (node.kind === 'internet') return <InternetSheet daily {...sheet} />
-      if (node.kind === 'phone') return <PhoneSheet daily id={node.id} {...sheet} />
-      return draw({ kind: node.kind === 'device' ? 'device' : 'item', id: node.id }, sheet)
-    })
 
   const drawMap = (root: Node, floorPlans: FloorPlans, wan: Wan) => {
     const all = { root, reach, internet: known(internet(wan)), mark }

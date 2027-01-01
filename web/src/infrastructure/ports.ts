@@ -36,6 +36,10 @@ export type PortView = {
   wan: boolean
   /** What is on it; none while it is free. */
   far?: Far
+  /** Whether it has a link: as its item tells, else while what is on it is online. */
+  linked: boolean
+  /** Whether its item tells it has none, though something belongs on it: its cable was pulled, or the far end is off. */
+  unplugged: boolean
   /** The speed it runs at, in Mbit/s, where the router can tell. */
   speed?: number
   /** Whether its link leads toward the router. */
@@ -83,8 +87,8 @@ export function portsOf(item: Infrastructure, live: Live): PortView[] {
   }
   return item.status.ports
     .filter((p) => !p.wifi)
-    .map(({ port, wan, speed_mbps, poe, traffic }) => {
-      const view: PortView = { port, wan, up: false }
+    .map(({ port, wan, connected, speed_mbps, poe, traffic }) => {
+      const view: PortView = { port, wan, linked: false, unplugged: false, up: false }
       if (poe) view.poe = poe
       if (traffic) view.traffic = traffic
       const link = live.links.find(({ status: { ends } }) => ends.some((e) => e.item === item.id && e.port === port))
@@ -99,7 +103,11 @@ export function portsOf(item: Infrastructure, live: Live): PortView[] {
       else if (here.length > 1) view.far = { kind: 'devices', count: here.length }
       const alone = !wan && !link && here.length === 1 ? here[0] : undefined
       const speed = speed_mbps ?? link?.status.speed_mbps ?? (alone && placeAt(alone, item.id, port)?.link_speed_mbps)
-      if (speed) view.speed = speed
+      if (speed && connected !== false) view.speed = speed
+      const { far } = view
+      const online = far?.kind === 'item' ? live.infrastructure.find((i) => i.id === far.id)?.status.online : here.some((d) => d.status.online)
+      view.linked = connected ?? (!!speed || wan || !!online)
+      view.unplugged = connected === false && !!view.far
       // Its own port's, and on its link toward the router the far end's too: its own cable's, as its sheet shows it.
       const ends = [{ item: item.id, port }, ...(view.up ? [link!.status.ends[0]] : [])]
       const anomaly = live.anomalies.find(({ spec, status: { on } }) => !spec.accepted && on.port != null && ends.some((e) => e.item === on.item && e.port === on.port))

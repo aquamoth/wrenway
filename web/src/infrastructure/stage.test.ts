@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Infrastructure, Schemas } from '../api/client'
-import { adoptedCheckFailed, isBeforeSetUp, setupLine, stageOf } from './stage'
+import { adoptedCheckFailed, isBeforeSetUp, rowLine, setupLine, stageOf } from './stage'
 
 type Adoption = Schemas['Adoption']
 const adoption = (state: Adoption['state'], more: Partial<Adoption> = {}): Adoption => ({ state, retry: false, recovery_password_available: false, asks_label_password: false, ...more })
@@ -35,6 +35,25 @@ describe('stageOf', () => {
   it('knows when the router is still to set it up', () => {
     expect((['offered', 'waiting', 'adopting', 'failed'] as const).every(isBeforeSetUp)).toBe(true)
     expect((['black_hole', 'untrusted', 'adopted', 'unadopted', 'by_hand'] as const).some(isBeforeSetUp)).toBe(false)
+  })
+})
+
+describe('rowLine', () => {
+  const text = (i: Infrastructure) => rowLine(i).text
+
+  it('says whether it is there, unless it waits for something or something went wrong', () => {
+    expect(rowLine(item(adoption('adopted')))).toEqual({ tone: 'good', text: 'Online' })
+    expect(rowLine(item(null))).toEqual({ tone: 'good', text: 'Online' })
+    expect(text(item(adoption('offered')))).toBe('Not set up')
+    expect(text(item(adoption('adopting')))).toBe('Adopting…')
+    expect(rowLine(item(adoption('failed')))).toEqual({ tone: 'bad', text: 'Adoption failed' })
+    expect(text(item(adoption('failed'), { online: false }))).toBe('Offline')
+    expect(text(item(null, { online: false }, { trusted: false }))).toBe('Not trusted yet')
+    expect(text(item(null, {}, { trusted: false, black_hole: true }))).toBe('Black hole')
+  })
+
+  it('says of the router only whether it is there', () => {
+    expect(text(item(null, {}, { kind: 'appliance', trusted: null, black_hole: null }))).toBe('Online')
   })
 })
 
