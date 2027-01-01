@@ -16,8 +16,8 @@
 // A request that carries or fetches a configuration file (a restore, an install that brings one, a
 // download) may take the router longer to answer: it opens the file with the password, which takes a
 // second of work on purpose, and a restore hands the new configuration over before it answers, which
-// may restart the LAN's ports. Such a request goes with `FILE_REQUEST`, whose time limit is
-// `FILE_REQUEST_WITHIN`. Its deadline is the same: it is about the request reaching the router, which
+// may restart the LAN's ports. Such a request goes with `fileRequest`, whose time limit is
+// `FILE_REQUEST_WITHIN`, and longer for a large file. Its deadline is the same: it is about the request reaching the router, which
 // the core checks before it reads the file, not about the answer.
 import createClient from 'openapi-fetch'
 import { coreClock } from './live'
@@ -26,8 +26,14 @@ import type { components, paths } from './schema'
 /** How long a request to the appliance may take, answer included, in milliseconds. */
 export const REQUEST_WITHIN = 8_000
 
-/** How long a request that carries or fetches a configuration file may take, answer included, in milliseconds. */
+/**
+ * How long a request that carries or fetches a configuration file may take, answer included, in
+ * milliseconds, before what its size adds.
+ */
 export const FILE_REQUEST_WITHIN = 60_000
+
+/** The slowest a configuration file is waited for, in bytes per millisecond: 4 Mbit/s. */
+const FILE_PACE = 500
 
 /**
  * How long a write may take to reach the appliance, in milliseconds: the rest of `REQUEST_WITHIN` is
@@ -81,8 +87,8 @@ export function within(limit: number) {
  */
 export const api = createClient<paths>({ headers: { 'Wrenway-Anti-Forgery': '1' }, fetch: within(REQUEST_WITHIN) })
 
-/** The option of a request that carries or fetches a configuration file: its longer time limit. */
-export const FILE_REQUEST = { fetch: within(FILE_REQUEST_WITHIN) }
+/** The option of a request that carries or fetches a configuration file of `bytes`: its longer time limit. */
+export const fileRequest = (bytes: number) => ({ fetch: within(FILE_REQUEST_WITHIN + bytes / FILE_PACE) })
 
 export type Schemas = components['schemas']
 export type Device = Schemas['Device']

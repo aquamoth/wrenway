@@ -12,7 +12,7 @@
 // towards the ground that has any. What is placed on another level is faint and can't be taken hold of; an
 // item that isn't placed can be, on any level.
 import { useEffect, useRef, useState, type ChangeEvent, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react'
-import { api, FILE_REQUEST } from '../../api/client'
+import { api, fileRequest } from '../../api/client'
 import { write } from '../../api/write'
 import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { cx } from '../../ui/cx'
@@ -314,7 +314,7 @@ function AddPlan({ add }: { add: (image: Parameters<typeof addPlan>[2]) => void 
     e.target.value = ''
     if (!file) return
     send('add', async () => {
-      const { data } = await write(api.POST('/api/v1/floor-plans/images', { ...FILE_REQUEST, body: file as never, bodySerializer: (body: unknown) => body as Blob, headers: { 'Content-Type': file.type || 'application/octet-stream' } }))
+      const { data } = await write(api.POST('/api/v1/floor-plans/images', { ...fileRequest(file.size), body: file as never, bodySerializer: (body: unknown) => body as Blob, headers: { 'Content-Type': file.type || 'application/octet-stream' } }))
       if (data) add(data)
     })
   }

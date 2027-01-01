@@ -1,5 +1,6 @@
 // The configuration file (docs/design/first-boot.md: The configuration file): downloading it, which
-// takes the admin password since the file is encrypted with it, and restoring one.
+// takes the admin password since the file is encrypted with it, and restoring one. Either is of
+// everything or of the settings alone (HowMuch.tsx).
 //
 // A restore the router accepted is one of two kinds (`POST /system/restore` answers which):
 //
@@ -7,7 +8,8 @@
 //   rollback is: the router goes on, with its own certificate and sessions. The page signs in with
 //   the password that opened the file (the admin password now) and loads afresh onto the Home tab
 //   (#128): the loaded page then confirms it, as every signed-in page confirms a risky change
-//   (confirm/confirm.ts).
+//   (confirm/confirm.ts). What a file with everything brings beside the settings is put in place then,
+//   and the core starts again for it, under the connection banner.
 // - On a router without History yet (202), the core starts again on the whole file, without a
 //   reboot, with its own certificate still (a file holds none), and keeps it at once: there is no
 //   confirm window to open, since the only way back would be the empty first boot (#132). So the page
@@ -18,16 +20,19 @@
 // as when this device can't reach the router on its new subnet), the page loads afresh as well, so
 // the red revert notice shows rather than a spinner that never ends.
 import { signIn } from '../api/account'
-import { api, FILE_REQUEST } from '../api/client'
+import { api, fileRequest } from '../api/client'
 import { SILENT, write, type Refusal } from '../api/write'
 import { loadHome } from '../daily/loadHome'
+
+/** How many bytes a file with everything may come to, for its time limit: the router doesn't say beforehand. */
+const EVERYTHING = 250_000_000
 
 /**
  * Downloads the configuration file, as the browser saves a file. Answers the appliance's refusal, if
  * any, which shows in the notification bar too.
  */
-export async function download(password: string): Promise<Refusal | undefined> {
-  const { data, refusal, response } = await write(api.POST('/api/v1/system/configuration', { body: { password }, parseAs: 'blob', ...FILE_REQUEST }))
+export async function download(password: string, everything: boolean): Promise<Refusal | undefined> {
+  const { data, refusal, response } = await write(api.POST('/api/v1/system/configuration', { body: { password, everything }, parseAs: 'blob', ...fileRequest(everything ? EVERYTHING : 0) }))
   if (refusal || !data) return refusal
   const disposition = response.headers.get('Content-Disposition') ?? ''
   const name = /filename="([^"]+)"/.exec(disposition)?.[1] ?? 'wrenway-configuration.age'
@@ -43,16 +48,22 @@ export async function download(password: string): Promise<Refusal | undefined> {
 /** Where a restore is sent: signed in (or at first boot), or from the recovery, before sign-in. */
 export type RestorePath = '/api/v1/system/restore' | '/api/v1/system/recovery/restore'
 
-export type RestoreRequest = { file: File; password: string; filePassword?: string; anotherBox?: boolean }
+export type RestoreRequest = { file: File; password: string; filePassword?: string; anotherBox?: boolean; settingsOnly?: boolean }
 
-/** Sends a restore, as a form with the file. */
-export async function restore(path: RestorePath, { file, password, filePassword, anotherBox }: RestoreRequest) {
-  const form = new FormData()
+/** Adds the file and what goes with it to `form`, a restore's or an install's. */
+export function bring(form: FormData, { file, password, filePassword, anotherBox, settingsOnly }: RestoreRequest) {
   form.append('file', file)
   form.append('password', password)
   if (filePassword) form.append('file_password', filePassword)
   if (anotherBox) form.append('another_box', 'true')
-  return api.POST(path, { body: form as never, bodySerializer: (body: unknown) => body as FormData, ...FILE_REQUEST })
+  if (settingsOnly) form.append('settings_only', 'true')
+}
+
+/** Sends a restore, as a form with the file. */
+export async function restore(path: RestorePath, request: RestoreRequest) {
+  const form = new FormData()
+  bring(form, request)
+  return api.POST(path, { body: form as never, bodySerializer: (body: unknown) => body as FormData, ...fileRequest(request.file.size) })
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))

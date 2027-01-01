@@ -10,7 +10,9 @@
 // - the file's own password too, signed in, only once the appliance said the admin password doesn't
 //   open the file (`file_password_needed`);
 // - a file from another box: the appliance says so before anything changes (`another_box`), the
-//   form shows its words, and the primary button restores it all the same.
+//   form shows its words, and the primary button restores it all the same;
+// - how much of the file is restored, once it is chosen: everything in it, or its settings alone
+//   (HowMuch.tsx).
 //
 // A wrong password outlines its field red and says so over the screen, in the appliance's words
 // ("Incorrect admin password." or "Incorrect file password."); a file that isn't one, or is from a
@@ -25,6 +27,7 @@ import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'reac
 import { write, type Refusal, type WriteOptions } from '../api/write'
 import { cx } from '../ui/cx'
 import { AccountName, PasswordField } from '../ui/PasswordField'
+import { HowMuch } from './HowMuch'
 import { restore, revertNoticeAt, signInOnceBack, type RestorePath, type RestoreRequest } from './configuration'
 
 /** How long the page waits for the router after a restore before it says what may help, in milliseconds. */
@@ -78,6 +81,7 @@ export function useRestore({ path, form, passwordLabel, action, send, onWifi = f
   const [askFilePassword, setAskFilePassword] = useState(false)
   const [anotherBox, setAnotherBox] = useState<string | null>(null)
   const [wrong, setWrong] = useState<'password' | 'file-password' | 'file' | null>(null)
+  const [everything, setEverything] = useState(true)
   const [pending, setPending] = useState(false)
   // Accepted: the page waits for the router, and after `REPLUG_AFTER` says what may help.
   const [waiting, setWaiting] = useState(false)
@@ -94,7 +98,7 @@ export function useRestore({ path, form, passwordLabel, action, send, onWifi = f
     event.preventDefault()
     if (!file || !password || (askFilePassword && !filePassword) || pending) return
     setPending(true)
-    const request = { file, password, filePassword: askFilePassword ? filePassword : undefined, anotherBox: anotherBox !== null }
+    const request = { file, password, filePassword: askFilePassword ? filePassword : undefined, anotherBox: anotherBox !== null, settingsOnly: !everything }
     // The router's admin password is the one that opened the file from now on.
     const opens = askFilePassword ? filePassword : password
     let refusal: Refusal | undefined
@@ -162,6 +166,18 @@ export function useRestore({ path, form, passwordLabel, action, send, onWifi = f
           }}
         />
       </label>
+      {file && (
+        <HowMuch
+          label="What to restore"
+          everything={everything}
+          onChange={(everything) => {
+            setEverything(everything)
+            // What the appliance says of another box depends on it.
+            setAnotherBox(null)
+          }}
+          says={everything ? 'All the file holds.' : 'Not its traffic history, floor plans or plugin sign-ins.'}
+        />
+      )}
       <PasswordField
         label={passwordLabel}
         placeholder={passwordLabel}
