@@ -209,7 +209,7 @@ Something that joins several devices behind one port without saying what it is: 
 _Avoid_: unknown switch, hub
 
 **Floor plan**:
-An image the owner puts behind the network map, of a floor or a building, any number of them. The owner **places** devices, switches, access points, the appliance and the Internet on it, or beside it: a placed item keeps its spot on the map, any other sits by what it hangs off. Extra information for the owner, no configuration: it is in no revision and no configuration file, and kept until a factory reset.
+An image the owner puts behind the network map, of a floor or a building, any number of them, each on a **level**: 0 the ground floor, those above it from 1, those below it from −1. The owner **places** devices, switches, access points, the appliance and the Internet on it, or beside it: a placed item keeps its spot on the map, any other sits by what it hangs off. Extra information for the owner, no configuration: it is in no revision and no configuration file, and kept until a factory reset.
 _Avoid_: blueprint, background, pin (an item is placed)
 
 **Coverage**:

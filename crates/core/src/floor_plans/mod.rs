@@ -58,6 +58,8 @@ const SAME_PLACE: f64 = 0.02;
 /// How far out something may be on the map, and how wide a plan may be drawn, in the map's units.
 const FAR: f64 = 1_000_000.0;
 const WIDTHS: std::ops::RangeInclusive<f64> = 10.0..=100_000.0;
+/// The levels a plan can be on, the ground floor being 0.
+const LEVELS: std::ops::RangeInclusive<i32> = -99..=99;
 
 /// An image as it is kept.
 #[derive(Clone, PartialEq, Eq)]
@@ -121,7 +123,7 @@ fn patched(spec: FloorPlansSpec, patch: FloorPlansSpecPatch) -> Result<FloorPlan
         return invalid(format!("There can be at most {MOST_PLANS} floor plans and {MOST_PLACES} places."));
     }
     let mut ids = BTreeSet::new();
-    for FloorPlan { id, x, y, width, turns, .. } in &spec.plans {
+    for FloorPlan { id, x, y, width, turns, level, .. } in &spec.plans {
         let named = (1..=64).contains(&id.len())
             && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
             && ids.insert(id.as_str());
@@ -131,6 +133,9 @@ fn patched(spec: FloorPlansSpec, patch: FloorPlansSpecPatch) -> Result<FloorPlan
         // A number that is none is in no range.
         if !(on_the_map(*x) && on_the_map(*y) && WIDTHS.contains(width) && *turns <= 3) {
             return invalid(format!("Floor plan {id} can't be drawn there."));
+        }
+        if !LEVELS.contains(level) {
+            return invalid(format!("Floor plan {id} can't be on level {level}."));
         }
     }
     let mut items = BTreeSet::new();

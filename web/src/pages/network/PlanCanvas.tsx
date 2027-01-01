@@ -2,7 +2,8 @@
 // focus bends the map (`lens` in layout.ts), so an image can't just be moved and scaled along: for each
 // point of the screen the shader works out which point of the map is there, the lens the other way
 // round, and shows what the plan has there. So a plan and what is placed on it always move as one, and so
-// does the heatmap over it (#421, coverage.ts).
+// does the heatmap over it (#421, coverage.ts). The level a plan is lined up with (#519) is a trace over
+// it: its dark lines alone, in light blue.
 import { useEffect, useRef, useState } from 'react'
 import type { Heat } from './coverage'
 import { reach, type Lens } from './layout'
@@ -25,6 +26,8 @@ uniform vec2 extent;    // its size there, before it is turned
 uniform int turns;
 uniform sampler2D image;
 uniform float strength; // how much it covers what is under it
+uniform bool trace;     // its dark alone, in TRACE
+const vec3 TRACE = vec3(.15, .39, .92);
 out vec4 colour;
 void main() {
   vec2 p = vec2(gl_FragCoord.x - size.x / 2., size.y / 2. - gl_FragCoord.y) / density;
@@ -36,11 +39,13 @@ void main() {
   vec2 at = m / extent + .5;
   vec4 there = texture(image, at);
   bool on = left > 0. && all(greaterThanEqual(at, vec2(0.))) && all(lessThanEqual(at, vec2(1.)));
+  if (trace) there = vec4(TRACE, 1.) * (there.a - dot(there.rgb, vec3(.3, .59, .11)));
   colour = on ? there * strength : vec4(0.);
 }`
 
 /** How much of what is under it a plan covers. A heatmap's own pixels say it. */
 const PLAN = 0.8
+const TRACE = 0.5
 
 type Gl = { gl: WebGL2RenderingContext; at: (name: string) => WebGLUniformLocation | null; textures: Map<string, WebGLTexture>; heats: Map<Heat, WebGLTexture> }
 
@@ -97,10 +102,14 @@ function heatTexture({ gl }: Gl, { width, height, pixels }: Heat): WebGLTexture 
 
 type PlanCanvasProps = {
   plans: Laid[]
+  /** The plans these are lined up with. */
+  trace?: Laid[]
   view: Lens
   /** The heatmap over each plan that has one, by the plan's id. */
   heat?: Map<string, Heat>
 }
+
+const NONE: Laid[] = []
 
 export function PlanCanvas(props: PlanCanvasProps) {
   // A browser may take the drawing away, as from a page long in the background: a new canvas then.
@@ -108,10 +117,10 @@ export function PlanCanvas(props: PlanCanvasProps) {
   return <Canvas key={canvases} {...props} onLost={() => setCanvases((n) => n + 1)} />
 }
 
-function Canvas({ plans, view, heat, onLost }: PlanCanvasProps & { onLost: () => void }) {
+function Canvas({ plans, trace = NONE, view, heat, onLost }: PlanCanvasProps & { onLost: () => void }) {
   const canvas = useRef<HTMLCanvasElement>(null)
   const drawing = useRef<Gl | undefined>(undefined)
-  const images = useImages(plans)
+  const images = useImages(plans, trace)
   const lost = useRef(onLost)
   const [able, setAble] = useState(true)
 
@@ -157,17 +166,22 @@ function Canvas({ plans, view, heat, onLost }: PlanCanvasProps & { onLost: () =>
     gl.uniform1i(at('flatView'), view.flat ? 1 : 0)
     gl.uniform2f(at('centre'), view.centre.x, view.centre.y)
     gl.uniform1f(at('zoom'), view.zoom)
-    for (const plan of plans) {
+    const draw = (plan: Laid, strength: number) => {
       const image = images.get(plan.image)
-      if (!image) continue
+      if (!image) return
       const made = textures.get(plan.image) ?? texture(now, image)
       textures.set(plan.image, made)
       gl.bindTexture(gl.TEXTURE_2D, made)
       gl.uniform2f(at('middle'), plan.x, plan.y)
       gl.uniform2f(at('extent'), plan.w, plan.h)
       gl.uniform1i(at('turns'), plan.turns)
-      gl.uniform1f(at('strength'), PLAN)
+      gl.uniform1f(at('strength'), strength)
       gl.drawArrays(gl.TRIANGLES, 0, 3)
+    }
+    gl.uniform1i(at('trace'), 0)
+    for (const plan of plans) {
+      draw(plan, PLAN)
+      if (!images.has(plan.image)) continue
       const over = heat?.get(plan.id)
       if (!over) continue
       const warm = heats.get(over) ?? heatTexture(now, over)
@@ -181,20 +195,22 @@ function Canvas({ plans, view, heat, onLost }: PlanCanvasProps & { onLost: () =>
       gl.drawArrays(gl.TRIANGLES, 0, 3)
       gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     }
+    gl.uniform1i(at('trace'), 1)
+    for (const plan of trace) draw(plan, TRACE)
   })
 
   return (
     <>
-      <canvas ref={canvas} aria-hidden="true" data-drawn={able ? plans.filter((p) => images.has(p.image)).length : 0} data-heat={able ? (heat?.size ?? 0) : 0} className="pointer-events-none absolute inset-0 size-full" />
+      <canvas ref={canvas} aria-hidden="true" data-drawn={able ? plans.filter((p) => images.has(p.image)).length : 0} data-trace={able ? trace.filter((p) => images.has(p.image)).length : 0} data-heat={able ? (heat?.size ?? 0) : 0} className="pointer-events-none absolute inset-0 size-full" />
       {!able && plans.length > 0 && <p className="absolute inset-x-0 top-0 px-4 text-center text-sm text-slate-500">This browser can't draw floor plans: turn on hardware acceleration in its settings.</p>}
     </>
   )
 }
 
-/** The plans' images by their hash, each once it is here. */
-function useImages(plans: Laid[]): Map<string, HTMLImageElement> {
+/** The images of plans by their hash, each once it is here. */
+function useImages(...plans: Laid[][]): Map<string, HTMLImageElement> {
   const [images, setImages] = useState(() => new Map<string, HTMLImageElement>())
-  const wanted = [...new Set(plans.map((p) => p.image))].sort().join(' ')
+  const wanted = [...new Set(plans.flat().map((p) => p.image))].sort().join(' ')
   useEffect(() => {
     let live = true
     for (const hash of wanted.split(' ').filter(Boolean)) {

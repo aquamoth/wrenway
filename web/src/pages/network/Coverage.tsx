@@ -1,7 +1,8 @@
 // The Wi-Fi's coverage on the floor plans (#421): a heatmap over the network map, of the best signal at
 // each place or of one access point, on one band (coverage.ts), from deep green to deep red over the whole
 // plan. Each place that was measured is a dot in its own signal's colour; the rest is a guess from them.
-// A tap on an access point shows its heatmap, and on a dot everything measured there.
+// A tap on an access point shows its heatmap, and on a dot everything measured there. It is of one level of the
+// home at a time (#519), and the guess goes by what was measured on them all.
 //
 // While someone measures with the phone the page is open on (`measuring`, useMeasuring.ts), the card says
 // what to do now, and a tap is where they stand: MeasuringScreen.tsx fills the screen until that place is
@@ -20,7 +21,7 @@ import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { cx } from '../../ui/cx'
 import { Segmented } from '../../ui/Segmented'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
-import { bandsOf, colourOf, heatOf, knownOn, listed, RAMP, rowsOf, says, signalAt, signalOnAny, unmeasured, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
+import { bandsOf, colourOf, heatOf, knownOf, listed, RAMP, rowsOf, says, signalAt, signalOnAny, unmeasured, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
 import type { Pt } from './layout'
 import { MeasuringScreen } from './MeasuringScreen'
 import { NetworkMap, type NetworkMapProps } from './NetworkMap'
@@ -35,7 +36,7 @@ const INK = '#1e293b'
 
 type AccessPoint = { id: string; name: string; measurable: boolean }
 
-export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<NetworkMapProps, 'root' | 'reach' | 'internet' | 'mark'> & { floorPlans: FloorPlans; measuring: boolean }) {
+export function Coverage({ floorPlans, level, measuring: isMeasuring, ...map }: Pick<NetworkMapProps, 'root' | 'reach' | 'internet' | 'mark'> & { floorPlans: FloorPlans; level: number; measuring: boolean }) {
   const openSheet = useOpenSheet()
   const accessPoints = useAccessPoints(floorPlans)
   const wifi = useLive('wifi')?.[0]?.spec.name ?? 'your Wi-Fi'
@@ -45,7 +46,8 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
   const done = isMeasuring && !!spot && !!measuring?.place?.done && !measuring.trouble && !refused
   const [startingOver, setStartingOver] = useState(false)
 
-  const plans = useMemo(() => laid(floorPlans), [floorPlans])
+  const all = useMemo(() => laid(floorPlans), [floorPlans])
+  const plans = useMemo(() => all.filter((p) => p.level === level), [all, level])
   // One forgotten since counts no more.
   const measurements = useMemo(
     () => floorPlans.status.measurements.map((m) => ({ ...m, signals: m.signals.filter((s) => accessPoints.some((a) => a.id === s.access_point)) })),
@@ -55,16 +57,15 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
   const band = bands.includes(wanted) ? wanted : bands[0]
   const chosen = !isMeasuring && accessPoints.some((a) => a.id === accessPoint) ? accessPoint : undefined
   const shown = useMemo(() => ({ accessPoint: chosen, band }), [chosen, band])
-  const heat = useMemo(
-    () =>
-      new Map(
-        plans.flatMap((plan): [string, Heat][] => {
-          const made = heatOf(plan, knownOn(plan.id, measurements, shown, floorPlans.spec))
-          return made ? [[plan.id, made]] : []
-        }),
-      ),
-    [plans, measurements, shown, floorPlans],
-  )
+  const heat = useMemo(() => {
+    const known = knownOf(all, measurements, shown, floorPlans.spec)
+    return new Map(
+      plans.flatMap((plan): [string, Heat][] => {
+        const made = heatOf(plan, known)
+        return made ? [[plan.id, made]] : []
+      }),
+    )
+  }, [all, plans, measurements, shown, floorPlans])
 
   const onTap = (at: Pt) => {
     // Not before the phone is found: there is nobody to ask until then.
@@ -86,6 +87,7 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
         {...map}
         flat
         floorPlans={floorPlans}
+        level={level}
         onOpen={() => {}}
         cover={{
           heat,

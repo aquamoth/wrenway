@@ -29,6 +29,9 @@
 // The grid beside the funnel turns the fisheye on or off, for a flat map (#477, fisheye.ts): off to begin with
 // over floor plans, and on without them. The map is flat while arranging, whichever it is.
 //
+// Plans on several levels of the home (#519) are looked at one level at a time: the steps in the map's corner
+// (LevelPicker.tsx) go from one that has a plan to the next, and while arranging to every level.
+//
 // With floor plans there, Wi-Fi coverage at the foot of the map shows the heatmaps of the access points
 // instead (#421, Coverage.tsx), without the devices. Measure and Done stand beside the heading then: Done
 // ends the measuring first, and then the coverage.
@@ -58,9 +61,11 @@ import { setFisheye, useFisheye } from './fisheye'
 import { useFilter } from './filter'
 import { Coverage } from './Coverage'
 import { Funnel } from './Filters'
+import { setLevel, useLevel } from './level'
+import { LevelPicker } from './LevelPicker'
 import { useMark } from './mark'
 import { NetworkMap } from './NetworkMap'
-import { movedOnPlans, type FloorPlans } from './plans'
+import { levelsOf, movedOnPlans, nearestLevel, type FloorPlans } from './plans'
 import { keyOf, ROUTER, tree, type Node } from './tree'
 
 export function NetworkTab({ go }: TabProps) {
@@ -79,6 +84,10 @@ export function NetworkTab({ go }: TabProps) {
   const [focus, setFocus] = useState<{ key: string }>()
   const [coverage, setCoverage] = useState<'shown' | 'measuring'>()
 
+  const levels = useMemo(() => (floorPlans ? levelsOf(floorPlans) : []), [floorPlans])
+  const wanted = useLevel()
+  const level = draft && !coverage ? wanted : nearestLevel(levels, wanted)
+
   const root = useMemo(() => infrastructure && links && devices && tree(infrastructure, links, coverage ? [] : devices, filter, anomalies, coverage || draft ? undefined : wan), [infrastructure, links, devices, filter, anomalies, coverage, draft, wan])
 
   const known = (reach: Reach): Reach => (reached ? reach : 'unknown')
@@ -92,9 +101,9 @@ export function NetworkTab({ go }: TabProps) {
 
   const drawMap = (root: Node, floorPlans: FloorPlans, wan: Wan) => {
     const all = { root, reach, internet: known(internet(wan)), mark }
-    if (coverage) return <Coverage {...all} floorPlans={floorPlans} measuring={coverage === 'measuring'} />
-    if (draft) return <ArrangeMap {...all} draft={draft} />
-    return <NetworkMap {...all} onOpen={onOpen} focus={focus} floorPlans={floorPlans} flat={!fisheye} />
+    if (coverage) return <Coverage {...all} floorPlans={floorPlans} level={level} measuring={coverage === 'measuring'} />
+    if (draft) return <ArrangeMap {...all} draft={draft} level={level} />
+    return <NetworkMap {...all} onOpen={onOpen} focus={focus} floorPlans={floorPlans} level={level} flat={!fisheye} />
   }
 
   return (
@@ -117,6 +126,7 @@ export function NetworkTab({ go }: TabProps) {
       <div className="relative min-h-64 flex-1" style={{ marginInline: 'calc(50% - 50vw)' }}>
         {/* Nothing until the appliance has said. */}
         {wan && root && floorPlans && drawMap(root, floorPlans, wan)}
+        {root && floorPlans && (draft && !coverage ? <LevelPicker level={level} onChange={setLevel} /> : levels.length > 1 && <LevelPicker level={level} levels={levels} onChange={setLevel} />)}
         {!coverage && !draft && !!floorPlans?.spec.plans.length && (
           <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
             <div className="pointer-events-auto">

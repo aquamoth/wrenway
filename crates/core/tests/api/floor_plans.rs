@@ -29,7 +29,7 @@ async fn arranged(core: &TestCore) -> Value {
     let (status, image) = upload(&core.client, png(300, 200)).await;
     assert_eq!((status, &image["width"], &image["height"]), (201, &json!(300), &json!(200)));
     json!({
-        "plans": [{ "id": "ground", "image": image["id"], "x": 10.0, "y": -20.5, "width": 1000.0, "turns": 1 }],
+        "plans": [{ "id": "ground", "image": image["id"], "x": 10.0, "y": -20.5, "width": 1000.0, "turns": 1, "level": -1 }],
         "places": [
             { "item": { "kind": "infrastructure", "id": "appliance" }, "plan": "ground", "x": 0.25, "y": 0.5 },
             { "item": { "kind": "internet" }, "plan": null, "x": -900.0, "y": 0.0 },

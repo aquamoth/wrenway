@@ -136,14 +136,14 @@ describe('the flat map', () => {
   const size = { w: 400, h: 700 }
   const items = [{ x: -300, y: 0 }, { x: 300, y: 100 }, { x: 0, y: 400 }]
 
-  it('opens showing every item and floor plan, with room for the names and at the foot', () => {
+  it('opens showing every item and floor plan, with room for the names, at the foot and at the top', () => {
     const corners = [{ x: -500, y: -200 }, { x: 350, y: 600 }]
-    const view = { ...size, ...fit(items, corners, size, 80), flat: true }
+    const view = { ...size, ...fit(items, corners, size, 80, 60), flat: true }
     for (const [points, room] of [[items, 40], [corners, 16]] as const) {
       for (const p of points.map((p) => lens(view, p))) {
         expect(p.x).toBeGreaterThanOrEqual(room - 0.01)
         expect(p.x).toBeLessThanOrEqual(size.w - room + 0.01)
-        expect(p.y).toBeGreaterThanOrEqual(room - 0.01)
+        expect(p.y).toBeGreaterThanOrEqual(60 + room - 0.01)
         expect(p.y).toBeLessThanOrEqual(size.h - 80 - room + 0.01)
       }
     }

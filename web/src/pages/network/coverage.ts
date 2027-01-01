@@ -4,12 +4,13 @@
 // on one band.
 //
 // The heatmap covers the whole plan, so most of it is a guess (`guessed`), made for each access point by
-// itself: its signal fades with the distance from where it is placed on the plan, as fast as the places
-// measured say, and near each place it is drawn to what was measured there. An access point that isn't
+// itself: its signal fades with the distance from where it is placed, as fast as the places measured say, and
+// near each place it is drawn to what was measured there. The plans lie lined up on the map, one level over
+// another (#519), so the guess goes by every place on any of them; each level between costs some signal. An access point that isn't
 // among a place's signals wasn't measured there, which is no weak signal, so that place says nothing of it.
 import type { Schemas } from '../../api/client'
 import type { Pt } from './layout'
-import type { FloorPlans, Laid } from './plans'
+import { toMap, type FloorPlans, type Laid } from './plans'
 
 export type Measurement = Schemas['Measurement']
 export type Signal = Schemas['MeasuredSignal']
@@ -18,11 +19,14 @@ export type Band = Schemas['Band']
 /** One access point's heatmap, by its id, or that of the best signal at each place. */
 export type Shown = { accessPoint?: string; band: Band }
 
-/** A place on a plan with an access point's signal there. */
-export type Point = Pt & { dbm: number }
+/** A point of the home: where on the map, and on which level. */
+export type Spot = Pt & { level: number }
 
-/** What is known of an access point on a plan: where it was measured, and where it is, if it is placed there. */
-export type Known = { points: Point[]; at?: Pt }
+/** A place with an access point's signal there. */
+export type Point = Spot & { dbm: number }
+
+/** What is known of an access point: where it was measured, and where it is, if it is placed on a plan, with that plan's longer side. */
+export type Known = { points: Point[]; at?: Spot & { side: number } }
 
 /** A heatmap as a picture, its colours multiplied by how see-through they are. */
 export type Heat = { width: number; height: number; pixels: Uint8Array }
@@ -60,19 +64,23 @@ export function signalOnAny(measurement: Pick<Measurement, 'signals'>, band: Ban
   return [band, ...BANDS].map((band) => signalAt(measurement, { band })).find((signal) => signal)
 }
 
-/** What is known of each access point that is shown and was measured on a plan. */
-export function knownOn(plan: string, measurements: Measurement[], { accessPoint, band }: Shown, { places }: FloorPlans['spec']): Known[] {
+/** What is known of each access point that is shown and was measured, on any of the plans. */
+export function knownOf(plans: Laid[], measurements: Measurement[], { accessPoint, band }: Shown, { places }: FloorPlans['spec']): Known[] {
+  const by = new Map(plans.map((plan) => [plan.id, plan]))
+  const spotOn = (plan: Laid, part: Pt): Spot => ({ ...toMap(plan, part), level: plan.level })
   const known = new Map<string, Point[]>()
   for (const { spot, signals } of measurements) {
-    if (spot.plan !== plan) continue
+    const plan = by.get(spot.plan)
+    if (!plan) continue
     for (const s of signals) {
       if (s.band !== band || (accessPoint !== undefined && s.access_point !== accessPoint)) continue
-      known.set(s.access_point, [...(known.get(s.access_point) ?? []), { x: spot.x, y: spot.y, dbm: s.signal_dbm }])
+      known.set(s.access_point, [...(known.get(s.access_point) ?? []), { ...spotOn(plan, spot), dbm: s.signal_dbm }])
     }
   }
   return [...known].map(([id, points]) => {
-    const place = places.find((p) => p.plan === plan && p.item.kind === 'infrastructure' && p.item.id === id)
-    return { points, at: place && { x: place.x, y: place.y } }
+    const place = places.find((p) => p.item.kind === 'infrastructure' && p.item.id === id)
+    const plan = place?.plan ? by.get(place.plan) : undefined
+    return { points, at: place && plan && { ...spotOn(plan, place), side: Math.max(plan.w, plan.h) } }
   })
 }
 
@@ -93,6 +101,7 @@ export function colourOf(dbm: number): number[] {
  * longer side: the signal one such side away (`far`) and how much it falls with ten times the distance
  * (`fall`), each give or take its `±`; how much walls and the like shift it, and how far one such shift
  * reaches; how much a measurement is off by itself; and how near an access point it stops rising.
+ * A level is a `storey` high, and one between costs `floor`, give or take `floorOff`.
  * `placed` for one whose place on the plan is known, `unplaced` for one that is only known by its signals.
  * They did best on made-up homes (docs/development/features.md, "Wi-Fi coverage").
  */
@@ -101,6 +110,9 @@ const PRIOR = {
   unplaced: { far: -65, farOff: 8, fall: 0, fallOff: 0, shift: 15, reaches: 1 },
   off: 2,
   near: 0.1,
+  storey: 0.2,
+  floor: 12,
+  floorOff: 6,
 }
 /**
  * Places closer together than this, with signals as alike as this in dB, are taken as one, their average: a
@@ -110,38 +122,44 @@ const TOGETHER = 1 / 24
 const ALIKE = 6
 
 /**
- * The signal anywhere on a plan `w` by `h`, by a part of it, guessed from what is known of one access point:
- * a Gaussian process whose mean falls with the distance.
+ * The signal anywhere in the home, guessed from what is known of one access point: a Gaussian process whose
+ * mean falls with the distance. Distances are parts of `side`, the longer side of the plan the access point is
+ * on, or of the one that is drawn where it is on none.
  */
-export function guessed({ points, at }: Known, { w, h }: Pick<Laid, 'w' | 'h'>): (part: Pt) => number {
-  const longer = Math.max(w, h)
-  const scaled = ({ x, y }: Pt): Pt => ({ x: (x * w) / longer, y: (y * h) / longer })
+export function guessed({ points, at }: Known, drawn: Pick<Laid, 'w' | 'h'>): (spot: Spot) => number {
+  const side = at?.side ?? Math.max(drawn.w, drawn.h)
+  type Scaled = { x: number; y: number; z: number }
+  const scaled = ({ x, y, level }: Spot): Scaled => ({ x: x / side, y: y / side, z: level * PRIOR.storey })
+  const apart = (p: Scaled, q: Scaled) => Math.hypot(p.x - q.x, p.y - q.y, p.z - q.z)
   const prior = at ? PRIOR.placed : PRIOR.unplaced
   const source = at && scaled(at)
-  /** How far off the access point, in tens. */
-  const tens = (p: Pt) => (source ? Math.log10(Math.max(PRIOR.near, Math.hypot(p.x - source.x, p.y - source.y))) : 0)
-  const mean = (t: number) => prior.far - prior.fall * t
-  const alike = (p: Pt, q: Pt, tp: number, tq: number) => prior.shift ** 2 * Math.exp(-Math.hypot(p.x - q.x, p.y - q.y) / prior.reaches) + prior.farOff ** 2 + prior.fallOff ** 2 * tp * tq
+  /** How far off the access point, in tens, and how many levels between. */
+  const from = (p: Scaled, level: number) => ({ tens: source ? Math.log10(Math.max(PRIOR.near, apart(p, source))) : 0, floors: at ? Math.abs(level - at.level) : 0 })
+  type From = ReturnType<typeof from>
+  const mean = ({ tens, floors }: From) => prior.far - prior.fall * tens - PRIOR.floor * floors
+  const alike = (p: Scaled & From, q: Scaled & From) =>
+    prior.shift ** 2 * Math.exp(-apart(p, q) / prior.reaches) + prior.farOff ** 2 + prior.fallOff ** 2 * p.tens * q.tens + PRIOR.floorOff ** 2 * p.floors * q.floors
 
   const together = new Map<string, Point[]>()
   for (const point of points) {
-    const p = { ...scaled(point), dbm: point.dbm }
-    const cell = `${Math.floor(p.x / TOGETHER)} ${Math.floor(p.y / TOGETHER)} ${Math.floor(p.dbm / ALIKE)}`
-    together.set(cell, [...(together.get(cell) ?? []), p])
+    const p = scaled(point)
+    const cell = `${point.level} ${Math.floor(p.x / TOGETHER)} ${Math.floor(p.y / TOGETHER)} ${Math.floor(point.dbm / ALIKE)}`
+    together.set(cell, [...(together.get(cell) ?? []), point])
   }
   const average = (of: Point[], key: keyof Point) => of.reduce((sum, p) => sum + p[key], 0) / of.length
   const known = [...together.values()].map((of) => {
-    const p = { x: average(of, 'x'), y: average(of, 'y') }
-    return { ...p, dbm: average(of, 'dbm'), off: PRIOR.off ** 2 / of.length, tens: tens(p) }
+    const { level } = of[0]
+    const p = scaled({ x: average(of, 'x'), y: average(of, 'y'), level })
+    return { ...p, ...from(p, level), dbm: average(of, 'dbm'), off: PRIOR.off ** 2 / of.length }
   })
   const weights = solve(
-    known.map((p, i) => known.map((q, j) => alike(p, q, p.tens, q.tens) + (i === j ? p.off : 0))),
-    known.map((p) => p.dbm - mean(p.tens)),
+    known.map((p, i) => known.map((q, j) => alike(p, q) + (i === j ? p.off : 0))),
+    known.map((p) => p.dbm - mean(p)),
   )
-  return (part) => {
-    const p = scaled(part)
-    const t = tens(p)
-    return known.reduce((sum, q, i) => sum + weights[i] * alike(p, q, t, q.tens), mean(t))
+  return (spot) => {
+    const s = scaled(spot)
+    const p = { ...s, ...from(s, spot.level) }
+    return known.reduce((sum, q, i) => sum + weights[i] * alike(p, q), mean(p))
   }
 }
 
@@ -168,7 +186,7 @@ function solve(a: number[][], b: number[]): number[] {
 }
 
 /** The heatmap over a plan: the best signal at each part of it of the access points that are `known`; none without any. */
-export function heatOf(plan: Pick<Laid, 'w' | 'h'>, known: Known[]): Heat | undefined {
+export function heatOf(plan: Laid, known: Known[]): Heat | undefined {
   if (!known.length) return undefined
   const guesses = known.map((k) => guessed(k, plan))
   const longer = Math.max(plan.w, plan.h)
@@ -176,8 +194,8 @@ export function heatOf(plan: Pick<Laid, 'w' | 'h'>, known: Known[]): Heat | unde
   const pixels = new Uint8Array(width * height * 4)
   for (let row = 0; row < height; row++) {
     for (let column = 0; column < width; column++) {
-      const part = { x: (column + 0.5) / width, y: (row + 0.5) / height }
-      const dbm = Math.max(...guesses.map((guess) => guess(part)))
+      const spot = { ...toMap(plan, { x: (column + 0.5) / width, y: (row + 0.5) / height }), level: plan.level }
+      const dbm = Math.max(...guesses.map((guess) => guess(spot)))
       pixels.set([...colourOf(dbm).map((c) => Math.round(c * COVER)), Math.round(255 * COVER)], (row * width + column) * 4)
     }
   }

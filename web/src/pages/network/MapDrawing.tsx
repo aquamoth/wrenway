@@ -4,7 +4,7 @@
 import type { KeyboardEvent, ReactNode } from 'react'
 import { DeviceArt, GREYED, HubArt, HubLabel, InternetArt, SELECTED, SignalBadge, SpeedBadge, TrustedTick, type Reach } from './art'
 import type { Drawn, Placed } from './layout'
-import { elsewhereKey, labelDrop, type BadgeDrawn, type Mark, type Scene } from './scene'
+import { elsewhereKey, FADED, labelDrop, type BadgeDrawn, type Mark, type Scene } from './scene'
 import { ICON } from './shapes'
 import type { Node } from './tree'
 
@@ -36,27 +36,23 @@ export function MapDrawing({ scene: s, size, mark, reach, internet, ticks, onHub
   const grab = (node: Node) => onGrab && (() => onGrab(node))
   const ring = (node: Node) => picked === node.key && <circle r={ICON + 4} fill="none" stroke={SELECTED} strokeWidth={2.5} />
   const internetArt = s.internet && <InternetArt node={s.internet.placed.node} labels={s.internet.labels} reach={internet} />
-  return (
-    <svg width={size.w} height={size.h} className="absolute inset-0">
-      {under}
-      <g aria-hidden="true" pointerEvents="none">
-        {s.lines.map((l) => (
-          <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" strokeDasharray={l.attach.unknown ? `${3 * l.k} ${6 * l.k}` : undefined} opacity={l.opacity} style={l.greyed ? GREYED : undefined} />
-        ))}
-      </g>
-      <g role="list" aria-label="Network">
-        {s.internet && (
-          <g role="listitem">
-            <Control label={name(s.internet.placed.node)} current={picked === s.internet.placed.node.key} onActivate={() => onDevice(s.internet!.placed)} onGrab={grab(s.internet.placed.node)} transform={at(s.internet.at)}>
+  /** What is on the level looked at, or what is `faded`, which lies under it, and isn't to be taken hold of. */
+  const items = (faded: boolean) => {
+    const level = faded ? { opacity: FADED, pointerEvents: onGrab && ('none' as const) } : {}
+    return (
+      <>
+        {s.internet?.faded === faded && (
+          <g key="internet" role="listitem" {...level}>
+            <Control off={faded && !!onGrab} label={name(s.internet.placed.node)} current={picked === s.internet.placed.node.key} onActivate={() => onDevice(s.internet!.placed)} onGrab={grab(s.internet.placed.node)} transform={at(s.internet.at)}>
               <rect x={-40} y={-22} width={80} height={s.internet.labels ? 78 : 44} fill="transparent" />
               {ring(s.internet.placed.node)}
               {internetArt}
             </Control>
           </g>
         )}
-        {s.devices.map(({ placed: p, at: d, labels }) => (
-          <g key={p.node.key} role="listitem">
-            <Control label={name(p.node)} current={picked === p.node.key} onActivate={() => onDevice(p)} onGrab={grab(p.node)} transform={at(d)}>
+        {s.devices.filter((d) => d.faded === faded).map(({ placed: p, at: d, labels }) => (
+          <g key={p.node.key} role="listitem" {...level}>
+            <Control off={faded && !!onGrab} label={name(p.node)} current={picked === p.node.key} onActivate={() => onDevice(p)} onGrab={grab(p.node)} transform={at(d)}>
               <rect x={-40} y={-22} width={80} height={labels ? 78 : 44} fill="transparent" />
               {ring(p.node)}
               {/* Cut off by the Black hole: greyed, with its own group's mark (#180). */}
@@ -68,10 +64,10 @@ export function MapDrawing({ scene: s, size, mark, reach, internet, ticks, onHub
             {p.node.elsewhere?.map((e) => <Badge key={e.parent.key} badge={s.badges.get(elsewhereKey(p.node, e.parent))} />)}
           </g>
         ))}
-        {s.hubs.map(({ placed: p, at: h, shape, ifaces, selected: isSelected, labels }) => (
-          <g key={p.node.key} role="listitem">
+        {s.hubs.filter((h) => h.faded === faded).map(({ placed: p, at: h, shape, ifaces, selected: isSelected, labels }) => (
+          <g key={p.node.key} role="listitem" {...level}>
             <Badge badge={s.badges.get(p.node.key)} />
-            <Control label={name(p.node)} current={isSelected} onActivate={() => onHub(p)} onGrab={grab(p.node)} transform={at(h)}>
+            <Control off={faded && !!onGrab} label={name(p.node)} current={isSelected} onActivate={() => onHub(p)} onGrab={grab(p.node)} transform={at(h)}>
               <rect x={-shape.w / 2 - 10} y={-shape.h / 2 - 10} width={shape.w + 20} height={labelDrop(shape) + shape.h / 2 + (labels ? 36 : 10)} fill="transparent" />
               {/* Waiting for trust: greyed, disc, interfaces and name, with no mark (#175); in the Black hole, greyed with its mark (#180). */}
               <g style={p.node.dim ? GREYED : undefined}>
@@ -82,20 +78,34 @@ export function MapDrawing({ scene: s, size, mark, reach, internet, ticks, onHub
             </Control>
           </g>
         ))}
+      </>
+    )
+  }
+  return (
+    <svg width={size.w} height={size.h} className="absolute inset-0">
+      {under}
+      <g aria-hidden="true" pointerEvents="none">
+        {s.lines.map((l) => (
+          <line key={l.key} x1={l.from.x} y1={l.from.y} x2={l.to.x} y2={l.to.y} stroke={l.stroke} strokeWidth={l.width} strokeLinecap="round" strokeDasharray={l.attach.unknown ? `${3 * l.k} ${6 * l.k}` : undefined} opacity={l.opacity} style={l.greyed ? GREYED : undefined} />
+        ))}
+      </g>
+      <g role="list" aria-label="Network">
+        {items(true)}
+        {items(false)}
       </g>
     </svg>
   )
 }
 
 /** An item as a control: a tap, Enter or Space activates it. */
-function Control({ label, current, onActivate, onGrab, transform, children }: { label: string; current?: boolean; onActivate: () => void; onGrab?: () => void; transform: string; children: ReactNode }) {
+function Control({ label, current, off, onActivate, onGrab, transform, children }: { label: string; current?: boolean; off?: boolean; onActivate: () => void; onGrab?: () => void; transform: string; children: ReactNode }) {
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== 'Enter' && e.key !== ' ') return
     e.preventDefault()
     onActivate()
   }
   return (
-    <g role="button" tabIndex={0} aria-label={label} aria-current={current ? 'true' : undefined} transform={transform} onClick={onActivate} onPointerDown={onGrab} onKeyDown={onKeyDown} className="cursor-pointer outline-none focus-visible:[&>rect:first-child]:stroke-blue-600">
+    <g role="button" tabIndex={off ? -1 : 0} aria-label={label} aria-disabled={off || undefined} aria-current={current ? 'true' : undefined} transform={transform} onClick={onActivate} onPointerDown={onGrab} onKeyDown={onKeyDown} className="cursor-pointer outline-none focus-visible:[&>rect:first-child]:stroke-blue-600">
       {children}
     </g>
   )

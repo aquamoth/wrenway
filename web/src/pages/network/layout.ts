@@ -177,14 +177,14 @@ export type Lens = { w: number; h: number; centre: Pt; zoom: number; flat?: bool
 /** What a view that shows everything keeps free round it: room for an item's name, and a little beside a floor plan. */
 const ROOM = { item: { x: 40, y: 56 }, plan: { x: 16, y: 16 } }
 
-/** The flat view that shows all of the items and the floor plans' corners, with `foot` kept free at the bottom of the screen. */
-export function fit(items: Pt[], corners: Pt[], size: { w: number; h: number }, foot = 0): { centre: Pt; zoom: number } {
+/** The flat view that shows all of the items and the floor plans' corners, with `foot` kept free at the bottom of the screen and `head` at its top. */
+export function fit(items: Pt[], corners: Pt[], size: { w: number; h: number }, foot = 0, head = 0): { centre: Pt; zoom: number } {
   const all = [...items, ...corners]
   const mid = (values: number[]) => (Math.min(...values) + Math.max(...values)) / 2
   const centre = { x: mid(all.map((p) => p.x)), y: mid(all.map((p) => p.y)) }
-  const zoomFor = (points: Pt[], room: Pt) => points.map((p) => Math.min((size.w / 2 - room.x) / Math.abs(p.x - centre.x), ((size.h - foot) / 2 - room.y) / Math.abs(p.y - centre.y)))
+  const zoomFor = (points: Pt[], room: Pt) => points.map((p) => Math.min((size.w / 2 - room.x) / Math.abs(p.x - centre.x), ((size.h - foot - head) / 2 - room.y) / Math.abs(p.y - centre.y)))
   const zoom = Math.max(0.02, Math.min(1.2, ...zoomFor(items, ROOM.item), ...zoomFor(corners, ROOM.plan)))
-  return { centre: { x: centre.x, y: centre.y + foot / 2 / zoom }, zoom }
+  return { centre: { x: centre.x, y: centre.y + (foot - head) / 2 / zoom }, zoom }
 }
 
 /** How far from the centre the focus draws the farthest things, across and up. */
