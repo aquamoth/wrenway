@@ -1,10 +1,11 @@
-# Unpacks a plugin, checks one, or erases one (wrenway-plugins, crates/debian-hal/src/bin/): the only
-# program that writes the plugins' store, /var/lib/wrenway-plugins. The HAL starts it through PID 1,
+# Unpacks a plugin, checks one, erases one, or saves or restores what one keeps (wrenway-plugins,
+# crates/debian-hal/src/bin/): the only program that writes the plugins' store, /var/lib/wrenway-plugins.
+# The HAL starts it through PID 1,
 # with its request in /run/wrenway-hal/plugins.json, and waits for it; when it fails, its status says
 # why. It is the HAL's own unit (ADR 0002), bounded to what that needs, as the upgrade's unit is.
 # Stopped or killed halfway, it leaves nothing that would run, and its next run clears what it left.
 [Unit]
-Description=Wrenway: unpack, check or erase a plugin
+Description=Wrenway: unpack, check, erase, save or restore a plugin
 # The HAL asks one thing after another, sometimes many.
 StartLimitIntervalSec=0
 
@@ -21,6 +22,8 @@ StateDirectoryMode=0700
 CapabilityBoundingSet=CAP_DAC_OVERRIDE
 NoNewPrivileges=yes
 ProtectSystem=strict
+# What each plugin keeps, and the core's files that it is saved to and restored from.
+ReadWritePaths=/var/lib/private
 ProtectHome=yes
 PrivateTmp=yes
 PrivateNetwork=yes

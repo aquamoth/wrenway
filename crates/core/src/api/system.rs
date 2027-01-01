@@ -10,12 +10,17 @@ use std::sync::Arc;
 
 use axum::{
     Extension,
-    extract::{DefaultBodyLimit, Multipart, Request, State, multipart::MultipartRejection},
+    body::Body,
+    extract::{
+        DefaultBodyLimit, Multipart, Request, State,
+        multipart::{Field, MultipartRejection},
+    },
     http::{StatusCode, header},
     middleware::from_fn,
     response::{IntoResponse, Response},
 };
 use serde::Deserialize;
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use utoipa_axum::{
     router::{OpenApiRouter, UtoipaMethodRouterExt},
     routes,
@@ -27,7 +32,7 @@ use super::{
     sign_ins::takes_the_password,
 };
 use crate::{
-    engine::{Brought, Engine, Restored},
+    engine::{Brought, Engine, Restored, no_room_for_a_file},
     resources::{
         Author, ConfirmWindow, Firmware, Job, OldAddress, OldAddressStatus, Recovery, RecoveryStatus, System, TimeZone,
     },
@@ -58,23 +63,15 @@ pub(super) fn routes() -> OpenApiRouter<Arc<Engine>> {
 
 /// The routes that take a configuration file.
 fn uploads(routes: OpenApiRouter<Arc<Engine>>) -> OpenApiRouter<Arc<Engine>> {
-    routes.layer(DefaultBodyLimit::max(most_uploaded())).layer(from_fn(one_upload_at_a_time))
+    routes.layer(DefaultBodyLimit::disable()).layer(from_fn(one_upload_at_a_time))
 }
 
-/// The largest configuration file a restore takes: far more than a store with years of History holds,
-/// and few enough bytes that one upload can't fill the box's memory.
-const MOST_UPLOADED: usize = 256 * 1024 * 1024;
-
-/// The largest one this box takes: [`MOST_UPLOADED`], or a quarter of its memory where that is less.
-fn most_uploaded() -> usize {
-    let quarter = crate::configuration::memory().map_or(u64::MAX, |memory| memory / 4);
-    usize::try_from(quarter).unwrap_or(usize::MAX).min(MOST_UPLOADED)
-}
+/// The most bytes a field of a form takes, but for its file: far more than a password.
+const MOST_TEXT: usize = 4096;
 
 /// Lets one upload (a restore's or an install's form) be read at a time; any other waits its turn,
-/// its bytes left unread. Each is read whole into memory, up to [`most_uploaded`], so without this a
-/// few sent at once could run the box out of memory, the recovery's restore, which answers before
-/// sign-in, among them. They are rare, and each is over in seconds, so waiting costs nobody.
+/// its bytes left unread. Each is read whole onto the disk, up to what [`Engine::upload`] says, so without
+/// this a few sent at once could fill it, the recovery's restore, which answers before sign-in, among them. They are rare, and each is over in seconds, so waiting costs nobody.
 async fn one_upload_at_a_time(request: axum::extract::Request, next: axum::middleware::Next) -> Response {
     static UPLOADS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
     let _turn = UPLOADS.acquire().await.expect("the semaphore is never closed");
@@ -385,6 +382,11 @@ async fn factory_reset_alone(
 pub struct Download {
     #[schema(example = "otter-maple-canyon-ember-417")]
     pub password: String,
+    /// `true` for everything: the traffic history, the sites, the floor plans and what the plugins keep,
+    /// such as their sign-ins, too.
+    #[serde(default)]
+    #[schema(default = false)]
+    pub everything: bool,
 }
 
 /// The configuration file: an age file, encrypted with a password.
@@ -398,6 +400,10 @@ pub struct ConfigurationFile(Vec<u8>);
 /// its private key: they belong to the box, which keeps them through a restore. It is encrypted with
 /// the admin password, which it needs again, in the age format: `age -d` opens it too, as a tar. Its
 /// name says the day, as `wrenway-configuration-2030-01-07.age`. It changes nothing.
+///
+/// With `everything` it holds the traffic history, the sites, the floor plans and what the plugins keep
+/// too, as `wrenway-everything-2030-01-07.age`: a router restored from it signs in to the plugins' services
+/// as this one.
 #[utoipa::path(
     post,
     path = "/system/configuration",
@@ -406,17 +412,37 @@ pub struct ConfigurationFile(Vec<u8>);
     responses(
         (status = 200, description = "The configuration file, as an attachment", content_type = "application/octet-stream", body = ConfigurationFile),
         (status = 401, description = "That isn't the admin password, or there is none yet (`wrong_password`)", body = ApiError),
+        (status = 409, description = "What a plugin keeps couldn't be saved just now (`plugin_not_saved`)", body = ApiError),
+        (status = 422, description = "The router's disk has no room to make the file (`no_room`), or its plugins can't be saved while it can't reach its hardware (`no_hal`)", body = ApiError),
         (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`)", body = ApiError)
     )
 )]
 async fn download(State(engine): State<Arc<Engine>>, Json(download): Json<Download>) -> Result<Response, Rejection> {
-    let (name, file) = engine.configuration(&download.password).await?;
+    let (name, file) = engine.configuration(&download.password, download.everything).await?;
     let disposition = format!("attachment; filename=\"{name}\"");
-    Ok((
-        [(header::CONTENT_TYPE, "application/octet-stream".to_owned()), (header::CONTENT_DISPOSITION, disposition)],
-        file,
-    )
-        .into_response())
+    let size = file.metadata().map_err(unread)?.len();
+    let headers = [
+        (header::CONTENT_TYPE, "application/octet-stream".to_owned()),
+        (header::CONTENT_DISPOSITION, disposition),
+        (header::CONTENT_LENGTH, size.to_string()),
+    ];
+    // It may be larger than the memory, so it is read as it is sent.
+    let sent = futures_util::stream::try_unfold(tokio::fs::File::from_std(file), |mut file| async move {
+        let mut bytes = vec![0; 64 * 1024];
+        let read = file.read(&mut bytes).await?;
+        bytes.truncate(read);
+        Ok::<_, std::io::Error>((read > 0).then_some((bytes, file)))
+    });
+    Ok((headers, Body::from_stream(sent)).into_response())
+}
+
+/// A file of the router's own that can't be read or written.
+fn unread(e: std::io::Error) -> Rejection {
+    tracing::error!("a configuration file can't be sent or taken: {e}");
+    match e.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => no_room_for_a_file().into(),
+        _ => Rejection::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", "Something went wrong in the appliance."),
+    }
 }
 
 /// A configuration file to restore, and the password that opens it, as a form.
@@ -435,6 +461,8 @@ pub struct Restore {
     /// `true` to restore a file made on another box all the same, once a restore said so (409
     /// `another_box`).
     another_box: Option<bool>,
+    /// `true` to restore only the settings of a file with everything.
+    settings_only: Option<bool>,
 }
 
 /// A configuration file to restore without signing in, and its password, as a form.
@@ -450,21 +478,26 @@ pub struct RestoreAlone {
     /// `true` to restore a file made on another box all the same, once a restore said so (409
     /// `another_box`).
     another_box: Option<bool>,
+    /// `true` to restore only the settings of a file with everything.
+    settings_only: Option<bool>,
 }
 
 /// The fields of a restore's or an install's form, as sent: each form says which it needs.
 #[derive(Default)]
 struct Fields {
     disk: Option<String>,
-    file: Option<Vec<u8>>,
+    file: Option<std::fs::File>,
     password: Option<String>,
     file_password: Option<String>,
     another_box: bool,
+    settings_only: bool,
 }
 
 impl Fields {
-    /// The fields of `what`'s form ("a restore"), which takes a `disk` too when `takes_disk`.
+    /// The fields of `what`'s form ("a restore"), which takes a `disk` too when `takes_disk`. The file goes
+    /// onto the disk as it comes.
     async fn read(
+        engine: &Engine,
         multipart: Result<Multipart, MultipartRejection>,
         what: &str,
         takes_disk: bool,
@@ -474,22 +507,57 @@ impl Fields {
         while let Some(field) = multipart.next_field().await.map_err(|e| invalid(e.body_text()))? {
             let name = field.name().map(str::to_owned);
             match name.as_deref() {
-                Some("file") => fields.file = Some(field.bytes().await.map_err(|e| invalid(e.body_text()))?.to_vec()),
+                Some("file") => fields.file = Some(uploaded(engine, field).await?),
                 Some("disk") if takes_disk => fields.disk = Some(text(field).await?),
                 Some("password") => fields.password = Some(text(field).await?),
                 Some("file_password") => fields.file_password = Some(text(field).await?).filter(|p| !p.is_empty()),
                 Some("another_box") => fields.another_box = text(field).await? == "true",
+                Some("settings_only") => fields.settings_only = text(field).await? == "true",
                 Some(other) => return Err(invalid(format!("There is no field {other:?} in {what}."))),
                 None => return Err(invalid(format!("A field of {what} has no name."))),
             }
         }
         Ok(fields)
     }
+
+    /// The file sent, if any, as the engine takes it.
+    fn brought(&mut self) -> Option<Brought> {
+        Some(Brought {
+            file: self.file.take()?,
+            file_password: self.file_password.take(),
+            another_box: self.another_box,
+            settings_only: self.settings_only,
+        })
+    }
+}
+
+/// The file in `field`, on the disk, at its start.
+async fn uploaded(engine: &Engine, mut field: Field<'_>) -> Result<std::fs::File, Rejection> {
+    let (file, most) = engine.upload()?;
+    let mut file = tokio::fs::File::from_std(file);
+    let mut size = 0;
+    while let Some(bytes) = field.chunk().await.map_err(|e| invalid(e.body_text()))? {
+        size += bytes.len() as u64;
+        if size > most {
+            return Err(no_room_for_a_file().into());
+        }
+        file.write_all(&bytes).await.map_err(unread)?;
+    }
+    file.flush().await.map_err(unread)?;
+    file.rewind().await.map_err(unread)?;
+    Ok(file.into_std().await)
 }
 
 /// A field's text.
-async fn text(field: axum::extract::multipart::Field<'_>) -> Result<String, Rejection> {
-    field.text().await.map_err(|e| invalid(e.body_text()))
+async fn text(mut field: Field<'_>) -> Result<String, Rejection> {
+    let mut text = Vec::new();
+    while let Some(bytes) = field.chunk().await.map_err(|e| invalid(e.body_text()))? {
+        text.extend_from_slice(&bytes);
+        if text.len() > MOST_TEXT {
+            return Err(invalid("A field is too long.".into()));
+        }
+    }
+    String::from_utf8(text).map_err(|_| invalid("A field isn't text.".into()))
 }
 
 /// A form that can't be read, or lacks a field it needs.
@@ -497,23 +565,16 @@ fn invalid(message: String) -> Rejection {
     Rejection::new(StatusCode::UNPROCESSABLE_ENTITY, "invalid_request", message)
 }
 
-/// The fields of a restore's form: the file, and the passwords.
-struct Form {
-    file: Vec<u8>,
-    password: String,
-    file_password: Option<String>,
-    another_box: bool,
-}
-
-impl Form {
-    async fn read(multipart: Result<Multipart, MultipartRejection>) -> Result<Form, Rejection> {
-        let Fields { file, password, file_password, another_box, .. } =
-            Fields::read(multipart, "a restore", false).await?;
-        let file = file.ok_or_else(|| invalid("A restore needs its file, in the field `file`.".into()))?;
-        let password =
-            password.ok_or_else(|| invalid("A restore needs a password, in the field `password`.".into()))?;
-        Ok(Form { file, password, file_password, another_box })
-    }
+/// What a restore's form brings, and its password.
+async fn restoring(
+    engine: &Engine,
+    multipart: Result<Multipart, MultipartRejection>,
+) -> Result<(Brought, String), Rejection> {
+    let mut fields = Fields::read(engine, multipart, "a restore", false).await?;
+    let brought = fields.brought();
+    let brought = brought.ok_or_else(|| invalid("A restore needs its file, in the field `file`.".into()))?;
+    let password = fields.password;
+    Ok((brought, password.ok_or_else(|| invalid("A restore needs a password, in the field `password`.".into()))?))
 }
 
 /// Restore a configuration file. On a router with History (activated), the file's configuration
@@ -531,6 +592,10 @@ impl Form {
 /// password is saved anyone may restore, with the file's password; once it is, the caller is signed
 /// in and sends the admin password, and the file's own password too, only when the admin password
 /// doesn't open the file.
+///
+/// A file with everything brings back the traffic history, the sites, the floor plans and what the
+/// plugins keep too, in place of the router's own, unless `settings_only` is set. On a router with History
+/// they come in place once the change is confirmed: the core then starts again, without a reboot.
 #[utoipa::path(
     post,
     path = "/system/restore",
@@ -540,8 +605,8 @@ impl Form {
         (status = 201, description = "Restored as a new revision, pending in the confirm window it opened or joined", body = ConfirmWindow),
         (status = 202, description = "The router had no History: the core starts again on the restored configuration"),
         (status = 401, description = "Incorrect admin password (`wrong_password`), or file password (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
-        (status = 409, description = "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same", body = ApiError),
-        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError),
+        (status = 409, description = "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same. Or it has more than the settings, and another change waits to be confirmed (`change_pending`)", body = ApiError),
+        (status = 422, description = "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`), or more room than its disk has (`no_room`); or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError),
         (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`)", body = ApiError)
     )
 )]
@@ -551,12 +616,9 @@ async fn restore(
     by: Option<Extension<Author>>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<Response, Rejection> {
-    let form = Form::read(multipart).await?;
+    let (brought, password) = restoring(&engine, multipart).await?;
     let by = by.map(|Extension(author)| author);
-    let restored = engine
-        .restore(form.file, &form.password, form.file_password.as_deref(), form.another_box, by, caller.device.as_ref())
-        .await?;
-    Ok(answered(restored))
+    Ok(answered(engine.restore(brought, &password, by, caller.device.as_ref()).await?))
 }
 
 /// What a restore answers: the confirm window of its revision, or that the core starts again.
@@ -582,7 +644,7 @@ fn answered(restored: Restored) -> Response {
         (status = 202, description = "The router had no History: the core starts again on the restored configuration"),
         (status = 401, description = "Incorrect file password (`wrong_password`)", body = ApiError),
         (status = 409, description = "The file was made on another box (`another_box`), as `POST /system/restore` says", body = ApiError),
-        (status = 422, description = "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), opening it takes more memory than the box has to spare (`too_heavy`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
+        (status = 422, description = "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), opening it takes more memory than the box has to spare (`too_heavy`) or more room than its disk has (`no_room`), or the appliance can't reach its hardware right now (`no_hal`)", body = ApiError)
     )
 )]
 async fn restore_alone(
@@ -592,8 +654,8 @@ async fn restore_alone(
 ) -> Result<Response, Rejection> {
     // Before the file is read: it answers before sign-in, so anyone may send one.
     engine.admit_restore_alone(caller.device.as_ref()).await?;
-    let form = Form::read(multipart).await?;
-    Ok(answered(engine.restore_alone(caller.device.as_ref(), form.file, &form.password, form.another_box).await?))
+    let (brought, password) = restoring(&engine, multipart).await?;
+    Ok(answered(engine.restore_alone(caller.device.as_ref(), brought, &password).await?))
 }
 
 /// Which disk to install onto, the admin password, and a configuration file to bring, as a form.
@@ -616,10 +678,12 @@ pub struct Install {
     /// `true` to install a `file` made on another box all the same, once an install said so (409
     /// `another_box`).
     another_box: Option<bool>,
+    /// `true` to bring only the settings of a `file` with everything.
+    settings_only: Option<bool>,
 }
 
 /// Install the router onto the box's disk, from the USB stick it runs live from, carrying everything
-/// it has now: the setup, accounts, sessions, History and certificate, so the installed router
+/// it has now: the setup, accounts, sessions, History, traffic history, floor plans and certificate, so the installed router
 /// starts as this one, and a browser simply reconnects. Should the wizard be at its first page, the
 /// welcome, the installed router goes on at the check. With a configuration `file`, the installed
 /// router starts from the file instead, as a restore would bring it back, with nothing to confirm,
@@ -639,7 +703,7 @@ pub struct Install {
         (status = 202, description = "The install, running", body = Job),
         (status = 401, description = "That isn't the admin password (`wrong_password`), or the file's (`wrong_file_password`; before the admin password is saved, `wrong_password`)", body = ApiError),
         (status = 409, description = "The router doesn't run from the USB stick (`not_live`), an install runs already (`installing`), or the file was made on another box (`another_box`)", body = ApiError),
-        (status = 422, description = "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`)", body = ApiError),
+        (status = 422, description = "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`, `no_room`)", body = ApiError),
         (status = 429, description = "Too many wrong passwords came from this address (`too_many_passwords`)", body = ApiError)
     )
 )]
@@ -648,10 +712,10 @@ async fn install(
     by: Option<Extension<Author>>,
     multipart: Result<Multipart, MultipartRejection>,
 ) -> Result<(StatusCode, Json<Job>), Rejection> {
-    let Fields { disk, password, file, file_password, another_box } =
-        Fields::read(multipart, "an install", true).await?;
-    let disk = disk.ok_or_else(|| invalid("An install needs its disk, in the field `disk`.".into()))?;
-    let brought = file.map(|file| Brought { file, file_password, another_box });
-    let job = engine.install(&disk, &password.unwrap_or_default(), brought, by.map(|Extension(author)| author)).await?;
+    let mut fields = Fields::read(&engine, multipart, "an install", true).await?;
+    let brought = fields.brought();
+    let disk = fields.disk.ok_or_else(|| invalid("An install needs its disk, in the field `disk`.".into()))?;
+    let password = fields.password.unwrap_or_default();
+    let job = engine.install(&disk, &password, brought, by.map(|Extension(author)| author)).await?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }

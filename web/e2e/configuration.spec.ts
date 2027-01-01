@@ -59,6 +59,7 @@ test('download, factory reset, and restore at first boot bring the router back a
   await page.getByRole('button', { name: 'Download configuration' }).click()
   const sheet = page.getByRole('dialog', { name: 'Download configuration' })
   const save = sheet.getByRole('button', { name: /^Download/ })
+  await sheet.getByRole('button', { name: 'Settings' }).click()
   await expect(save).toHaveText('Download · needs the password')
   await sheet.getByLabel('Admin password').fill('not-the-password')
   await save.click()

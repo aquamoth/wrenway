@@ -22,6 +22,7 @@ use wrenway_plugin_file::ListedVersion;
 
 use super::*;
 use crate::{
+    backup,
     name_lists::{Kept, KeptFilter, ListId},
     plugins::{
         Answer, Fetch, Known, Later, Live, Offer, Offers, Source, Timing, Trouble, Update,
@@ -315,7 +316,9 @@ impl Engine {
                 self.plugins_changed();
             }
         }
-        let (area, next) = self.next_area(setup)?;
+        let (held, again) = self.put_back_what_plugins_kept(&hal, setup).await?;
+        let (area, next) = self.next_area(setup, &held)?;
+        let next = next.min(again);
         let Some(area) = area else { return Ok(next) };
         tracing::info!("handing the HAL the plugins area {}: {}", area.serial, said(&area));
         if let Err(e) = hal.apply_plugins(area).await {
@@ -328,9 +331,70 @@ impl Engine {
         Ok(next)
     }
 
+    /// Has the HAL put back what a restore brought of each plugin ([`crate::backup`]). Gives those that don't
+    /// run yet, since they would start as another one, and when to look again: what the HAL fails at is
+    /// tried again later, as an area is. What a restore brought of a plugin that isn't installed any more goes.
+    async fn put_back_what_plugins_kept(
+        &self,
+        hal: &Arc<dyn Hal>,
+        setup: &Setup,
+    ) -> Result<(BTreeSet<PluginId>, Instant), Error> {
+        let (mut held, mut next) = (BTreeSet::new(), Instant::now() + FAR);
+        let Some(files) = self.files.get() else { return Ok((held, next)) };
+        let (state, window) = {
+            let store = self.store();
+            (store.state()?, store.window()?)
+        };
+        if !state.activated || self.no_plugins().is_some() {
+            return Ok((held, next));
+        }
+        if let Some(window) = &window
+            && snapshot::holds(files)
+        {
+            // Those that ran before the restore run on as they were until it is confirmed.
+            let before = self.store().revision_state(window.reverts_to)?;
+            let ran = |id: &PluginId| before.as_ref().is_some_and(|before| before.plugins.contains_key(id));
+            held.extend(snapshot::held_plugins(files).into_iter().filter(|id| !ran(id)));
+        }
+        for (id, file) in backup::plugins_in(files.dir()) {
+            if !state.plugins.contains_key(&id) {
+                if window.is_none() {
+                    std::fs::remove_file(&file).map_err(gone_wrong)?;
+                }
+                continue;
+            }
+            let waits = self.live_plugins().later.get(&id).map(|later| later.at).filter(|at| *at > Instant::now());
+            if let Some(at) = waits {
+                next = next.min(at);
+                held.insert(id);
+                continue;
+            }
+            // It is stopped for that, so the area is handed again whole.
+            self.live_plugins().handed = None;
+            let path = std::path::absolute(&file).map_err(gone_wrong)?;
+            match hal.restore_plugin_data(id.as_str(), &path.to_string_lossy()).await {
+                Ok(()) => {
+                    tracing::info!("what plugin {id} kept is back, as the restore brought it");
+                    std::fs::remove_file(&file).and_then(|()| files.sync_dir()).map_err(gone_wrong)?;
+                    self.live_plugins().later.remove(&id);
+                }
+                Err(e @ HalError::Unreachable(_)) => return Err(e.into()),
+                Err(e) => {
+                    let mut live = self.live_plugins();
+                    let later = Later::after(live.later.get(&id), Trouble::Failed, Instant::now(), setup.timing.again);
+                    tracing::error!("what plugin {id} kept can't be put back, and is tried again: {e}");
+                    next = next.min(later.at);
+                    live.later.insert(id.clone(), later);
+                    held.insert(id);
+                }
+            }
+        }
+        Ok((held, next))
+    }
+
     /// The area to hand the HAL now, if it is another than it has, once everything that came of the last
-    /// is noted; and when to look again.
-    fn next_area(&self, setup: &Setup) -> Result<(Option<Area>, Instant), Error> {
+    /// is noted; and when to look again. Those `held` aren't to run yet.
+    fn next_area(&self, setup: &Setup, held: &BTreeSet<PluginId>) -> Result<(Option<Area>, Instant), Error> {
         let now = Instant::now();
         let mut store = self.store();
         let state = store.state()?;
@@ -430,7 +494,8 @@ impl Engine {
             here.filter_map(|plugin| plugin.id.parse().ok())
                 .for_each(|id: PluginId| kept.entry(id).or_default().erase = true);
         }
-        let Plan { run, erase, keep, forget, .. } = reconcile::plan(&installed, &kept, &live, settled);
+        let Plan { mut run, erase, keep, forget, .. } = reconcile::plan(&installed, &kept, &live, settled);
+        run.retain(|run| !held.iter().any(|id| id.as_str() == run.id));
         for (id, kept) in &keep {
             store.keep_plugin(id, kept)?;
         }
@@ -1016,6 +1081,11 @@ pub(super) fn emptied(folder: &std::path::Path) -> std::io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// A file beside the store that can't be read or deleted.
+fn gone_wrong(e: std::io::Error) -> Error {
+    StoreError::new(format!("what a restore brought of the plugins: {e}")).into()
 }
 
 /// The plugins area, as the log tells it.

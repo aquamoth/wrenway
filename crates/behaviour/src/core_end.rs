@@ -239,6 +239,16 @@ impl Hal for Core {
         self.recorded("apply_plugins", Some(handed), result)
     }
 
+    async fn save_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        let result = self.hal.save_plugin_data(id, file).await;
+        self.recorded("save_plugin_data", Some(json!({ "id": id, "file": file })), result)
+    }
+
+    async fn restore_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        let result = self.hal.restore_plugin_data(id, file).await;
+        self.recorded("restore_plugin_data", Some(json!({ "id": id, "file": file })), result)
+    }
+
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
         let handed = json!({ "client": client, "hardware_address": hardware_address });
         let result = self.hal.radius_disconnect(client, hardware_address).await;

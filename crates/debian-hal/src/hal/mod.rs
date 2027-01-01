@@ -390,6 +390,14 @@ fn failed(e: String) -> HalError {
     HalError::Failed(e)
 }
 
+/// Refuses what is about plugins on a box that runs none.
+fn no_plugins_here() -> Result<(), HalError> {
+    match crate::plugins::run_here() {
+        true => Ok(()),
+        false => Err(HalError::Failed("no_plugins: this box runs no plugins".into())),
+    }
+}
+
 #[async_trait]
 impl Hal for DebianHal {
     async fn handshake(&self) -> Result<Handshake, HalError> {
@@ -620,15 +628,31 @@ impl Hal for DebianHal {
     /// comes of each plugin is on the observation stream. An id or a version that isn't one, a plugin
     /// named twice, and a file without an absolute path are refused, and the last area stands.
     async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
-        if !crate::plugins::run_here() {
-            return Err(HalError::Failed("no_plugins: this box runs no plugins".into()));
-        }
+        no_plugins_here()?;
         let wanted = crate::plugins::Wanted::of(&desired).map_err(HalError::Failed)?;
         #[cfg(target_os = "linux")]
         self.plugins_handed.send_replace(Some(wanted));
         #[cfg(not(target_os = "linux"))]
         drop(wanted);
         Ok(())
+    }
+
+    /// As [`DebianHal::save_data`] does it.
+    async fn save_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        no_plugins_here()?;
+        #[cfg(target_os = "linux")]
+        return self.save_data(id, file).await;
+        #[cfg(not(target_os = "linux"))]
+        Err(HalError::Failed(format!("can't save {id} to {file}: the Debian HAL runs on Linux only")))
+    }
+
+    /// As [`DebianHal::restore_data`] does it.
+    async fn restore_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        no_plugins_here()?;
+        #[cfg(target_os = "linux")]
+        return self.restore_data(id, file).await;
+        #[cfg(not(target_os = "linux"))]
+        Err(HalError::Failed(format!("can't restore {id} from {file}: the Debian HAL runs on Linux only")))
     }
 
     /// Sends a RADIUS Disconnect with `radclient` ([`DebianHal::radius_disconnect`]), answering once

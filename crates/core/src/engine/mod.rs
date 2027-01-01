@@ -134,6 +134,7 @@ pub use floor_plans::floor_plan_too_large;
 pub use icons::{UNNAMED_KEPT_FOR, too_large};
 pub use readings::{READ_EVERY, SETTLE};
 pub use sites::COUNT_SITES_EVERY;
+pub(crate) use system::no_room_for_a_file;
 pub use system::{Brought, Restored};
 pub use watching::{WATCH_EVERY, WATCH_LASTS};
 pub use wifi::WIFI_EVERY;
@@ -332,6 +333,8 @@ pub struct Engine {
     restore: tokio::sync::watch::Sender<bool>,
     /// How many files are encrypted or opened at once: one (see [`Engine::with_scrypt`]).
     scrypt: tokio::sync::Semaphore,
+    /// Held while a configuration file is made ([`Engine::configuration`]).
+    backing_up: tokio::sync::Mutex<()>,
     /// How many uploaded images are decoded at once: one (see [`Engine::upload_icon`]).
     decoding: tokio::sync::Semaphore,
     /// The box the connected HAL named in its handshake, which a configuration file records.
@@ -542,6 +545,7 @@ impl Engine {
             factory_reset: tokio::sync::watch::channel(false).0,
             restore: tokio::sync::watch::channel(false).0,
             scrypt: tokio::sync::Semaphore::new(1),
+            backing_up: tokio::sync::Mutex::default(),
             decoding: tokio::sync::Semaphore::new(1),
             on_box: Mutex::new(None),
             runs_live: std::sync::atomic::AtomicBool::new(false),
@@ -686,6 +690,8 @@ impl Engine {
     /// Names the core's files that a factory reset erases. Only the first naming counts.
     pub fn erases(&self, files: factory_reset::Files) {
         let notice = revert_notice::read(&files);
+        // What was being made or unpacked when the core last stopped.
+        let _ = std::fs::remove_dir_all(files.dir().join(crate::backup::DIR));
         if self.files.set(files).is_ok() {
             *self.revert_notice.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = notice;
         }

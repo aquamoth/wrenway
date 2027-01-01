@@ -17,7 +17,7 @@ use wrenway_hal::{DeviceCounters, mock::Call};
 
 use crate::support::{PASSWORD, TestCore, eventually};
 
-const TABLET: &str = "02:00:00:00:00:01";
+pub(crate) const TABLET: &str = "02:00:00:00:00:01";
 const LAPTOP: &str = "02:00:00:00:00:02";
 const SWITCH: &str = "02:00:00:00:00:21";
 
@@ -29,7 +29,7 @@ const START: &str = "2030-06-12T10:00:00Z";
 type Counters<'a> = (&'a str, &'a str, u64, u64);
 
 /// The test's hand on the box's clock and counters.
-struct Box {
+pub(crate) struct Box {
     now: Timestamp,
     since_boot: SignedDuration,
 }
@@ -43,8 +43,13 @@ impl Box {
         the_box
     }
 
+    /// The clock of another box, an hour after [`START`].
+    pub(crate) fn later() -> Box {
+        Box { now: START.parse::<Timestamp>().unwrap() + 1.hour(), since_boot: SignedDuration::from_secs(60) }
+    }
+
     /// `seconds` go by, after which the counters are `counters`, and the core has counted it.
-    async fn carry(&mut self, core: &TestCore, seconds: i64, counters: &[Counters<'_>]) {
+    pub(crate) async fn carry(&mut self, core: &TestCore, seconds: i64, counters: &[Counters<'_>]) {
         self.now += seconds.seconds();
         self.since_boot += SignedDuration::from_secs(seconds);
         let told = |(address, group, received_bytes, sent_bytes): &Counters| DeviceCounters {
@@ -135,7 +140,7 @@ fn total(usage: &Value) -> (u64, u64) {
 }
 
 /// The total of `path`'s usage today.
-async fn used(core: &TestCore, path: &str) -> (u64, u64) {
+pub(crate) async fn used(core: &TestCore, path: &str) -> (u64, u64) {
     total(&answered(core, &format!("{path}/usage?period=day")).await)
 }
 
@@ -422,7 +427,7 @@ async fn the_appliances_ports_are_counted_too_and_have_a_history() {
 }
 
 /// A household whose store and usage are files in `dir`, as [`a_household`].
-async fn a_household_on(dir: &Path) -> (TestCore, Box, String, String) {
+pub(crate) async fn a_household_on(dir: &Path) -> (TestCore, Box, String, String) {
     let mut core = TestCore::start_on(&dir.join("store.sqlite")).await;
     assert_eq!(core.client.save_password(PASSWORD).await.0, 201);
     assert_eq!(core.post("/api/v1/setup/activate", json!({})).await.0, 201);
@@ -432,7 +437,7 @@ async fn a_household_on(dir: &Path) -> (TestCore, Box, String, String) {
 }
 
 /// The core started again on the files in `dir`, on `the_box` as it is.
-async fn started_again(dir: &Path, the_box: &Box) -> TestCore {
+pub(crate) async fn started_again(dir: &Path, the_box: &Box) -> TestCore {
     let mut core = TestCore::start_on_with(&dir.join("store.sqlite"), |hal| {
         hal.set_time(the_box.now);
         hal.set_since_boot(the_box.since_boot);

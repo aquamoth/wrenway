@@ -4204,6 +4204,7 @@
           "system"
         ],
         "summary": "Download the configuration file: everything the router keeps (its configuration, accounts,\nsessions, History, the devices it has seen), so a restore brings it back. Not the certificate or\nits private key: they belong to the box, which keeps them through a restore. It is encrypted with\nthe admin password, which it needs again, in the age format: `age -d` opens it too, as a tar. Its\nname says the day, as `wrenway-configuration-2030-01-07.age`. It changes nothing.",
+        "description": "With `everything` it holds the traffic history, the sites, the floor plans and what the plugins keep\ntoo, as `wrenway-everything-2030-01-07.age`: a router restored from it signs in to the plugins' services\nas this one.",
         "operationId": "download",
         "requestBody": {
           "content": {
@@ -4228,6 +4229,26 @@
           },
           "401": {
             "description": "That isn't the admin password, or there is none yet (`wrong_password`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "What a plugin keeps couldn't be saved just now (`plugin_not_saved`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiError"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The router's disk has no room to make the file (`no_room`), or its plugins can't be saved while it can't reach its hardware (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4594,7 +4615,7 @@
         "tags": [
           "system"
         ],
-        "summary": "Install the router onto the box's disk, from the USB stick it runs live from, carrying everything\nit has now: the setup, accounts, sessions, History and certificate, so the installed router\nstarts as this one, and a browser simply reconnects. Should the wizard be at its first page, the\nwelcome, the installed router goes on at the check. With a configuration `file`, the installed\nrouter starts from the file instead, as a restore would bring it back, with nothing to confirm,\nand with this router's certificate, since a file holds none; the file opens as `POST\n/system/restore` opens it. The disk is erased whole first. It is a job: it answers at once, and\nthe install runs on through its phases (`erasing`, `copying`, `finishing`, then `remove_stick`):\nfollow it on the `jobs` topic. Once it says to remove the stick, the box restarts from its disk as\nsoon as the stick is pulled. An install that fails says so in its job, and the router goes on\nrunning from the stick. Once the admin password exists, the caller is signed in and sends it\nagain; before, anyone may install, with the file's password when bringing one.",
+        "summary": "Install the router onto the box's disk, from the USB stick it runs live from, carrying everything\nit has now: the setup, accounts, sessions, History, traffic history, floor plans and certificate, so the installed router\nstarts as this one, and a browser simply reconnects. Should the wizard be at its first page, the\nwelcome, the installed router goes on at the check. With a configuration `file`, the installed\nrouter starts from the file instead, as a restore would bring it back, with nothing to confirm,\nand with this router's certificate, since a file holds none; the file opens as `POST\n/system/restore` opens it. The disk is erased whole first. It is a job: it answers at once, and\nthe install runs on through its phases (`erasing`, `copying`, `finishing`, then `remove_stick`):\nfollow it on the `jobs` topic. Once it says to remove the stick, the box restarts from its disk as\nsoon as the stick is pulled. An install that fails says so in its job, and the router goes on\nrunning from the stick. Once the admin password exists, the caller is signed in and sends it\nagain; before, anyone may install, with the file's password when bringing one.",
         "operationId": "install",
         "requestBody": {
           "content": {
@@ -4638,7 +4659,7 @@
             }
           },
           "422": {
-            "description": "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`)",
+            "description": "No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`, `no_room`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4776,7 +4797,7 @@
             }
           },
           "422": {
-            "description": "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), opening it takes more memory than the box has to spare (`too_heavy`), or the appliance can't reach its hardware right now (`no_hal`)",
+            "description": "The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), opening it takes more memory than the box has to spare (`too_heavy`) or more room than its disk has (`no_room`), or the appliance can't reach its hardware right now (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4828,6 +4849,7 @@
           "system"
         ],
         "summary": "Restore a configuration file. On a router with History (activated), the file's configuration\n(what a revision holds: names, groups, pauses, schedules, the WAN, the LAN, the accounts and their\npasswords) becomes a new revision, \"Restored a configuration\", as a rollback does: it answers the\nconfirm window it opens or joins, and unless a client confirms it (`POST\n/changesets/pending/confirm`) within 90 seconds, it reverts. The router keeps its own History,\nsessions and everything it observed, and goes on serving. On a router without History yet (first\nboot), the file's store replaces everything the router keeps, History included: once answered,\nthe core starts again on it, without a reboot, so every client loses the router for a moment, and\nsigns in again with the password the file was downloaded with. It is kept at once, with no confirm\nwindow, whether the file has History or not: there is nothing to protect. Either way the router keeps its own certificate: a\nfile holds none, and one in a file made before that is ignored. A file made on another box is\nrefused with 409 `another_box` until it is sent again with `another_box`. Before the admin\npassword is saved anyone may restore, with the file's password; once it is, the caller is signed\nin and sends the admin password, and the file's own password too, only when the admin password\ndoesn't open the file.",
+        "description": "A file with everything brings back the traffic history, the sites, the floor plans and what the\nplugins keep too, in place of the router's own, unless `settings_only` is set. On a router with History\nthey come in place once the change is confirmed: the core then starts again, without a reboot.",
         "operationId": "restore",
         "requestBody": {
           "content": {
@@ -4864,7 +4886,7 @@
             }
           },
           "409": {
-            "description": "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same",
+            "description": "The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same. Or it has more than the settings, and another change waits to be confirmed (`change_pending`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4874,7 +4896,7 @@
             }
           },
           "422": {
-            "description": "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`)",
+            "description": "The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`), or more room than its disk has (`no_room`); or the appliance can't reach its hardware right now (`no_hal`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -8789,6 +8811,11 @@
           "password"
         ],
         "properties": {
+          "everything": {
+            "type": "boolean",
+            "description": "`true` for everything: the traffic history, the sites, the floor plans and what the plugins keep,\nsuch as their sign-ins, too.",
+            "default": false
+          },
           "password": {
             "type": "string",
             "example": "otter-maple-canyon-ember-417"
@@ -10029,6 +10056,13 @@
             ],
             "description": "Once the admin password is saved, the admin password, typed again. Before it is, nothing, or\nthe password of the `file` brought.",
             "example": "otter-maple-canyon-ember-417"
+          },
+          "settings_only": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` to bring only the settings of a `file` with everything."
           }
         }
       },
@@ -12727,6 +12761,13 @@
             "type": "string",
             "description": "Before the admin password is saved, the file's password. Once it is, the admin password,\nwhich opens the file too unless it was downloaded with another.",
             "example": "otter-maple-canyon-ember-417"
+          },
+          "settings_only": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` to restore only the settings of a file with everything."
           }
         }
       },
@@ -12754,6 +12795,13 @@
             "type": "string",
             "description": "The password the file was downloaded with.",
             "example": "otter-maple-canyon-ember-417"
+          },
+          "settings_only": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "`true` to restore only the settings of a file with everything."
           }
         }
       },

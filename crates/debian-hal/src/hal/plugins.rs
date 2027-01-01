@@ -9,12 +9,12 @@
 
 use std::{
     io,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{MutexGuard, PoisonError},
     time::Duration,
 };
 
-use wrenway_hal::PluginRefusal;
+use wrenway_hal::{HalError, PluginRefusal};
 use wrenway_plugin_file::{PluginId, Trust, Version};
 
 use super::DebianHal;
@@ -22,7 +22,9 @@ use crate::{
     box_id::BOARD_MODEL,
     interfaces::SYSFS,
     plugin_store,
-    plugins::{self, LINKS, Now, REQUEST, Request, Run, SLICE, STORE, UNIT, Wanted, link, linked, service, socket},
+    plugins::{
+        self, LINKS, Now, PRIVATE, REQUEST, Request, Run, SLICE, STORE, UNIT, Wanted, link, linked, service, socket,
+    },
     tools,
 };
 
@@ -43,6 +45,10 @@ impl DebianHal {
             tracing::warn!("the kernel's memory controller is off: nothing limits a plugin's memory");
         }
         *self.plugins() = fresh();
+        // One the HAL froze before it stopped, in the middle of a save.
+        for id in links().keys() {
+            let _ = tools::run("systemctl", &["thaw", &service(id)]).await;
+        }
         self.list_plugins().await;
         let looking = async {
             loop {
@@ -186,6 +192,36 @@ impl DebianHal {
         Ok(())
     }
 
+    /// Writes what the plugin `id` keeps into `file` ([`wrenway_hal::Hal::save_plugin_data`]). It is frozen
+    /// meanwhile rather than stopped: an owner who reaches the router through it keeps their connection.
+    pub(super) async fn save_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        let (id, to) = data_of(id, file)?;
+        let _at_work = self.plugins_at_work.lock().await;
+        self.look_at_plugins().await;
+        let runs = self.plugins().running(&id).is_some();
+        let still = match runs {
+            true => Some(Frozen::freeze(service(&id)).await?),
+            false => None,
+        };
+        let saved = self.ask_program(&Request::Save { id: id.clone(), to }).await;
+        if let Some(still) = still {
+            still.thaw().await;
+        }
+        saved.map_err(|why| HalError::Failed(format!("what the plugin {id} keeps isn't saved: {why:?}")))
+    }
+
+    /// Stops the plugin `id` and puts back what `file` has ([`wrenway_hal::Hal::restore_plugin_data`]).
+    pub(super) async fn restore_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        let (id, from) = data_of(id, file)?;
+        let _at_work = self.plugins_at_work.lock().await;
+        self.stop_plugin(&id).await.map_err(HalError::Failed)?;
+        let restored = self.ask_program(&Request::Restore { id: id.clone(), from }).await;
+        self.list_plugins().await;
+        restored.map_err(|why| HalError::Failed(format!("what the plugin {id} kept isn't put back: {why:?}")))?;
+        tracing::info!("what the plugin {id} kept is put back");
+        Ok(())
+    }
+
     /// Has the HAL's program do `request`, and waits for it. Its unit is restarted, not started: a run
     /// left over from before a restart of the HAL would otherwise be taken for this one's.
     async fn ask_program(&self, request: &Request) -> Result<(), PluginRefusal> {
@@ -222,7 +258,7 @@ impl DebianHal {
     async fn list_plugins(&self) {
         let listed = tokio::task::spawn_blocking(|| {
             let on_disk = plugin_store::on_disk(Path::new(STORE), &Trust::of_the_image());
-            (on_disk, plugin_store::with_data(Path::new(DISK)))
+            (on_disk, plugin_store::with_data(&[DISK, PRIVATE].map(Path::new)))
         });
         if let Ok((on_disk, with_data)) = listed.await {
             let mut now = self.plugins();
@@ -290,6 +326,51 @@ async fn hold_to_memory(unit: &str, mib: u32) {
     let limit = format!("MemoryMax={mib}M");
     if let Err(e) = tools::run("systemctl", &["set-property", "--runtime", unit, &limit]).await {
         tracing::warn!("{unit} isn't held to {mib} MiB of memory: {e}");
+    }
+}
+
+/// The plugin and the file of a call about what it keeps, checked.
+fn data_of(id: &str, file: &str) -> Result<(PluginId, PathBuf), HalError> {
+    let file = PathBuf::from(file);
+    if !file.is_absolute() {
+        return Err(HalError::Failed(format!("{file:?} isn't an absolute path")));
+    }
+    Ok((id.parse().map_err(HalError::Failed)?, file))
+}
+
+/// A plugin's service that is frozen: thawed when this goes, should whoever asked for it go away.
+struct Frozen(Option<String>);
+
+impl Frozen {
+    async fn freeze(service: String) -> Result<Self, HalError> {
+        let frozen = Frozen(Some(service.clone()));
+        match tools::run("systemctl", &["freeze", &service]).await {
+            Ok(_) => Ok(frozen),
+            Err(e) => {
+                frozen.thaw().await;
+                Err(HalError::Failed(format!("{service} can't be held still: {e}")))
+            }
+        }
+    }
+
+    async fn thaw(mut self) {
+        if let Some(service) = self.0.take() {
+            thaw(&service).await;
+        }
+    }
+}
+
+impl Drop for Frozen {
+    fn drop(&mut self) {
+        if let Some(service) = self.0.take() {
+            tokio::spawn(async move { thaw(&service).await });
+        }
+    }
+}
+
+async fn thaw(service: &str) {
+    if let Err(e) = tools::run("systemctl", &["thaw", service]).await {
+        tracing::error!("{service} isn't thawed: {e}");
     }
 }
 

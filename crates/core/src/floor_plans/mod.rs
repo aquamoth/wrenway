@@ -31,6 +31,9 @@ pub const FILE: &str = "floor-plans.sqlite";
 const MIGRATIONS: &[&str] =
     &[include_str!("migrations/0001_floor_plans.sql"), include_str!("migrations/0002_measurements.sql")];
 
+/// How many migrations the file has had.
+pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
 /// The most bytes an upload may have: 10 MB.
 pub const MOST_BYTES: usize = 10 * 1024 * 1024;
 

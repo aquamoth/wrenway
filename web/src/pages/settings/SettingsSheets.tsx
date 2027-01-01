@@ -4,7 +4,8 @@
 // action bar: the button that does it, and Cancel. Cancel, the drag handle, a tap on the backdrop or
 // Esc dismiss it, and nothing has changed: what was typed goes with the sheet.
 //
-// - **Download configuration** asks for the admin password, since the file is encrypted with it; the
+// - **Download configuration** asks how much the file holds, everything or the settings alone
+//   (system/HowMuch.tsx), and for the admin password, since the file is encrypted with it; the
 //   browser then saves the file, and the sheet closes.
 // - **Restart** asks nothing more: "Restart now" ("Restart now · the session is lost" on the stick,
 //   which keeps nothing in memory). Once the router has answered, the sheet says "Restarting…" with a
@@ -30,7 +31,7 @@
 //   says the current setup is kept, and asks for the admin password: a red "Erase and install". Once
 //   the router accepts it, the page follows the install to "Remove the USB stick to finish"
 //   (system/InstallPage.tsx).
-// - **Restore a configuration** asks for the file and the admin password (and the file's own password
+// - **Restore a configuration** asks for the file, how much of it to restore, and the admin password (and the file's own password
 //   only when the admin password doesn't open it): "Restore", blue, since it erases nothing. Once the
 //   router accepts it, the file's configuration is a new entry in History, pending as a rollback is:
 //   the page signs in again and loads afresh onto the Home tab, which confirms it
@@ -51,6 +52,7 @@ import { loadHome } from '../../daily/loadHome'
 import type { SheetProps } from '../../ui/sheets'
 import { download } from '../../system/configuration'
 import { DiskChoice } from '../../system/DiskChoice'
+import { HowMuch } from '../../system/HowMuch'
 import { install, setInstalling, type InstallDisk } from '../../system/install'
 import { upgrade } from '../../system/firmware'
 import { shutDown } from '../../system/shutDown'
@@ -130,16 +132,24 @@ function useAdminPassword(form: string, send: (password: string) => Promise<Refu
 }
 
 export function DownloadSheet({ open, onClose }: SheetProps) {
+  const [everything, setEverything] = useState(true)
   const admin = useAdminPassword('download', async (password) => {
-    const refusal = await download(password)
+    const refusal = await download(password, everything)
     if (!refusal) onClose()
     return refusal
   })
   const save: Action = { label: admin.needs('Download'), primary: true, disabled: !admin.ready, pending: admin.pending, form: 'download' }
   return (
     <Sheet open={open} onClose={onClose} icon={ICON.download} label="Download configuration" actions={[save, CANCEL]}
-      says="The file holds everything the router keeps, and it is locked with the admin password: you need it to restore the file.">
-      {admin.wrap()}
+      says="The file is locked with the admin password: you need it to restore the file.">
+      {admin.wrap(
+        <HowMuch
+          label="What the file holds"
+          everything={everything}
+          onChange={setEverything}
+          says={everything ? 'With the traffic history, floor plans and plugin sign-ins. A router restored from it signs in as this one.' : 'Without the traffic history, floor plans and plugin sign-ins.'}
+        />,
+      )}
     </Sheet>
   )
 }

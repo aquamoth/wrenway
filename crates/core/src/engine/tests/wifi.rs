@@ -604,9 +604,9 @@ async fn a_restore_at_first_boot_leaves_a_router_with_one_port_its_own_wifi() {
     let image = engine.store().image().unwrap();
     let file = SqliteStore::from_image(&image).unwrap().state().unwrap();
     let on = |image: &[u8]| SqliteStore::from_image(image).unwrap().state().unwrap().wifi.unwrap().on_router;
-    assert!(!on(&engine.reachable_after(&image, file.clone()).unwrap()), "it has other ports");
+    assert!(!on(&engine.reachable_after(image.clone(), file.clone()).unwrap()), "it has other ports");
 
     engine.ports().as_mut().unwrap().all = vec![1];
 
-    assert!(on(&engine.reachable_after(&image, file).unwrap()));
+    assert!(on(&engine.reachable_after(image, file).unwrap()));
 }

@@ -5,8 +5,8 @@
 // done once the stick is out and the router is back from its disk, or failed, when the router goes on
 // live.
 import { useEffect, useState, useSyncExternalStore } from 'react'
-import { api, FILE_REQUEST, type Schemas } from '../api/client'
-import type { RestoreRequest } from './configuration'
+import { api, fileRequest, type Schemas } from '../api/client'
+import { bring, type RestoreRequest } from './configuration'
 
 export type InstallDisk = Schemas['InstallDisk']
 export type CardProblem = Schemas['CardProblem']
@@ -46,15 +46,12 @@ export async function install(disk: string, password: string, brought?: RestoreR
   const form = new FormData()
   form.append('disk', disk)
   if (brought) {
-    form.append('file', brought.file)
-    form.append('password', brought.password)
-    if (brought.filePassword) form.append('file_password', brought.filePassword)
-    if (brought.anotherBox) form.append('another_box', 'true')
+    bring(form, brought)
   } else {
     form.append('password', password)
   }
   // It may bring a configuration file, which the router opens before it answers.
-  return api.POST('/api/v1/system/install', { body: form as never, bodySerializer: (body: unknown) => body as FormData, ...FILE_REQUEST })
+  return api.POST('/api/v1/system/install', { body: form as never, bodySerializer: (body: unknown) => body as FormData, ...fileRequest(brought?.file.size ?? 0) })
 }
 
 /**

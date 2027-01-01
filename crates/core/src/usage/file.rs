@@ -22,6 +22,9 @@ pub const UNREADABLE: &str = "traffic.sqlite.unreadable";
 /// ([`crate::store::SCHEMA_VERSION`]): `PRAGMA user_version` says how many the file has had.
 const MIGRATIONS: &[&str] = &[include_str!("migrations/0001_usage.sql")];
 
+/// How many migrations the file has had.
+pub const SCHEMA_VERSION: usize = MIGRATIONS.len();
+
 /// Something counted: what a series of slots is of.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Counted {

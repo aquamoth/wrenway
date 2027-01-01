@@ -2,6 +2,7 @@
 //! the configuration file downloaded and restored.
 
 use super::*;
+use crate::backup::{self, Scratch};
 
 impl Engine {
     /// Restarts the box, keeping everything: the HAL reboots it, which stops the core too, and the
@@ -118,7 +119,8 @@ impl Engine {
     }
 
     /// Installs the system onto `disk` (an id of [`Engine::system`]'s disks), from the install stick
-    /// the box runs live from, carrying everything the router has now, or the configuration file
+    /// the box runs live from, carrying everything the router has now, its traffic history and what a
+    /// restore brought of the plugins too, or the configuration file
     /// `brought`: the HAL erases the disk, copies the system onto it and puts the carried snapshot
     /// ([`Snapshot::carry`]) on its new `/var`, so the installed router starts on that setup, with the
     /// live box's certificate (a file holds none). It is a job: it answers at once, and clients follow
@@ -152,10 +154,9 @@ impl Engine {
         }
         let snapshot = match brought {
             Some(brought) => {
-                let imported = self.open(brought.file, password, brought.file_password.as_deref()).await?;
-                self.check_box(&imported, brought.another_box)?;
+                let imported = self.open(brought, password).await?;
                 readable_state(&imported.store)?;
-                Some(imported.store)
+                Some(imported)
             }
             None => {
                 let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
@@ -180,7 +181,7 @@ impl Engine {
     pub(super) async fn start_install(
         self: &Arc<Self>,
         disk: &str,
-        brought: Option<Vec<u8>>,
+        brought: Option<Opened>,
         by: Option<Author>,
     ) -> Result<Job, Error> {
         let (hal, at) = {
@@ -200,11 +201,11 @@ impl Engine {
         let files = self.files.get().ok_or_else(|| StoreError::new("this core keeps no files to carry"))?;
         let what = if brought.is_some() { "the configuration file brought" } else { "the setup" };
         // Either way with the live box's certificate: a file holds none, and the box keeps its own.
-        let store = match brought {
-            Some(store) => store,
-            None => self.carried_image()?,
+        let (store, beside) = match brought {
+            Some(Opened { store, beside }) => (store, beside),
+            None => (self.carried_image()?, Some(self.gather().await?)),
         };
-        let carry = Snapshot::of(files, store)
+        let carry = Snapshot::of(files, store, beside)
             .and_then(|snapshot| snapshot.carry(files))
             .map_err(|e| StoreError::new(format!("the setup couldn't be written to carry onto the disk: {e}")))?;
         let stream = match hal.install(disk, &carry.to_string_lossy()).await {
@@ -301,9 +302,10 @@ impl Engine {
     /// The configuration file, encrypted with `password`, once it is the admin password: the whole
     /// store and the box it is made on ([`crate::configuration`]), but not the certificate, which is
     /// the box's, with its file name, which says the day by the HAL's clock in the appliance's time
-    /// zone. A wrong password is refused, as at sign-in, and so is any before the admin password is
-    /// saved. It changes nothing.
-    pub async fn configuration(&self, password: &str) -> Result<(String, Vec<u8>), Error> {
+    /// zone. With `everything`, what the router keeps beside the store too ([`crate::backup`]). A wrong
+    /// password is refused, as at sign-in, and so is any before the admin password is saved. It changes
+    /// nothing.
+    pub async fn configuration(&self, password: &str, everything: bool) -> Result<(String, std::fs::File), Error> {
         let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
         let Some(hash) = hash else {
             return Err(Refusal::wrong_password().into());
@@ -311,19 +313,77 @@ impl Engine {
         if !self.password_matches(password, &hash).await {
             return Err(Refusal::wrong_password().into());
         }
+        // One at a time: each takes room on the disk while it is made.
+        let _turn = self.backing_up.lock().await;
+        let beside = if everything { Some(self.gather().await?) } else { None };
+        let scratch = self.scratch()?;
         let image = self.store().image()?;
         let day = self.clock().as_ref().map(|reading| reading.now.date());
         let from = self.this_box();
         let password = password.to_owned();
         let work_factor = self.configuration_work_factor.load(std::sync::atomic::Ordering::Relaxed);
-        let file = self
-            .with_scrypt(move || match work_factor {
-                0 => configuration::export(&image, from.as_ref(), &password),
-                n => configuration::export_with_work_factor(&image, from.as_ref(), &password, n),
-            })
-            .await;
-        tracing::info!("the configuration was downloaded");
-        Ok((configuration::file_name(day), file))
+        let work = Some(work_factor).filter(|n| *n > 0);
+        let written = self.with_scrypt(move || {
+            let mut file = scratch.file()?;
+            let dir = beside.as_ref().map(Scratch::path);
+            configuration::write(&image, dir, from.as_ref(), &password, work, std::io::BufWriter::new(&file))?;
+            std::io::Seek::rewind(&mut file)?;
+            Ok(file)
+        });
+        let file = written.await.map_err(not_written)?;
+        tracing::info!("{} downloaded", if everything { "everything was" } else { "the configuration was" });
+        Ok((configuration::file_name(everything, day), file))
+    }
+
+    /// What the router keeps beside its store, as it is now, in files of their own: what was counted until
+    /// now, the floor plans, and what each plugin installed keeps, which the HAL saves.
+    async fn gather(&self) -> Result<Scratch, Error> {
+        let beside = self.scratch()?;
+        self.write_usage();
+        if let Some(files) = self.files.get().cloned() {
+            let taken: u64 = [files.usage(), files.sites(), files.floor_plans()].iter().map(|file| size_of(file)).sum();
+            // The copies, and then the file made of them.
+            if backup::free_bytes(files.dir()).is_some_and(|free| free < taken.saturating_mul(2)) {
+                return Err(no_room_for_a_file().into());
+            }
+            let to = beside.path().to_owned();
+            let copied = tokio::task::spawn_blocking(move || backup::copy_into(&files, &to));
+            copied.await.expect("copying never panics").map_err(not_written)?;
+        }
+        let plugins = self.installed_plugins(&self.store().state()?);
+        if plugins.is_empty() {
+            return Ok(beside);
+        }
+        let hal = self.connection.lock().await.hal.clone().ok_or_else(|| no_hal("its plugins can't be saved"))?;
+        for id in plugins {
+            let file = beside.path().join(backup::plugin_file(&id));
+            // What a restore brought, and waits still, is what the plugin is to keep.
+            if file.exists() {
+                continue;
+            }
+            std::fs::File::create(&file).map_err(not_written)?;
+            if let Err(e) = hal.save_plugin_data(id.as_str(), &file.to_string_lossy()).await {
+                tracing::error!("what plugin {id} keeps couldn't be saved: {e}");
+                let message = format!("What the plugin {id} keeps couldn't be saved. Try again in a moment.");
+                return Err(Refusal::conflict("plugin_not_saved", message).into());
+            }
+            if size_of(&file) == 0 {
+                std::fs::remove_file(&file).map_err(not_written)?;
+            }
+        }
+        Ok(beside)
+    }
+
+    fn scratch(&self) -> Result<Scratch, Error> {
+        Scratch::new(self.files.get()).map_err(not_written)
+    }
+
+    /// An empty file, gone once it is closed, for a configuration file sent to be restored, and how many
+    /// bytes it may take: a third of the disk's room, so that what it holds has room beside it.
+    pub fn upload(&self) -> Result<(std::fs::File, u64), Error> {
+        let scratch = self.scratch()?;
+        let most = backup::free_bytes(scratch.path()).map_or(u64::MAX, |free| free / 3);
+        Ok((scratch.file().map_err(not_written)?, most))
     }
 
     /// The box the connected HAL named in its handshake ([`crate::hal_link`] says so as it connects).
@@ -358,6 +418,11 @@ impl Engine {
     ///   the file has History or not: there is nothing to protect, since the only way back would be
     ///   the empty first boot.
     ///
+    /// A file with everything brings what the router keeps beside its store too ([`crate::backup`]), unless
+    /// only the settings are asked for. On a router with History that waits for the confirm window
+    /// ([`snapshot::hold`]): once it is confirmed, the core starts again on it ([`Engine::confirm`]). So it
+    /// is refused (409 `change_pending`) while another change waits.
+    ///
     /// Either way the box keeps its own certificate: a file holds none (one made before files held
     /// none has it ignored), so a browser that trusts the router now trusts it after the restore.
     ///
@@ -370,35 +435,28 @@ impl Engine {
     /// are as for a rollback: a restore is never refused for what it does to the caller's device.
     pub async fn restore(
         &self,
-        file: Vec<u8>,
+        brought: Brought,
         password: &str,
-        file_password: Option<&str>,
-        another_box: bool,
         by: Option<Author>,
         caller: Option<&DeviceId>,
     ) -> Result<Restored, Error> {
-        let imported = self.open(file, password, file_password).await?;
-        self.check_box(&imported, another_box)?;
-        self.put_in_place(&imported.store, by, caller, "").await
+        let opened = self.open(brought, password).await?;
+        self.put_in_place(opened, by, caller, "").await
     }
 
-    /// What the configuration file `file` holds, opened as a restore or an install opens it: before
+    /// What the configuration file `brought` holds, opened as a restore or an install opens it: before
     /// the admin password is saved, with `password`, the file's; once it is, `password` must be the
     /// admin password (refused as at sign-in otherwise), which opens the file too, unless the file was
     /// downloaded with another: then `file_password` opens it, and while there is none it is refused
     /// with 422 `file_password_needed`.
-    pub(super) async fn open(
-        &self,
-        file: Vec<u8>,
-        password: &str,
-        file_password: Option<&str>,
-    ) -> Result<configuration::Imported, Error> {
+    pub(super) async fn open(&self, brought: Brought, password: &str) -> Result<Opened, Error> {
         let hash = self.store().state()?.accounts.get(&AccountId::root()).map(|a| a.password_hash.clone());
-        let Some(hash) = hash else { return self.import(file, password).await };
+        let Some(hash) = hash else { return self.import(brought, password).await };
         if !self.password_matches(password, &hash).await {
             return Err(Refusal::wrong_password().into());
         }
-        match (self.import(file, file_password.unwrap_or(password)).await, file_password) {
+        let file_password = brought.file_password.clone();
+        match (self.import(brought, file_password.as_deref().unwrap_or(password)).await, file_password) {
             (Err(Error::Refused(r)), None) if r.code() == "wrong_password" => Err(Refusal::invalid(
                 "file_password_needed",
                 "The admin password doesn't open this file: type the password it was downloaded with.",
@@ -420,21 +478,19 @@ impl Engine {
     pub async fn restore_alone(
         &self,
         caller: Option<&DeviceId>,
-        file: Vec<u8>,
+        brought: Brought,
         password: &str,
-        another_box: bool,
     ) -> Result<Restored, Error> {
         self.admit_restore_alone(caller).await?;
-        let imported = self.import(file, password).await?;
-        self.check_box(&imported, another_box)?;
+        let opened = self.import(brought, password).await?;
         let root = Author { account: AccountId::root(), via: Via::Web };
         let how = ", without the router's password, from the one device alone with the box";
-        self.put_in_place(&imported.store, Some(root), caller, how).await
+        self.put_in_place(opened, Some(root), caller, how).await
     }
 
     /// Refuses a restore without the router's password (422 `not_alone`) unless the recovery is open
     /// to `caller` ([`Engine::recovery_open`]). The API asks it before it reads the file sent, so a
-    /// device that may not restore never has its upload held in memory; [`Engine::restore_alone`]
+    /// device that may not restore never has its upload held on the disk; [`Engine::restore_alone`]
     /// asks it again.
     pub async fn admit_restore_alone(&self, caller: Option<&DeviceId>) -> Result<(), Error> {
         if self.recovery_open(caller).await? {
@@ -449,37 +505,44 @@ impl Engine {
     }
 
     /// Refuses a file made on another box than this one (409 `another_box`), unless the owner said to
-    /// go on: its ports and devices may not match. A file that names no box, or a HAL that named none,
-    /// can't be told apart, and goes on.
-    pub(super) fn check_box(&self, imported: &configuration::Imported, another_box: bool) -> Result<(), Error> {
-        let (Some(from), Some(here)) = (&imported.from, self.this_box()) else { return Ok(()) };
+    /// go on: its ports and devices may not match, and with what its plugins keep (`plugins`), both would
+    /// sign in as the same router. A file that names no box, or a HAL that named none, can't be told apart,
+    /// and goes on.
+    fn check_box(&self, from: Option<&configuration::Origin>, another_box: bool, plugins: bool) -> Result<(), Error> {
+        let (Some(from), Some(here)) = (from, self.this_box()) else { return Ok(()) };
         if another_box || from.id.is_empty() || here.id.is_empty() || from.id == here.id {
             return Ok(());
         }
-        Err(Refusal::conflict("another_box", from.another_box()).into())
+        let mut says = from.another_box();
+        if plugins {
+            says.push_str(" Turn the other box off first: its plugins sign in as this one.");
+        }
+        Err(Refusal::conflict("another_box", says).into())
     }
 
-    /// What the configuration file `file` holds, opened with `password`, or why it can't be restored.
-    pub(super) async fn import(&self, file: Vec<u8>, password: &str) -> Result<configuration::Imported, Error> {
+    /// What the configuration file `brought` holds, opened with `password`, or why it can't be restored
+    /// here: a file made on another box is refused as [`Engine::check_box`] says.
+    async fn import(&self, brought: Brought, password: &str) -> Result<Opened, Error> {
+        let Brought { file, another_box, settings_only, .. } = brought;
+        let beside = if settings_only { None } else { Some(self.scratch()?) };
         let password = password.to_owned();
-        let imported = self.with_scrypt(move || configuration::import(&file, &password)).await;
-        imported.map_err(|refused| {
-            match refused {
-                configuration::Refused::WrongPassword => Refusal::wrong("wrong_password", "Incorrect file password."),
-                configuration::Refused::NotAConfiguration => {
-                    Refusal::invalid("not_a_configuration", NOT_A_CONFIGURATION)
-                }
-                configuration::Refused::TooNew => Refusal::invalid(
-                    "too_new",
-                    "This file was made by a newer version of Wrenway: update this router first.",
-                ),
-                configuration::Refused::TooHeavy => Refusal::invalid(
-                    "too_heavy",
-                    "This file was made on a router with more memory: this router can't open it.",
-                ),
+        let read = self.with_scrypt(move || {
+            let imported = configuration::read(file, &password, beside.as_ref().map(Scratch::path));
+            imported.map(|imported| (imported, beside))
+        });
+        let (imported, beside) = read.await.map_err(not_opened)?;
+        if let Some(beside) = &beside
+            && self.no_plugins() == Some(crate::plugins::NoPlugins::SmallBox)
+        {
+            // Nothing here would ever take it.
+            for (_, file) in backup::plugins_in(beside.path()) {
+                std::fs::remove_file(file).map_err(not_written)?;
             }
-            .into()
-        })
+        }
+        let beside = beside.filter(|beside| !backup::all_in(beside.path()).is_empty());
+        let plugins = beside.as_ref().is_some_and(|beside| !backup::plugins_in(beside.path()).is_empty());
+        self.check_box(imported.from.as_ref(), another_box, plugins)?;
+        Ok(Opened { store: imported.store, beside })
     }
 
     /// `work`, which runs scrypt, on a thread of its own and one at a time: scrypt takes a second
@@ -493,32 +556,53 @@ impl Engine {
     /// Puts the restored `snapshot` in place, as [`Engine::restore`] says: as a revision on a router
     /// with History, or as the whole store on one without. `how` says how it was asked for, in the
     /// journal.
-    pub(super) async fn put_in_place(
+    async fn put_in_place(
         &self,
-        store: &[u8],
+        opened: Opened,
         by: Option<Author>,
         caller: Option<&DeviceId>,
         how: &str,
     ) -> Result<Restored, Error> {
-        let file = readable_state(store)?;
+        let Opened { store, beside } = opened;
+        let file = readable_state(&store)?;
         // Under the connection lock from here on, so an Activate can't come between the look at
         // whether the router has History and the restore that follows from it.
         let mut conn = self.connection.lock().await;
         if !self.activated()? {
-            self.begin_restore(&self.reachable_after(store, file)?, how)?;
+            self.begin_restore(self.reachable_after(store, file)?, beside, how)?;
             return Ok(Restored::StartsAgain);
         }
+        let held = match (&beside, self.files.get()) {
+            (Some(beside), Some(files)) => {
+                if self.store().window()?.is_some() {
+                    return Err(Refusal::conflict("change_pending", "Confirm the change that waits first.").into());
+                }
+                snapshot::hold(files, beside).map_err(not_written)?;
+                Some(files)
+            }
+            _ => None,
+        };
         let before = self.store().state()?;
         // A file that names no internet port of this appliance keeps the one there is (#488).
         let file = wan_pick::kept_from(file, &before, self.ports().as_ref());
         let state = kept_from(activated_as_activate_leaves_it(file), &before);
         // The icons it names come along, from the file's store, before anything names them.
-        let file_store = SqliteStore::from_image(store)?;
+        let file_store = SqliteStore::from_image(&store)?;
         self.keep_restored_icons(&file_store, &state, self.now().map(|now| now.timestamp()))?;
         let summary = "Restored a configuration".to_owned();
         // Never refused for what it does to the caller's device, as a rollback isn't.
         let change = Change { before: &before, after: &state, summary, by, caller, rollback: true };
-        self.make(&mut conn, change, &[], None).await?;
+        let made = self.make(&mut conn, change, &[], None).await;
+        if let Some(files) = held {
+            if made.is_err() {
+                let _ = snapshot::let_go(files);
+            }
+            made?;
+            snapshot::held_whole(files).map_err(not_written)?;
+            self.plugins_changed();
+        } else {
+            made?;
+        }
         tracing::warn!("a configuration is restored{how}, as a revision pending until it is confirmed");
         let window = self.confirm_window()?.ok_or_else(|| Error::Refused(not_pending(None)))?;
         Ok(Restored::InHistory(window))
@@ -527,13 +611,13 @@ impl Engine {
     /// `store`, a file's, which holds `file`, as it is put in place at first boot, where no confirm window
     /// brings it back: with the box's own Wi-Fi on when nothing else would reach the router (#504), its
     /// one port being the internet's.
-    pub(super) fn reachable_after(&self, store: &[u8], mut file: state::State) -> Result<Vec<u8>, Error> {
+    pub(super) fn reachable_after(&self, store: Vec<u8>, mut file: state::State) -> Result<Vec<u8>, Error> {
         let one_port = self.ports().as_ref().is_some_and(|ports| ports.all.len() == 1);
         let off = file.wifi.as_mut().filter(|wifi| !wifi.on_router);
-        let Some(wifi) = off.filter(|_| one_port && self.onboard()) else { return Ok(store.to_vec()) };
+        let Some(wifi) = off.filter(|_| one_port && self.onboard()) else { return Ok(store) };
         wifi.on_router = true;
         tracing::warn!("the restored configuration has the router's own Wi-Fi off, the one way to reach it: it is on");
-        let mut image = SqliteStore::from_image(store)?;
+        let mut image = SqliteStore::from_image(&store)?;
         image.save_state(&file)?;
         Ok(image.image()?)
     }
@@ -543,9 +627,9 @@ impl Engine {
     /// again on it ([`Engine::restore_asked`]). It is kept at once: there is no confirm window to
     /// open, since the only way back is the empty first boot. `how` says how it was asked for, in the
     /// journal.
-    pub(super) fn begin_restore(&self, store: &[u8], how: &str) -> Result<(), Error> {
+    fn begin_restore(&self, store: Vec<u8>, beside: Option<Scratch>, how: &str) -> Result<(), Error> {
         if let Some(files) = self.files.get() {
-            Snapshot::restoring(store.to_vec())
+            Snapshot::restoring(store, beside)
                 .write(files)
                 .map_err(|e| StoreError::new(format!("the restore couldn't begin: {e}")))?;
         }
@@ -600,14 +684,56 @@ pub(super) fn activated_as_activate_leaves_it(mut state: state::State) -> state:
     state
 }
 
-/// A configuration file brought to an install ([`Engine::install`]), to carry in place of what the
-/// router has now.
+/// A configuration file brought to a restore ([`Engine::restore`]) or to an install ([`Engine::install`]),
+/// to carry in place of what the router has now.
 pub struct Brought {
-    pub file: Vec<u8>,
+    /// The file, at its start ([`Engine::upload`]).
+    pub file: std::fs::File,
     /// The password the file was downloaded with, only when the admin password doesn't open it.
     pub file_password: Option<String>,
-    /// To install a file made on another box all the same, once an install said so.
+    /// To take a file made on another box all the same, once a restore or an install said so.
     pub another_box: bool,
+    /// Of a file with everything, only what one with the settings alone has.
+    pub settings_only: bool,
+}
+
+/// What a configuration file held, to be put in place: the store, and what the router keeps beside it.
+pub(super) struct Opened {
+    pub store: Vec<u8>,
+    pub beside: Option<Scratch>,
+}
+
+/// Why a configuration file isn't restored.
+fn not_opened(refused: configuration::Refused) -> Error {
+    match refused {
+        configuration::Refused::WrongPassword => Refusal::wrong("wrong_password", "Incorrect file password."),
+        configuration::Refused::NotAConfiguration => Refusal::invalid("not_a_configuration", NOT_A_CONFIGURATION),
+        configuration::Refused::TooNew => {
+            Refusal::invalid("too_new", "This file was made by a newer version of Wrenway: update this router first.")
+        }
+        configuration::Refused::TooHeavy => {
+            Refusal::invalid("too_heavy", "This file was made on a router with more memory: this router can't open it.")
+        }
+        configuration::Refused::NoRoom => no_room_for_a_file(),
+    }
+    .into()
+}
+
+/// A file that couldn't be written beside the store: the disk may be full.
+fn not_written(e: std::io::Error) -> Error {
+    match e.kind() {
+        std::io::ErrorKind::StorageFull | std::io::ErrorKind::QuotaExceeded => no_room_for_a_file().into(),
+        _ => StoreError::new(format!("a configuration file couldn't be made or unpacked: {e}")).into(),
+    }
+}
+
+/// Refuses a file that the router's disk has no room for.
+pub(crate) fn no_room_for_a_file() -> Refusal {
+    Refusal::invalid("no_room", "There isn't enough room on the router's disk.")
+}
+
+fn size_of(file: &std::path::Path) -> u64 {
+    std::fs::metadata(file).map_or(0, |file| file.len())
 }
 
 /// Throws away the snapshot an install carried, on the live box, once the install failed.

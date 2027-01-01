@@ -1495,6 +1495,9 @@ export interface paths {
          *     its private key: they belong to the box, which keeps them through a restore. It is encrypted with
          *     the admin password, which it needs again, in the age format: `age -d` opens it too, as a tar. Its
          *     name says the day, as `wrenway-configuration-2030-01-07.age`. It changes nothing.
+         * @description With `everything` it holds the traffic history, the sites, the floor plans and what the plugins keep
+         *     too, as `wrenway-everything-2030-01-07.age`: a router restored from it signs in to the plugins' services
+         *     as this one.
          */
         post: operations["download"];
         delete?: never;
@@ -1641,7 +1644,7 @@ export interface paths {
         put?: never;
         /**
          * Install the router onto the box's disk, from the USB stick it runs live from, carrying everything
-         *     it has now: the setup, accounts, sessions, History and certificate, so the installed router
+         *     it has now: the setup, accounts, sessions, History, traffic history, floor plans and certificate, so the installed router
          *     starts as this one, and a browser simply reconnects. Should the wizard be at its first page, the
          *     welcome, the installed router goes on at the check. With a configuration `file`, the installed
          *     router starts from the file instead, as a restore would bring it back, with nothing to confirm,
@@ -1797,6 +1800,9 @@ export interface paths {
          *     password is saved anyone may restore, with the file's password; once it is, the caller is signed
          *     in and sends the admin password, and the file's own password too, only when the admin password
          *     doesn't open the file.
+         * @description A file with everything brings back the traffic history, the sites, the floor plans and what the
+         *     plugins keep too, in place of the router's own, unless `settings_only` is set. On a router with History
+         *     they come in place once the change is confirmed: the core then starts again, without a reboot.
          */
         post: operations["restore"];
         delete?: never;
@@ -3295,6 +3301,12 @@ export interface components {
         };
         /** @description The admin password, typed again for the configuration file, which is encrypted with it. */
         Download: {
+            /**
+             * @description `true` for everything: the traffic history, the sites, the floor plans and what the plugins keep,
+             *     such as their sign-ins, too.
+             * @default false
+             */
+            everything: boolean;
             /** @example otter-maple-canyon-ember-417 */
             password: string;
         };
@@ -4043,6 +4055,8 @@ export interface components {
              * @example otter-maple-canyon-ember-417
              */
             password?: string | null;
+            /** @description `true` to bring only the settings of a `file` with everything. */
+            settings_only?: boolean | null;
         };
         /** @description A disk an install may use, named. */
         InstallDisk: {
@@ -5231,6 +5245,8 @@ export interface components {
              * @example otter-maple-canyon-ember-417
              */
             password: string;
+            /** @description `true` to restore only the settings of a file with everything. */
+            settings_only?: boolean | null;
         };
         /** @description A configuration file to restore without signing in, and its password, as a form. */
         RestoreAlone: {
@@ -5249,6 +5265,8 @@ export interface components {
              * @example otter-maple-canyon-ember-417
              */
             password: string;
+            /** @description `true` to restore only the settings of a file with everything. */
+            settings_only?: boolean | null;
         };
         /**
          * @description The revert notice: the latest confirm window that reverted because nobody confirmed it in time,
@@ -9773,6 +9791,24 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
+            /** @description What a plugin keeps couldn't be saved just now (`plugin_not_saved`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+            /** @description The router's disk has no room to make the file (`no_room`), or its plugins can't be saved while it can't reach its hardware (`no_hal`) */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
             /** @description Too many wrong passwords came from this address (`too_many_passwords`) */
             429: {
                 headers: {
@@ -10139,7 +10175,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`) */
+            /** @description No such disk is offered (`no_such_disk`), the appliance can't reach its hardware right now (`no_hal`), or the file doesn't open as `POST /system/restore` says (`file_password_needed`, `not_a_configuration`, `too_new`, `too_heavy`, `no_room`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10271,7 +10307,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), opening it takes more memory than the box has to spare (`too_heavy`), or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description The recovery isn't open to this device (`not_alone`), it isn't a whole configuration file (`not_a_configuration`), it was made by a newer version of Wrenway (`too_new`), opening it takes more memory than the box has to spare (`too_heavy`) or more room than its disk has (`no_room`), or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;
@@ -10356,7 +10392,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same */
+            /** @description The file was made on another box: ports and devices may not match (`another_box`). Send it again with `another_box` set to restore it all the same. Or it has more than the settings, and another change waits to be confirmed (`change_pending`) */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -10365,7 +10401,7 @@ export interface operations {
                     "application/json": components["schemas"]["ApiError"];
                 };
             };
-            /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`); or the appliance can't reach its hardware right now (`no_hal`) */
+            /** @description The admin password doesn't open the file, and no `file_password` was sent (`file_password_needed`); it isn't a whole configuration file (`not_a_configuration`); it was made by a newer version of Wrenway (`too_new`); opening it takes more memory than the box has to spare (`too_heavy`), or more room than its disk has (`no_room`); or the appliance can't reach its hardware right now (`no_hal`) */
             422: {
                 headers: {
                     [name: string]: unknown;

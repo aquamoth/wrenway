@@ -38,7 +38,7 @@ use wrenway_core::{
     releases,
     snapshot::{self, Placed},
     snmp::SnmpReader,
-    store::SqliteStore,
+    store::{SqliteStore, Store},
     web::{self, Listeners, certificate::Certificate},
 };
 use wrenway_hal::{
@@ -295,6 +295,11 @@ fn finish_factory_reset(files: &Files, hal: Endpoint) -> ExitCode {
 async fn run(cli: Cli, files: Files) -> anyhow::Result<Stop> {
     let store = SqliteStore::open(&cli.db).map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?;
     tracing::info!("store: {}", cli.db.display());
+    // What a restore brought beside the store, once it was confirmed.
+    let pending = store.window().map_err(|e| anyhow::anyhow!("{}: {e}", cli.db.display()))?.is_some();
+    if snapshot::put_held_in_place(&files, pending)? {
+        tracing::warn!("the history and the plugins' data of the restored configuration are in place");
+    }
     let engine = Engine::with_snmp(store, SnmpReader::snmp(cli.snmp_port));
     engine.keeps_usage_in(&files.usage());
     engine.keeps_sites_in(&files.sites());

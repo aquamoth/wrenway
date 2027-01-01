@@ -71,6 +71,14 @@ pub enum Call {
     ApplyNameFilters(NameFilters),
     ApplyRadius(Radius),
     ApplyPlugins(Plugins),
+    SavePluginData {
+        id: String,
+        file: String,
+    },
+    RestorePluginData {
+        id: String,
+        file: String,
+    },
     RadiusDisconnect {
         client: String,
         hardware_address: String,
@@ -138,6 +146,18 @@ impl Counting {
     }
 }
 
+/// Who keeps the plugins' data for the mock ([`MockHal::keeps_plugin_data`]).
+pub trait PluginData: Send + Sync {
+    fn save(&self, id: &str, file: &std::path::Path) -> Result<(), String>;
+    fn restore(&self, id: &str, file: &std::path::Path) -> Result<(), String>;
+}
+
+impl std::fmt::Debug for dyn PluginData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PluginData")
+    }
+}
+
 #[derive(Debug)]
 struct Inner {
     contract_version: u32,
@@ -167,6 +187,7 @@ struct Inner {
     card: Option<CardProblem>,
     /// Whether the handshake says the box runs plugins.
     plugins: bool,
+    plugin_data: Option<Arc<dyn PluginData>>,
     disks: Vec<Disk>,
     /// What the box runs and what its sticks hold ([`MockHal::set_firmware`]).
     firmware: Firmware,
@@ -222,6 +243,7 @@ impl MockHal {
                 live: false,
                 card: None,
                 plugins: true,
+                plugin_data: None,
                 disks: Vec::new(),
                 firmware: Firmware::default(),
                 internet_speed: Ok(speeds(9_000, 250_000_000, 100_000_000)),
@@ -289,6 +311,11 @@ impl MockHal {
     /// in memory.
     pub fn set_live(&self, live: bool) {
         self.lock().live = live;
+    }
+
+    /// What the plugins keep is `keeper`'s to save and to put back. Until then they keep nothing.
+    pub fn keeps_plugin_data(&self, keeper: Arc<dyn PluginData>) {
+        self.lock().plugin_data = Some(keeper);
     }
 
     /// Whether the box runs plugins, as the handshake says from now on: it does unless told.
@@ -756,6 +783,18 @@ impl Hal for MockHal {
 
     async fn apply_plugins(&self, desired: Plugins) -> Result<(), HalError> {
         self.applied(Call::ApplyPlugins(desired))
+    }
+
+    async fn save_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        self.applied(Call::SavePluginData { id: id.into(), file: file.into() })?;
+        let keeper = self.lock().plugin_data.clone();
+        keeper.map_or(Ok(()), |keeper| keeper.save(id, file.as_ref())).map_err(HalError::Failed)
+    }
+
+    async fn restore_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        self.applied(Call::RestorePluginData { id: id.into(), file: file.into() })?;
+        let keeper = self.lock().plugin_data.clone();
+        keeper.map_or(Ok(()), |keeper| keeper.restore(id, file.as_ref())).map_err(HalError::Failed)
     }
 
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {

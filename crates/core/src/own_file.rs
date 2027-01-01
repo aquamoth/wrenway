@@ -66,6 +66,29 @@ pub(crate) fn migrated(mut db: Connection, migrations: &[&str]) -> rusqlite::Res
     Ok(db)
 }
 
+/// Writes the database at `path` into the file `to`, which isn't there yet, as it is at this moment: SQLite
+/// reads it whole while the core goes on writing it.
+pub(crate) fn copy(path: &Path, to: &Path) -> std::io::Result<()> {
+    let copied = Connection::open(path)
+        .and_then(|db| db.execute("VACUUM INTO ?1", [to.to_string_lossy()]))
+        .and_then(|_| Connection::open(to)?.pragma_update_and_check(None, "journal_mode", "DELETE", |_| Ok(())));
+    copied.map_err(|e| match e.sqlite_error_code() {
+        Some(ErrorCode::DiskFull) => std::io::Error::new(std::io::ErrorKind::StorageFull, e),
+        _ => std::io::Error::other(format!("{}: {e}", path.display())),
+    })
+}
+
+/// Deletes what SQLite keeps beside the database at `path`, which another is to replace.
+pub(crate) fn sidecars_away(path: &Path) -> std::io::Result<()> {
+    for suffix in BESIDE {
+        match std::fs::remove_file(with(path, suffix)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
 /// Renames the file at `path`, which holds `what`, and what SQLite keeps beside it, to its name and
 /// [`UNREADABLE`], replacing an earlier one, since `why`.
 pub(crate) fn set_aside(path: &Path, what: &str, why: &Error) -> Result<(), String> {

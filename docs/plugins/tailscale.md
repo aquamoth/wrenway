@@ -68,6 +68,7 @@ Tailscale can approve the groups by itself, by a rule of yours (`autoApprovers`)
 - **TCP, UDP and ping only.** What finds devices by asking the whole home, such as casting or a printer that is looked for, doesn't work.
 - **It reaches in, not out:** nothing at home can start a connection to a device outside.
 - **It takes the router's processor** to encrypt, so a small box is slower through it than without. Well over a hundred downloads left paused at once can fill the plugin's memory: it then starts again by itself, and connections through it are cut.
+- **A router that is reinstalled or replaced** comes back as the same `wrenway`, signed in, from a configuration file with **Everything**. Turn the old router off first: two can't be the same machine. From one with **Settings** alone it signs in as a new machine: delete the old one in the list of machines.
 - **Remove** erases the sign-in on the router, once the change is confirmed, but can't tell Tailscale: delete `wrenway` in the list of machines yourself. Installed again once it is gone, it signs in as a new machine.
 - **New versions of Tailscale** come as new versions of the plugin, which you install with **Update**. The one in Tailscale's own list doesn't apply.
 
