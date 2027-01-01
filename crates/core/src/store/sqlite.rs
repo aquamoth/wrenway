@@ -816,6 +816,12 @@ impl Store for SqliteStore {
         self.recorded_device(row)
     }
 
+    fn remove_infrastructure(&mut self, id: &InfrastructureId) -> Result<(), StoreError> {
+        let Ok(row) = id.0.parse::<i64>() else { return Ok(()) };
+        self.db.execute("DELETE FROM seen_infrastructure WHERE id = ?1", [row])?;
+        Ok(())
+    }
+
     fn record_infrastructure_anew(
         &mut self,
         id: &InfrastructureId,
