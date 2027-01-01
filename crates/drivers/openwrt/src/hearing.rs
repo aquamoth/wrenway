@@ -15,7 +15,7 @@
 //! - **Radio measurement** is on in the radios' settings ([`crate::wifi`]), and OpenWrt's own
 //!   `wpad-basic-mbedtls` has it.
 
-use std::net::Ipv4Addr;
+use std::{net::Ipv4Addr, time::Duration};
 
 use serde_json::{Value, json};
 use wrenway_adoption::{Band, Failure, Heard, Hearing, Question, Radio, Reach, Told};
@@ -52,6 +52,10 @@ pub const ASK: Command = Command {
     arguments: true,
 };
 
+/// How long the questions may take. A device that just went from one radio to another is listed on both for
+/// a while, and is asked on each in turn, some three seconds each.
+const TAKES: Duration = Duration::from_secs(10);
+
 /// An access point that asks its devices.
 pub struct Asking {
     luci: Luci,
@@ -62,7 +66,8 @@ impl Asking {
     pub async fn start(driver: &OpenWrt, reach: &Reach, password: &str) -> Result<Asking, Failure> {
         let mut ubus = table::ready(driver, reach, password, &table::READER[1..], &ASK).await?;
         let radios = radios(&mut ubus, reach.at).await?;
-        Ok(Asking { luci: Luci::sign_in(&ubus, reach.at, password).await?, radios })
+        let luci = Luci::sign_in(&ubus, reach.at, password).await?.waiting(TAKES);
+        Ok(Asking { luci, radios })
     }
 }
 
