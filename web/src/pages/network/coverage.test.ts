@@ -112,8 +112,7 @@ test('whoever measures is told the one thing to do now', () => {
   expect(say(at({ trouble: 'not_on_wifi' }))).toBe('Join Copper Den near Attic or Hall.')
   expect(say(at({ on }))).toBe('Tap where you stand.')
   expect(say(at({ on, place: { ...place, done: false, seconds_left: 12 } }), true)).toBe('Hold still.')
-  expect(say(at({ on, place: { ...place, done: true, seconds_left: 0 } }), true)).toBe('Done. You can move.')
-  expect(say(at({ trouble: 'not_on_wifi', place: { ...place, done: true, seconds_left: 0 } }), true)).toBe('Done. You can move.')
+  expect(say(at({ on, place: { ...place, done: true, seconds_left: 0 } }), true)).toBe('Done. Tap the next place.')
 })
 
 test('one that is placed on a plan and can be measured, but was nowhere, is to be measured', () => {

@@ -14,10 +14,9 @@ const MEASURED = { timeout: 20_000 }
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
 /** What fills the screen while a place is measured. */
 const screenOf = (page: Page) => page.getByRole('dialog', { name: 'Measuring' })
-/** Waits until the place the phone stands at is done, and goes on to the next. */
+/** Waits until the place the phone stands at is done: the map is back by itself. */
 async function finish(page: Page) {
-  await expect(screenOf(page).getByRole('status')).toHaveText('Done. You can move.', MEASURED)
-  await button(page, 'Next place').click()
+  await expect(page.getByRole('region', { name: 'Coverage' }).getByRole('status')).toHaveText('Done. Tap the next place.', MEASURED)
   await expect(screenOf(page)).toHaveCount(0)
 }
 const heats = (page: Page, n: number) => expect(page.locator('canvas')).toHaveAttribute('data-heat', String(n))
@@ -86,12 +85,10 @@ test('a phone measures the Wi-Fi place by place, and each access point it heard 
   const measuring = screenOf(page)
   await expect(measuring.getByRole('status')).toHaveText('Hold still.')
   await expect(measuring.getByRole('timer')).toHaveText(/^(30|2\d)$/)
-  await expect(measuring.getByRole('status')).toHaveText('Done. You can move.', MEASURED)
-  const row = (name: string) => measuring.getByRole('listitem').filter({ hasText: name })
+  await finish(page)
+  const row = (name: string) => card.getByRole('listitem').filter({ hasText: name })
   await expect(row('Router 00:42')).toContainText('5 GHz · −48 dBm')
   await expect(row('attic-ap')).toContainText('Not measured')
-  await finish(page)
-  await expect(says).toHaveText('Tap where you stand.')
   await heats(page, 1)
 
   // One tapped by mistake is measured nowhere.
@@ -99,6 +96,7 @@ test('a phone measures the Wi-Fi place by place, and each access point it heard 
   await expect(measuring.getByRole('status')).toHaveText('Hold still.')
   await button(page, 'Cancel').click()
   await expect(measuring).toHaveCount(0)
+  await expect(says).toHaveText('Tap where you stand.')
   await expect(page.getByRole('list', { name: 'Measured places' }).getByRole('listitem')).toHaveCount(1)
 
   await testbed.sim('hears', PHONE, `${ROUTER}/5=-66`, `${ROUTER}/2.4=-57`)

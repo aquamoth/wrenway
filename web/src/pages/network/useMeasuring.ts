@@ -45,6 +45,12 @@ export function useMeasuring(on: boolean) {
 
   useWake(on)
 
+  // Felt by whoever doesn't look at the phone, where it can.
+  const done = !!measuring?.place?.done
+  useEffect(() => {
+    if (done) navigator.vibrate?.(300)
+  }, [done])
+
   return {
     spot,
     measuring,

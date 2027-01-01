@@ -195,7 +195,6 @@ export type Measuring = Schemas['Measuring']
 
 /** What to do now, in a line, for whoever measures: `spot` while they stand where they tapped, `measuring` as the appliance last answered. */
 export function says(measuring: Measuring | undefined, spot: boolean, wifi: string, nameOf: (id: string) => string): string {
-  if (spot && measuring?.place?.done) return 'Done. You can move.'
   switch (measuring?.trouble) {
     case 'unknown_device':
       return `Open this page on a phone that is on ${wifi}.`
@@ -204,6 +203,7 @@ export function says(measuring: Measuring | undefined, spot: boolean, wifi: stri
     case 'not_on_wifi':
       return `Join ${wifi} near ${either(measuring.access_points.map(nameOf))}.`
   }
+  if (spot && measuring?.place?.done) return 'Done. Tap the next place.'
   if (spot) return 'Hold still.'
   return measuring?.on ? 'Tap where you stand.' : 'Finding this phone…'
 }

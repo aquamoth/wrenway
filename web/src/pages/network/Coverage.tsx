@@ -5,7 +5,7 @@
 //
 // While someone measures with the phone the page is open on (`measuring`, useMeasuring.ts), the card says
 // what to do now, and a tap is where they stand: MeasuringScreen.tsx fills the screen until that place is
-// done. Every place measured has its colour then, whichever access point or band was looked at before, so
+// done. The card is green then, with what was measured there, and the next tap is the next place. Every place measured has its colour then, whichever access point or band was looked at before, so
 // that it shows where they have been.
 //
 // A dot is filled where the phone heard the access point, a ring where only the access point heard the
@@ -42,6 +42,7 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
   const [accessPoint, setAccessPoint] = useState<string>()
   const [wanted, setBand] = useState<Band>('5')
   const { spot, measuring, refused, stand } = useMeasuring(isMeasuring)
+  const done = isMeasuring && !!spot && !!measuring?.place?.done && !measuring.trouble && !refused
   const [startingOver, setStartingOver] = useState(false)
 
   const plans = useMemo(() => laid(floorPlans), [floorPlans])
@@ -110,13 +111,18 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
         }}
       />
       <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
-        <section aria-label="Coverage" className="pointer-events-auto flex w-full max-w-md flex-col gap-3 rounded-2xl bg-white p-4 shadow-lg">
+        <section aria-label="Coverage" className={cx('pointer-events-auto flex w-full max-w-md flex-col gap-3 rounded-2xl p-4 shadow-lg', done ? 'bg-emerald-700' : 'bg-white')}>
           {isMeasuring ? (
             <>
-              <p role="status" className="text-lg font-semibold">
-                {refused ?? says(measuring, false, wifi, nameOf)}
+              <p role="status" className={cx('text-lg font-semibold', done && 'text-white')}>
+                {refused ?? says(measuring, done, wifi, nameOf)}
               </p>
-              {measurements.length > 0 && (
+              {done && (
+                <div className="rounded-xl bg-white px-4 py-1">
+                  <Signals rows={rowsOf(measuring.place!, accessPoints)} done />
+                </div>
+              )}
+              {!spot && measurements.length > 0 && (
                 <button type="button" onClick={() => setStartingOver(true)} className="min-h-11 self-start font-semibold text-blue-600">
                   Start over
                 </button>
@@ -146,14 +152,13 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
           )}
         </section>
       </div>
-      {isMeasuring && spot && (
+      {isMeasuring && spot && !measuring?.place?.done && (
         <MeasuringScreen
           says={refused ?? says(measuring, true, wifi, nameOf)}
-          done={!!measuring?.place?.done}
           secondsLeft={refused || measuring?.trouble ? undefined : measuring?.place?.seconds_left}
-          onClose={() => stand(undefined)}
+          onCancel={() => stand(undefined)}
         >
-          <Signals rows={rowsOf(measuring?.place ?? { signals: [] }, accessPoints)} done={!!measuring?.place?.done} />
+          <Signals rows={rowsOf(measuring?.place ?? { signals: [] }, accessPoints)} done={false} />
         </MeasuringScreen>
       )}
       <ConfirmDialog
