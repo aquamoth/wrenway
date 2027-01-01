@@ -38,6 +38,8 @@ const APART = { first: 3, again: 2 }
 const MOMENT = 1
 /** How long it may until that is said. */
 const BLINK = 0.5
+/** How long the page may hear nothing at all, in seconds: a busy phone keeps track meanwhile, one that was put away doesn't. */
+const SILENT = 5
 /** A jump: faster than anyone walks (m/s), or turns (radians/s), and by more than the phone wavers. */
 const JUMPS = { speed: 5, by: 0.2, spin: 10, turn: 0.35 }
 /** A jump that is this long, or turns (`JUMPS.turn`), is between two maps. The phone put itself right by 1.1 m at most. */
@@ -74,6 +76,8 @@ type Undo = { turn: number; by: Pt; up: number }
 export function follower(level: number) {
   /** The phone's last position as it told it, and as it is without the flips. */
   let last: { now: number; told: Pose; pose: Pose } | undefined
+  /** Since when it has lost track. */
+  let lost: number | undefined
   /** What undoes the flips so far. */
   let undo: Undo = { turn: 0, by: { x: 0, y: 0 }, up: 0 }
   let taps: Tap[] = []
@@ -118,13 +122,17 @@ export function follower(level: number) {
   }
 
   return {
-    /** The phone told where it is at `now`. While it has lost track it tells nothing. */
-    tells(now: number, told: Pose) {
+    /** The phone told where it is at `now`, or that it has lost track. */
+    tells(now: number, told: Pose | undefined) {
+      if (!told) {
+        lost ??= now
+        return
+      }
       if (last) {
         const seconds = Math.max(now - last.now, 1 / 60)
         const shift = length(minus(flat(told), flat(last.told)))
         const turn = Math.abs(short(told.heading - last.told.heading))
-        if (seconds > MOMENT) {
+        if (seconds > SILENT || (lost !== undefined && now - lost > MOMENT)) {
           taps = []
           fit = undefined
         } else {
@@ -136,6 +144,7 @@ export function follower(level: number) {
       const pose = undone(told, undo)
       climb(pose.y, last ? now - last.now : 0)
       last = { now, told, pose }
+      lost = undefined
       if (fit) sure = onPlans(pose, fit).at
     },
 
@@ -167,9 +176,9 @@ export function follower(level: number) {
     },
 
     followed(now: number): Followed {
-      const lost = !last || now - last.now > BLINK
+      const unsure = !last || now - last.now > SILENT || (lost !== undefined && now - lost > BLINK)
       const asks = (): Asks | undefined => {
-        if (lost) return { to: 'look' }
+        if (unsure) return { to: 'look' }
         if (fit) return undefined
         const left = taps.length ? (metre ? APART.again : APART.first) - length(minus(flat(last!.pose), taps[0].phone)) : 0
         return left > 0 ? { to: 'walk', metres: Math.ceil(left) } : { to: 'tap' }

@@ -64,7 +64,7 @@ async function follow(level: number, onEnd: () => void): Promise<Following> {
       session.requestAnimationFrame(onFrame)
       const pose = frame.getViewerPose(space)
       // None while it has lost track, or one it only guesses.
-      if (pose && !pose.emulatedPosition) phone.tells(seconds(), poseOf(pose.transform))
+      phone.tells(seconds(), pose && !pose.emulatedPosition ? poseOf(pose.transform) : undefined)
     }
     session.requestAnimationFrame(onFrame)
   } catch (e) {

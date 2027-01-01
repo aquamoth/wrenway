@@ -38,6 +38,11 @@ function walker() {
       map = (p) => ({ ...p, x: p.x + by })
     },
     loses: (seconds: number) => {
+      phone.tells(now, undefined)
+      now += seconds
+    },
+    /** The page is too busy to hear of anything. */
+    stalls: (seconds: number) => {
       now += seconds
     },
     tap: (level = 0) => phone.taps(now, onPlan(at.x, at.z), level),
@@ -125,6 +130,18 @@ test('a phone that lost track for a moment goes on, and for longer is placed aga
   who.turned(false)
   who.to(0, 1)
   near(who.now.at, 0, 1)
+})
+
+test('a page that is busy for a while loses nothing, and one that was away for long is placed again', () => {
+  const who = placed()
+  who.stalls(3)
+  expect(who.now.asks).toBeUndefined()
+  who.to(4, 1)
+  near(who.now.at, 4, 1)
+  who.stalls(20)
+  expect(who.now.asks).toEqual({ to: 'look' })
+  who.to(4, 1)
+  expect(who.now.asks).toEqual({ to: 'tap' })
 })
 
 test('the stairs lead to another level, and a phone held low to none', () => {
