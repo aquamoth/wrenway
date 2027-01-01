@@ -1135,6 +1135,22 @@ async fn the_hal_gets_the_whole_plugins_area() {
 }
 
 #[tokio::test]
+async fn what_a_plugin_keeps_is_saved_and_restored_through_files_the_core_names() {
+    let mock = MockHal::new();
+    let served = Served::start(mock.clone());
+
+    served.client().save_plugin_data("example", "/a/file").await.unwrap();
+    served.client().restore_plugin_data("example", "/a/file").await.unwrap();
+    mock.set_failing(true);
+    let failed = served.client().save_plugin_data("example", "/a/file").await;
+
+    let (id, file) = ("example".to_string(), "/a/file".to_string());
+    let save = Call::SavePluginData { id: id.clone(), file: file.clone() };
+    assert_eq!(mock.calls(), vec![save.clone(), Call::RestorePluginData { id, file }, save]);
+    assert!(matches!(&failed, Err(HalError::Failed(m)) if m.contains("org.wrenway.hal.Plugins")), "{failed:?}");
+}
+
+#[tokio::test]
 async fn what_each_plugin_is_doing_crosses_the_socket_and_a_core_that_connects_later_hears_it_too() {
     let setting = serde_json::json!({ "name": "greeting", "label": "Greeting", "kind": "text", "default": "Hello" });
     let updating = PluginState {

@@ -27,6 +27,9 @@ pub const STORE: &str = "/var/lib/wrenway-plugins";
 /// What each plugin keeps is in a folder beside the store, of this name and its id: the state directory of
 /// `wrenway-plugin@.service`.
 pub const DATA: &str = "wrenway-plugin-";
+/// Where systemd keeps the state directories of units whose user is dynamic, as the plugins' are, and the
+/// core's: nobody but root looks into it.
+pub const PRIVATE: &str = "/var/lib/private";
 /// The links to the versions that run, in the HAL's runtime directory: `wrenway-plugin@.service` has its
 /// root folder there.
 pub const LINKS: &str = "/run/wrenway-hal/plugins";
@@ -150,6 +153,10 @@ pub enum Request {
     Check { id: PluginId, version: Version },
     /// Delete every version.
     Erase { id: PluginId },
+    /// Write all that the plugin `id` keeps into the empty file `to`, as a tar.
+    Save { id: PluginId, to: PathBuf },
+    /// Put what [`Request::Save`] wrote into `from` in place of all that the plugin `id` keeps.
+    Restore { id: PluginId, from: PathBuf },
 }
 
 /// Why the program refuses, as the core is told it.

@@ -1,5 +1,5 @@
-//! `wrenway-plugins`: unpacks a plugin into the store on `/var`, checks one there, or erases one, as the
-//! HAL asks. It runs in the image's `wrenway-plugins.service`, which the HAL starts with its request
+//! `wrenway-plugins`: unpacks a plugin into the store on `/var`, checks one there, erases one, or saves
+//! or restores what one keeps, as the HAL asks. It runs in the image's `wrenway-plugins.service`, which the HAL starts with its request
 //! (`/run/wrenway-hal/plugins.json`) and waits for: one request, one run. What it does is in
 //! `wrenway_debian_hal::plugin_store`; when it refuses, the unit's status says why, and the unit fails.
 //! Linux only.
@@ -21,9 +21,10 @@ fn main() -> std::process::ExitCode {
         let text = std::fs::read(plugins::REQUEST).map_err(|e| e.to_string())?;
         serde_json::from_slice(&text).map_err(|e| e.to_string())
     };
-    let done = request()
-        .map_err(|e| Refusal::Failed(format!("{}: {e}", plugins::REQUEST)))
-        .and_then(|request| plugin_store::carry_out(Path::new(plugins::STORE), &request, &Trust::of_the_image()));
+    let done = request().map_err(|e| Refusal::Failed(format!("{}: {e}", plugins::REQUEST))).and_then(|request| {
+        let (store, states) = (Path::new(plugins::STORE), Path::new(plugins::PRIVATE));
+        plugin_store::carry_out(store, states, &request, &Trust::of_the_image())
+    });
     match done {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(refusal) => {

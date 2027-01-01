@@ -161,6 +161,16 @@ impl Hal for SimHal {
         self.world.handed_plugins(desired).map_err(HalError::Failed)
     }
 
+    async fn save_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        println!("core saves what plugin {id} keeps");
+        self.world.plugin_data(id, file, false).map_err(HalError::Failed)
+    }
+
+    async fn restore_plugin_data(&self, id: &str, file: &str) -> Result<(), HalError> {
+        println!("core puts back what plugin {id} kept");
+        self.world.plugin_data(id, file, true).map_err(HalError::Failed)
+    }
+
     async fn radius_disconnect(&self, client: String, hardware_address: String) -> Result<(), HalError> {
         println!("core sent a RADIUS Disconnect for {hardware_address} to {client}");
         self.world.radius_disconnect(client, hardware_address).map_err(HalError::Failed)
