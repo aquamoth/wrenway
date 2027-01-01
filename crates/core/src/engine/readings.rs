@@ -456,10 +456,30 @@ impl Engine {
             before
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
+        // Something heard on a box port looks like the first there while the switch that joins it is heard
+        // nowhere: gone silent, or not heard yet, as the box starts and hears one after another. The link
+        // held to it is what tells where the switch is, so it is kept until the switch is heard again or
+        // forgotten.
+        let heard: BTreeSet<String> = self
+            .ports()
+            .as_ref()
+            .map(Ports::heard)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| h.hardware_address)
+            .collect();
+        let silent = |id: &InfrastructureId| {
+            known.iter().any(|seen| seen.id == *id && !heard.contains(&seen.hardware_address.to_ascii_lowercase()))
+        };
+        let only_looks_it = |held: Option<&crate::wiring::Link>, link: &crate::wiring::Link| {
+            link.ends[0].item == crate::wiring::appliance() && held.is_some_and(|held| silent(&held.ends[0].item))
+        };
         let held = {
             let mut readings = self.readings();
             for id in holed.into_iter().chain(adopted.into_iter().map(|seen| seen.id.clone())) {
-                if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
+                if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id)
+                    && !only_looks_it(readings.held.get(&id), link)
+                {
                     readings.held.insert(id, link.clone());
                 }
             }

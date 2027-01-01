@@ -38,8 +38,8 @@ pub use devices::{device, devices, kept_where_found, knew_first, spec as device_
 pub use dhcp::dhcp;
 pub use groups::{group, groups};
 pub use infrastructure::{
-    anomalies, appliance, black_holed, follows, infrastructure, infrastructure_item, links, plan, sets_poe,
-    spec as infrastructure_spec, waits_behind, wiring,
+    anomalies, appliance, black_holed, drawn_wiring, follows, infrastructure, infrastructure_item, links, plan, redraw,
+    sets_poe, spec as infrastructure_spec, waits_behind, wiring,
 };
 pub use internet_off::internet_off;
 pub use networks::networks;

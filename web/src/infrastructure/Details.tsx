@@ -5,7 +5,8 @@
 // that leads, as a device's sheet does: "Connected to" the item and port its cable leads to, a link
 // that follows the cable on the map (`follow`, which only the Network tab hands it), and the speed it
 // runs at; an extender (#174), the access point whose Wi-Fi it joined, "over Wi-Fi", and the signal
-// that one hears it at.
+// that one hears it at. Where the router can't tell how a switch or an access point is connected, which
+// the map marks with a question mark, every sheet says so there: "Unknown".
 //
 // Its address opens its own settings page in a new tab, with the copy icon after it. One the router
 // adopted, un-adopted since or not, has the user and the admin password it takes there, as one whose
@@ -29,7 +30,7 @@ import { settingsPage } from './trust'
 
 export function Details({ item, follow }: { item: Infrastructure; follow?: Follow }) {
   const infrastructure = useLive('infrastructure') ?? []
-  const links = useLive('links') ?? []
+  const links = useLive('links')
   const { adoption, ip_address, model, hardware_address, online } = item.status
   const stage = stageOf(item)
   const adopted = stage === 'adopted' || stage === 'unadopted'
@@ -37,8 +38,9 @@ export function Details({ item, follow }: { item: Infrastructure; follow?: Follo
     ['State', online ? 'Online' : 'Offline'],
     ['Setup', <Line line={setupLine(item)} />],
   ]
-  const up = onePort(item) ? connectedTo(item.id, links) : undefined
-  if (up) {
+  const up = connectedTo(item.id, links ?? [])
+  if (links && !up) rows.push(['Connected to', 'Unknown'])
+  if (up && onePort(item)) {
     const to = (
       <FollowLink to={{ kind: 'item', id: up.item, port: up.port }} follow={follow}>
         {infrastructure.find((i) => i.id === up.item)?.spec.name ?? up.item}

@@ -30,7 +30,7 @@ const device = (id: string, name: string, group: string, online: boolean, at?: [
     hardware_addresses: [`02:00:00:00:00:0${id}`],
     this_device: false,
     attachment_point: at ? { item: at[0], port: at[1] } : null,
-    attachment_points: at ? [{ at: { item: at[0], port: at[1] }, separation: 'weak', link_speed_mbps: at[0] === 'appliance' ? 1000 : null, signal_dbm: at[0] === '2' ? -67 : null }] : [],
+    attachment_points: at ? [{ at: { item: at[0], port: at[1] }, separation: 'weak', unknown: false, link_speed_mbps: at[0] === 'appliance' ? 1000 : null, signal_dbm: at[0] === '2' ? -67 : null }] : [],
     link_speed_mbps: at?.[0] === 'appliance' ? 1000 : null,
     signal_dbm: at?.[0] === '2' ? -67 : null,
   },
@@ -106,6 +106,23 @@ describe('the map’s tree', () => {
     expect(all.get('device:6')?.up).toMatchObject({ parent: { name: 'Router' }, attach: { wifi: true, unknown: false } })
     expect(all.get('device:6')?.up?.attach.port).toBeUndefined()
     expect(all.get('device:5')?.up?.attach).toMatchObject({ wifi: false, unknown: true })
+  })
+
+  it('hangs what is behind a switch no link reaches off that switch, which hangs off the router with a question mark', () => {
+    const behind = device('6', 'laptop', 'home', true, ['1', 8])
+    const all = index(tree(infrastructure, links.filter((l) => l.status.ends[1].item !== '1'), [behind], EVERY_DEVICE)!)
+    expect(all.get('item:1')?.up).toMatchObject({ parent: { name: 'Router' }, attach: { unknown: true } })
+    expect(all.get('item:2')?.up?.parent.name).toBe('Hall switch')
+    expect(all.get('device:6')?.up).toMatchObject({ parent: { name: 'Hall switch' }, attach: { port: 8, wifi: false, unknown: false } })
+  })
+
+  it('draws no Wi-Fi to a device the appliance only puts at an access point since it can’t tell where it is', () => {
+    const lost = device('6', 'laptop', 'home', true, ['2', null])
+    lost.status.attachment_points[0].unknown = true
+    lost.status.attachment_points[0].signal_dbm = null
+    const all = index(tree(infrastructure, links, [...devices, lost], EVERY_DEVICE)!)
+    expect(all.get('device:6')?.up).toMatchObject({ parent: { name: 'Attic AP' }, attach: { wifi: false, unknown: true } })
+    expect(all.get('device:3')?.up?.attach).toMatchObject({ wifi: true, unknown: false })
   })
 
   it('draws only online devices, as it does at first, and hides an access group’s, but keeps every switch and access point', () => {
@@ -318,8 +335,8 @@ describe('a device on the network in several places at once (#256)', () => {
     status: {
       ...desktop.status,
       attachment_points: [
-        { at: { item: 'appliance', port: 2 }, separation: 'strong', link_speed_mbps: 1000 },
-        { at: { item: '2', port: null }, separation: 'weak', signal_dbm: -60 },
+        { at: { item: 'appliance', port: 2 }, separation: 'strong', unknown: false, link_speed_mbps: 1000 },
+        { at: { item: '2', port: null }, separation: 'weak', unknown: false, signal_dbm: -60 },
       ],
     },
   }
@@ -335,7 +352,7 @@ describe('a device on the network in several places at once (#256)', () => {
   })
 
   it('draws no line from a place whose item isn’t on the map', () => {
-    const away: Device = { ...both, status: { ...both.status, attachment_points: [both.status.attachment_points[0], { at: { item: 'gone', port: 3 }, separation: 'weak' }] } }
+    const away: Device = { ...both, status: { ...both.status, attachment_points: [both.status.attachment_points[0], { at: { item: 'gone', port: 3 }, separation: 'weak', unknown: false }] } }
     expect(index(tree(infrastructure, links, [away], EVERY_DEVICE)!).get('device:1')!.node.elsewhere).toBeUndefined()
   })
 
