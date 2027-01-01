@@ -242,8 +242,8 @@ function frame(_, f) {
     if (fresh) buttons();
     spots.forEach((s, i) => { const was = s.now; follow(f, s); if (s.now && (!was || flat(s.now, s.told ?? was) > 0.03 || turned(s.nowTurn - (s.toldTurn ?? s.nowTurn)) > 2)) { s.told = s.now; s.toldTurn = s.nowTurn; event('anchor', { i, at: [round(s.now.x), round(s.now.y), round(s.now.z)], turn: round(s.nowTurn * 180 / Math.PI, 1) }); } });
     if (!counted) counted = p;
-    const step = flat(p, counted);
-    if (step >= 0.15) { if (start) log.walked += step; counted = p; path.push(p); }
+    const gone = flat(p, counted);
+    if (gone >= 0.15) { if (start) log.walked += gone; counted = p; path.push(p); }
     for (const act of pending.splice(0)) act(f, pose, p, h);
     if (now - lastSample > 250) { lastSample = now; log.samples.push([t(), round(p.x), round(p.y), round(p.z), Math.round(h * 180 / Math.PI), step]); }
     if (now - lastDraw > 66) {

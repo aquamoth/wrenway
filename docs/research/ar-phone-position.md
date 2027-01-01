@@ -2,7 +2,18 @@
 
 The Wi-Fi heatmaps (issue #421) are measured by tapping the floor plan where one stands. This asks whether a plain web page can follow the phone's position instead, by WebXR (`immersive-ar`) in Chrome on Android, so that Wrenway needs no native app for it.
 
-**So far: it starts on the router's kind of certificate, and follows a walk to within some 0.2 m as long as ARCore's map holds. But the map jumped twice in five minutes, and after a jump the dot is metres off.** A second walk is to tell how a page copes with the jumps.
+**Yes, on Android with Chrome.** It starts on the router's kind of certificate, follows a walk closely enough to place measurements (most taps within 0.1 to 0.6 m of the dot, the finger's error included) and knows the floor by the height. One thing has to be handled by the page: after the phone loses track, its map may come back turned, and the dot is metres off until it is put right. Two taps put it right.
+
+iPhones have no WebXR in Safari, so tapping each place has to stay.
+
+## What the heatmaps would need
+
+- **Two taps to begin**, far apart, place the phone on the plan. Then it places itself.
+- **After losing track for more than a moment, don't trust the dot.** Ask for a tap at once and a second one a few metres on. On the recorded walk that brought the next place from 2.2 m off to 0.3 m.
+- **A jump between two frames is the map's, not the phone's.** When the phone finds its old map again, the jump tells how the two maps lie to each other, and every place measured since the loss can be moved to where it belongs.
+- **Use the height for the floor**, not for anything finer: it came back 0.14 m off after the stairs.
+
+None of this is built. A native app would most likely meet the same jumps, since Chrome's AR is ARCore, which is what an app would use.
 
 ## The first walk
 
@@ -16,7 +27,31 @@ One Android phone with Chrome 159, five and a half minutes, 47 m on one floor, 2
 - **Undoing the jumps afterwards did not work** with four positions a second: the start came out 2.1 m off. The page now keeps every frame around a jump.
 - Lost four times, one of them for 9 s before the walk began, the others for a single frame.
 
-Not tried: the stairs, the dark, a phone held low, a closed door. The buttons for them were not understood, so the page now leads through the walk a step at a time.
+The buttons for low, dark, door and stairs were not understood, so the page now leads through the walk a step at a time.
+
+## The second walk
+
+The same phone, guided by the page: over four minutes, 52 m, two floors, 2027-01-01.
+
+| Step | The dot was off by | Lost track |
+| --- | --- | --- |
+| Another room, on the bed | 0.09 m | 11.5 s |
+| Phone low | 3.7 m | no |
+| Dark room | 2.2 m | no |
+| Closed door | 0.55 m | one frame |
+| Down the stairs | height -2.63 m | 0.1 s |
+| Up again | height +0.14 m | one frame |
+| Back at the start | 0.01 m (0.06 m without the anchor) | no |
+
+- **The two bad ones come from the bed, not from the low phone or the dark.** When tracking came back after 11.5 s the place was right, but the map was turned by some 78 degrees.
+- **ARCore then had two maps and flipped between them**: three jumps, of 6.4, 4.9 and 3.9 m. They are one and the same flip: worked out from each jump by itself, they agree within about 1 degree and 0.2 m.
+- **Undone, the two bad places fit**: 3.7 m becomes 0.4 to 0.6 m, and 2.2 m becomes 0.4 to 0.6 m, whichever of the jumps is used.
+- **Two taps do the same without waiting for a jump.** With the first two taps after the loss as the new fix, the third is 0.3 m off. Two taps closer together gave 0.8 m.
+- While lost, the page gets no position at all, and no reason.
+
+Both walks had the big jumps, and both had lost track for about ten seconds before the first of them. On the first walk, with four positions a second, the jumps could not be undone; on the second, with every frame, they could.
+
+**Still not known:** the phone held low. Its height fell by only 0.1 m in that step, so it never hung at the side. How dark the dark room was isn't recorded either. Only one phone and one home have been tried.
 
 ## Known without a phone
 
@@ -26,10 +61,6 @@ Not tried: the stairs, the dark, a phone held low, a closed door. The buttons fo
 - **ARCore corrects its map as it goes.** Anchors move with the corrections; a position kept as plain numbers does not. The page gives the drift both ways.
 - Chrome keeps the screen on during AR.
 - Safari on iPhone has no WebXR.
-
-## Only a phone can tell
-
-How often the map jumps, whether a page can undo that or has to ask for a new tap, the height on the stairs, and whether tracking survives a low phone, the dark, a closed door and the stairs.
 
 ## The test page
 
