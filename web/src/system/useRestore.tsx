@@ -4,7 +4,8 @@
 // sends its own way (`send`). Each puts the fields where it shows them and the primary button in its
 // own action bar; this hook keeps what they share:
 //
-// - the file, chosen with a control that then names it;
+// - the file, chosen with a control that then names it, in a dialog that shows only .age files where the
+//   browser can filter on them (phones show every file);
 // - a password: the admin password once it exists (signed in), otherwise the file's own;
 // - the file's own password too, signed in, only once the appliance said the admin password doesn't
 //   open the file (`file_password_needed`);
@@ -149,6 +150,7 @@ export function useRestore({ path, form, passwordLabel, action, send, onWifi = f
         <input
           id={fileId}
           type="file"
+          accept=".age"
           aria-label="Configuration file"
           aria-invalid={wrong === 'file'}
           className="sr-only"
