@@ -132,13 +132,14 @@ async fn a_phone_on_an_openwrt_measures_the_wifi_where_its_owner_stands() {
     device.radios_from(ACCESS_POINT);
     device.set_running("wireless", "default_radio0", "ieee80211k", json!("1"));
     device.set_running("wireless", "default_radio0", "disabled", json!("0"));
-    let on = |hears| Phone { radio: 0, signal_dbm: -48, hears };
+    // It scans only to join, so it has to be sent off to hear anything there (#522).
+    let on = |hears| Phone { radio: 0, signal_dbm: -48, hears, scans_to_join: true };
     device.on_its_wifi([(PHONE.to_string(), on(Some(vec![(bssid(ACCESS_POINT, false), -50)])))].into());
 
     // Asked once a second, as the page does, first before anyone stands anywhere.
     let mut place = Value::Null;
     let mut measuring = Value::Null;
-    for _ in 0..40 {
+    for _ in 0..120 {
         let (status, now) = phone.put(MEASURING, json!({ "place": place })).await;
         assert_eq!(status, 200, "{now}");
         if !now["on"].is_null() {
@@ -157,6 +158,8 @@ async fn a_phone_on_an_openwrt_measures_the_wifi_where_its_owner_stands() {
     let access_points = [access_point.as_str()];
     let expected = json!({ "trouble": null, "access_points": access_points, "on": on, "place": done });
     assert_eq!(measuring, expected);
+    let sent_off = device.log().iter().filter(|line| line.contains("del_client")).count();
+    assert_eq!(sent_off, 1);
     let kept = core.get_until(PLANS, |plans| !plans["status"]["measurements"][0].is_null()).await;
     let kept = kept["status"]["measurements"][0].clone();
     assert_eq!((&kept["spot"], &kept["signals"]), (&spot, &json!([signal])));

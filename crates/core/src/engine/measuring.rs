@@ -16,8 +16,9 @@ use crate::{
     resources::{HeardBy, MeasuredSignal, Measuring, MeasuringTrouble, Spot},
 };
 
-/// How long after the page last asked the phone is asked no more.
-const GONE_AFTER: Duration = Duration::from_secs(12);
+/// How long after the page last asked the phone is asked no more: longer than a phone sent off takes to come
+/// back.
+const GONE_AFTER: Duration = Duration::from_secs(30);
 /// How often the phone is asked at most.
 const ASKED_EVERY: Duration = Duration::from_secs(1);
 /// How long an access point has to answer.
@@ -144,7 +145,9 @@ impl Engine {
                 took(id, hearing, &mut ready, &mut tried);
             }
 
-            let heard = ask_all(&mut ready, &phone, last_on.as_ref()).await;
+            // Whether it is to scan where it stands now.
+            let scan = lock(&self.measuring).get(&phone).is_some_and(|asked| asked.walk.wants_scan(began));
+            let heard = ask_all(&mut ready, &phone, scan, last_on.as_ref()).await;
             let now = Instant::now();
             lost = if heard.is_some() { 0 } else { lost + 1 };
             let radios: Radios = ready
@@ -157,13 +160,14 @@ impl Engine {
                 let mut measuring = lock(&self.measuring);
                 let Some(asked) = measuring.get_mut(&phone) else { return };
                 asked.access_points = can.into_keys().collect();
+                let lost = lost >= LOST_AFTER && !asked.walk.is_coming_back(now);
                 asked.trouble = match () {
                     () if heard.is_some() => None,
                     () if ready.is_empty() && signing_in.is_empty() => Some(MeasuringTrouble::NoAccessPoint),
-                    () if !ready.is_empty() && lost >= LOST_AFTER => Some(MeasuringTrouble::NotOnWifi),
+                    () if !ready.is_empty() && lost => Some(MeasuringTrouble::NotOnWifi),
                     () => asked.trouble,
                 };
-                if heard.is_some() || lost >= LOST_AFTER {
+                if heard.is_some() || lost {
                     asked.on = heard.as_ref().and_then(|(_, heard)| {
                         let (access_point, band) = radios.get(&heard.on)?.clone();
                         let signal_dbm = *heard.signal_dbm.last()?;
@@ -239,10 +243,11 @@ fn took(
 async fn ask_all(
     ready: &mut Vec<Ready>,
     phone: &str,
+    scan: bool,
     last_on: Option<&InfrastructureId>,
 ) -> Option<(InfrastructureId, crate::adoption::Heard)> {
     let asked = join_all(ready.iter_mut().map(async |ready| {
-        let heard = tokio::time::timeout(ANSWERS_WITHIN, ready.hearing.hears(phone)).await;
+        let heard = tokio::time::timeout(ANSWERS_WITHIN, ready.hearing.hears(phone, scan)).await;
         heard.unwrap_or_else(|_| Err(crate::adoption::Failure::new("it took too long to answer")))
     }))
     .await;
@@ -258,5 +263,7 @@ async fn ask_all(
             false
         }
     });
-    heard.into_iter().max_by_key(|(id, heard)| (!heard.told.is_empty(), heard.active, Some(id) == last_on))
+    heard
+        .into_iter()
+        .max_by_key(|(id, heard)| (!heard.told.is_empty(), heard.sent_off, heard.active, Some(id) == last_on))
 }

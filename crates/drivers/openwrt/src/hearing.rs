@@ -9,6 +9,9 @@
 //!   and carries the start of the beacon as it was heard, whose timestamp tells an old one from a new.
 //! - **It is asked twice,** a second apart. A phone that dozes doesn't answer, and the first question
 //!   may go out before the subscription is in place.
+//! - **Sent off, it scans** (#522): a phone scans by itself every half minute at best, and in many homes far
+//!   less often, but it has to before it joins again. The reason it is given is 3, "leaving": for 4, 6 and 7
+//!   `wpa_supplicant` goes straight back unscanned.
 //! - **Radio measurement** is on in the radios' settings ([`crate::wifi`]), and OpenWrt's own
 //!   `wpad-basic-mbedtls` has it.
 
@@ -24,8 +27,9 @@ use crate::{
 };
 
 /// The question. For each radio the device (`$1`) is on, it tells `on <bssid> <signal> <packets>` twice,
-/// the packets those received from it so far, `told <uptime> <notification>` for each answer, and last `done <uptime>`. LuCI's own rules leave what is
-/// between single quotes as it is.
+/// the packets those received from it so far, `told <uptime> <notification>` for each answer, and last
+/// `done <uptime>`. With a second argument the device is sent off each of them instead, and `off` told once
+/// each. LuCI's own rules leave what is between single quotes as it is.
 pub const ASK: Command = Command {
     section: "wrenway_hearing",
     name: "Wi-Fi measurement (Wrenway)",
@@ -34,6 +38,9 @@ pub const ASK: Command = Command {
         r#"look() { ubus call $o get_clients | jsonfilter -e "@.clients[\"$1\"].signal" -e "@.clients[\"$1\"].packets.rx"; }; "#,
         r#"for o in $(ubus list "hostapd.*"); do [ "$(look $1)" ] || continue; "#,
         "s=$(ubus call $o get_status); json_init; json_add_string addr $1; ",
+        r#"if [ "$2" ]; then echo on $(echo "$s" | jsonfilter -e @.bssid) $(look $1); "#,
+        "json_add_int reason 3; json_add_boolean deauth 1; json_add_int ban_time 0; ",
+        r#"ubus call $o del_client "$(json_dump)" >&2; echo off; continue; fi; "#,
         r#"json_add_string ssid "$(echo "$s" | jsonfilter -e @.ssid)"; "#,
         "json_add_int mode 2; json_add_int op_class 81; json_add_int channel 1; json_add_int duration 0; ",
         "ubus -S -t 2 subscribe $o | while read -r l; do case $l in *beacon-report*$1*) ",
@@ -66,12 +73,12 @@ impl Hearing for Asking {
         &self.radios
     }
 
-    async fn hears(&mut self, hardware_address: &str) -> Result<Option<Heard>, Failure> {
+    async fn hears(&mut self, hardware_address: &str, scan: bool) -> Result<Option<Heard>, Failure> {
         let address = hardware_address.to_ascii_lowercase();
         if address.split(':').count() != 6 || !address.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
             return Err(Failure::new(format!("{address:?} is no hardware address")));
         }
-        let told = self.luci.run(&ASK, &address).await?;
+        let told = self.luci.run(&ASK, &if scan { format!("{address} off") } else { address }).await?;
         if !told.lines().any(|line| line.starts_with("done ")) {
             return Err(Failure::new("its Wi-Fi measurement didn't finish"));
         }
@@ -115,7 +122,13 @@ fn heard(told: &str) -> Option<Heard> {
                 let bssid = words.next()?.to_ascii_lowercase();
                 if radios.last().is_none_or(|radio| radio.on != bssid) {
                     packets = None;
-                    radios.push(Heard { on: bssid, signal_dbm: Vec::new(), active: false, told: Vec::new() });
+                    radios.push(Heard {
+                        on: bssid,
+                        signal_dbm: Vec::new(),
+                        active: false,
+                        told: Vec::new(),
+                        sent_off: false,
+                    });
                 }
                 let radio = radios.last_mut()?;
                 let mut number = || words.next()?.parse::<i64>().ok();
@@ -124,6 +137,7 @@ fn heard(told: &str) -> Option<Heard> {
                 radio.active |= now.zip(packets).is_some_and(|(now, before)| now > before);
                 packets = now;
             }
+            Some("off") => radios.last_mut()?.sent_off = true,
             Some("told") => {
                 let Some(radio) = radios.last_mut() else { continue };
                 radio.active = true;
@@ -138,9 +152,9 @@ fn heard(told: &str) -> Option<Heard> {
             _ => {}
         }
     }
-    radios
-        .into_iter()
-        .max_by_key(|radio| (!radio.told.is_empty(), radio.active, radio.signal_dbm.iter().max().copied()))
+    radios.into_iter().max_by_key(|radio| {
+        (!radio.told.is_empty(), radio.sent_off, radio.active, radio.signal_dbm.iter().max().copied())
+    })
 }
 
 /// One beacon report as hostapd notifies it: `None` for a refusal, one with no signal, and the later
@@ -248,6 +262,12 @@ mod tests {
         let told = format!("{listed}on {ON} -60 5\ntold 5.00 {FIRST}\non {ON} -60 5\ndone 6.00\n");
         assert_eq!(heard(&told).unwrap().on, ON);
         assert_eq!(heard(&format!("{listed}on {ON} -60 5\non {ON} -60 6\ndone 6.00\n")).unwrap().on, ON);
+    }
+
+    #[test]
+    fn one_that_is_sent_off_says_so() {
+        let heard = heard(&format!("on {ON} -45 90\noff\ndone 102.02\n")).unwrap();
+        assert_eq!((heard.on.as_str(), heard.signal_dbm, heard.told, heard.sent_off), (ON, vec![-45], vec![], true));
     }
 
     #[test]

@@ -63,6 +63,9 @@ pub struct Heard {
     pub active: bool,
     /// What the device told, none when it didn't answer or refused.
     pub told: Vec<Told>,
+    /// Whether it was sent off the Wi-Fi just now, to scan: it told nothing then, and is back in some
+    /// seconds.
+    pub sent_off: bool,
 }
 
 /// An access point signed in to, asked again and again ([`crate::Driver::hearing`]).
@@ -72,6 +75,7 @@ pub trait Hearing: Send {
     fn radios(&self) -> &[Radio];
 
     /// Asks the device at `hardware_address` what it hears, which takes a second or two: `None`
-    /// when it isn't on this access point.
-    async fn hears(&mut self, hardware_address: &str) -> Result<Option<Heard>, Failure>;
+    /// when it isn't on this access point. With `scan` it is sent off the Wi-Fi instead
+    /// ([`Heard::sent_off`]), since it scans to join again.
+    async fn hears(&mut self, hardware_address: &str, scan: bool) -> Result<Option<Heard>, Failure>;
 }

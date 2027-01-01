@@ -9,6 +9,9 @@
 //!   when it was heard, to within the time between two questions.
 //! - **What the access point hears of the phone** stands in for the radio the phone is on, until the phone
 //!   tells of it, and is marked as such ([`HeardBy`]).
+//! - **A phone that scanned too long ago is sent off** ([`Walk::wants_scan`], #522), once at each place, since
+//!   it scans to join again. Only one that tells what it hears at all, and that has been on its access point
+//!   for a while ([`SETTLED`]).
 //! - **Everything else is not measured.** That is never the same as no signal.
 //! - **A place left before it is done** isn't kept: whoever measures was told to hold still, and cancelled.
 
@@ -26,8 +29,16 @@ use crate::{
 pub const STANDS: Duration = Duration::from_secs(5);
 /// How long a place waits for a phone that has told nothing yet on this walk.
 const NEVER_TOLD: Duration = Duration::from_secs(10);
-/// How long it waits for one that has: some scan only every half minute or so.
-const TELLS_LATE: Duration = Duration::from_secs(30);
+/// How long a phone has been on a radio before it is sent off it. Android holds a drop within 30 seconds of
+/// joining against the access point, and after three keeps away from it for five minutes
+/// (`WifiBlocklistMonitor`).
+const SETTLED: Duration = Duration::from_secs(35);
+/// How long it may be silent before it may have left and joined again.
+const LEFT: Duration = Duration::from_secs(6);
+/// How long a place waits for a phone that tells: it may have to settle first, and then it is away for some.
+const TELLS_LATE: Duration = Duration::from_secs(45);
+/// How long a phone that was sent off may take to come back before it is missed.
+const COMES_BACK: Duration = Duration::from_secs(25);
 
 /// The access points' radios, by BSSID.
 pub type Radios = BTreeMap<String, (InfrastructureId, Band)>;
@@ -46,6 +57,8 @@ struct Standing {
     spot: Spot,
     since: Instant,
     done: bool,
+    /// When the phone was sent off here, to scan.
+    sent_off: Option<Instant>,
     /// By BSSID: whose radio it is may be known only later, once its access point is signed in to.
     phone: BTreeMap<String, i32>,
     access_point: BTreeMap<(InfrastructureId, Band), Vec<i32>>,
@@ -95,12 +108,14 @@ pub struct Walk {
     radios: Radios,
     /// When the phone last told anything with its time.
     told: Option<Instant>,
+    /// The radio the phone is on, since when that is known, and when it was last heard there.
+    on: Option<(String, Instant, Instant)>,
     standing: Option<Standing>,
 }
 
 impl Walk {
     pub fn new(now: Instant) -> Walk {
-        Walk { began: now, clocks: BTreeMap::new(), radios: Radios::new(), told: None, standing: None }
+        Walk { began: now, clocks: BTreeMap::new(), radios: Radios::new(), told: None, on: None, standing: None }
     }
 
     /// The phone is at `spot` now, or at none that is to be measured.
@@ -108,9 +123,29 @@ impl Walk {
         if self.standing.as_ref().map(|standing| &standing.spot) == spot.as_ref() {
             return;
         }
-        let standing =
-            |spot| Standing { spot, since: now, done: false, phone: BTreeMap::new(), access_point: BTreeMap::new() };
+        let standing = |spot| Standing {
+            spot,
+            since: now,
+            done: false,
+            sent_off: None,
+            phone: BTreeMap::new(),
+            access_point: BTreeMap::new(),
+        };
         self.standing = spot.map(standing);
+    }
+
+    /// Whether the phone is to be sent off now, to scan: it told nothing yet of what it hears where it stands,
+    /// but does tell, and won't mind.
+    pub fn wants_scan(&self, now: Instant) -> bool {
+        let waits = |standing: &Standing| !standing.done && standing.sent_off.is_none() && standing.phone.is_empty();
+        let settled = self.on.as_ref().is_some_and(|(_, since, _)| now.duration_since(*since) >= SETTLED);
+        settled && self.told.is_some() && self.standing.as_ref().is_some_and(waits)
+    }
+
+    /// Whether the phone was sent off a moment ago, and may be on no access point yet.
+    pub fn is_coming_back(&self, now: Instant) -> bool {
+        let sent_off = self.standing.as_ref().and_then(|standing| standing.sent_off);
+        sent_off.is_some_and(|sent_off| now.duration_since(sent_off) < COMES_BACK)
     }
 
     /// The phone was asked at `asked`, and `heard` is what came of it at `now`. The place it stands at is
@@ -125,6 +160,10 @@ impl Walk {
         now: Instant,
     ) -> Option<Measured> {
         self.radios.extend(radios.clone());
+        self.on = (!heard.sent_off).then(|| match self.on.take() {
+            Some((on, since, last)) if on == heard.on && now.duration_since(last) < LEFT => (on, since, now),
+            _ => (heard.on.clone(), now, now),
+        });
         let told_before = self.told;
         let since = self.standing.as_ref().filter(|standing| !standing.done).map(|standing| standing.since);
         let mut fresh: BTreeMap<String, i32> = BTreeMap::new();
@@ -157,6 +196,9 @@ impl Walk {
         }
         let standing = self.standing.as_mut().filter(|standing| !standing.done)?;
         standing.phone.extend(fresh);
+        if heard.sent_off {
+            standing.sent_off = Some(now);
+        }
         if let Some(radio) = radios.get(&heard.on)
             && asked >= standing.since
         {
@@ -242,6 +284,17 @@ mod tests {
             self.walk.standing(self.at(seconds)).expect("it stands somewhere")
         }
 
+        /// It is asked every second from `from` up to `to`, and tells what it heard at `scanned`.
+        fn stays(&mut self, from: u64, to: u64, scanned: u64, hears: &[(&str, i32)]) {
+            (from..=to).for_each(|seconds| assert_eq!(self.tells(seconds, scanned, hears), None));
+        }
+
+        fn is_sent_off(&mut self, seconds: u64) {
+            let (told, at) = (Vec::new(), self.at(seconds));
+            let heard = Heard { on: ATTIC.into(), signal_dbm: vec![-40], active: false, told, sent_off: true };
+            assert_eq!(self.walk.heard(&heard, &radios(), false, at, at), None);
+        }
+
         /// It is asked at `seconds`, and tells what it heard at `scanned`.
         fn tells(&mut self, seconds: u64, scanned: u64, hears: &[(&str, i32)]) -> Option<Measured> {
             self.tells_while(seconds, scanned, hears, &radios(), false)
@@ -261,7 +314,13 @@ mod tests {
                 heard_at_us: Some((1000 + scanned) * 1_000_000),
                 answered_ago_ms: 0,
             });
-            let heard = Heard { on: ATTIC.into(), signal_dbm: vec![-40, -42], active: true, told: told.collect() };
+            let heard = Heard {
+                on: ATTIC.into(),
+                signal_dbm: vec![-40, -42],
+                active: true,
+                told: told.collect(),
+                sent_off: false,
+            };
             self.walk.heard(&heard, radios, more, self.at(seconds), self.at(seconds))
         }
     }
@@ -280,7 +339,7 @@ mod tests {
         assert_eq!(phone.tells(11, 0, &[(ATTIC, -30), (HALL, -90)]), None, "still waiting for it to scan");
         let so_far = phone.standing(11);
         assert_eq!((so_far.signals.len(), so_far.signals[0].heard_by), (1, HeardBy::AccessPoint));
-        assert_eq!((so_far.done, so_far.seconds_left), (false, 24));
+        assert_eq!((so_far.done, so_far.seconds_left), (false, 39));
 
         let done = phone.tells(13, 12, &[(ATTIC, -44), (HALL, -71)]);
 
@@ -327,12 +386,47 @@ mod tests {
     }
 
     #[test]
-    fn one_that_scans_too_seldom_is_waited_for_half_a_minute() {
+    fn one_that_scans_too_seldom_is_waited_for_three_quarters_of_a_minute() {
         let mut phone = Phone::new();
         phone.tells(1, 0, &[(ATTIC, -30)]);
         phone.stands(0.2, 5);
-        assert_eq!(phone.tells(34, 0, &[(ATTIC, -30)]), None);
-        assert_eq!(signals(phone.tells(35, 0, &[(ATTIC, -30)])), [("3".into(), -41, HeardBy::AccessPoint)]);
+        assert_eq!(phone.tells(49, 0, &[(ATTIC, -30)]), None);
+        assert_eq!(signals(phone.tells(50, 0, &[(ATTIC, -30)])), [("3".into(), -41, HeardBy::AccessPoint)]);
+    }
+
+    #[test]
+    fn a_phone_that_scanned_too_long_ago_is_sent_off_once_at_each_place() {
+        let mut phone = Phone::new();
+        let wants = |phone: &Phone, seconds| phone.walk.wants_scan(phone.at(seconds));
+        phone.stays(0, 36, 0, &[]);
+        phone.stands(0.2, 36);
+        assert!(!wants(&phone, 36), "it tells nothing, and wouldn't after a scan either");
+        phone.tells(37, 0, &[(ATTIC, -30)]);
+        assert!(wants(&phone, 37));
+        phone.is_sent_off(38);
+        assert!(!wants(&phone, 39) && phone.walk.is_coming_back(phone.at(50)));
+        assert!(!phone.walk.is_coming_back(phone.at(70)));
+        assert_eq!(signals(phone.tells(43, 41, &[(ATTIC, -44), (HALL, -71)])).len(), 2);
+
+        phone.stands(0.6, 50);
+        phone.stays(45, 77, 41, &[(ATTIC, -44)]);
+        assert!(!wants(&phone, 77), "it joined 34 seconds ago");
+        phone.tells(78, 41, &[(ATTIC, -44)]);
+        assert!(wants(&phone, 78));
+        phone.tells(79, 78, &[(ATTIC, -50)]);
+        assert!(!wants(&phone, 79), "it scanned by itself");
+        phone.walk.stand(None, phone.at(80));
+        assert!(!wants(&phone, 80));
+    }
+
+    #[test]
+    fn a_phone_that_left_for_a_while_has_to_settle_again() {
+        let mut phone = Phone::new();
+        phone.stays(0, 40, 0, &[(ATTIC, -30)]);
+        phone.stands(0.2, 40);
+        assert!(phone.walk.wants_scan(phone.at(40)));
+        phone.tells(50, 0, &[(ATTIC, -30)]);
+        assert!(!phone.walk.wants_scan(phone.at(51)));
     }
 
     #[test]
@@ -342,12 +436,12 @@ mod tests {
         phone.stands(0.2, 5);
         phone.tells(7, 0, &[(ATTIC, -30)]);
         phone.stands(0.2, 8);
-        assert_eq!(phone.standing(8).seconds_left, 27, "it stays");
+        assert_eq!(phone.standing(8).seconds_left, 42, "it stays");
         phone.walk.stand(None, phone.at(12));
         assert_eq!(phone.walk.standing(phone.at(12)), None);
         phone.stands(0.2, 13);
         let again = phone.standing(13);
-        assert_eq!((again.signals, again.seconds_left), (vec![], 30));
+        assert_eq!((again.signals, again.seconds_left), (vec![], 45));
     }
 
     #[test]
