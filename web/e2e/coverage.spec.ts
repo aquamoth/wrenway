@@ -12,6 +12,13 @@ const ATTIC_AP = '02:00:00:00:00:23'
 const MEASURED = { timeout: 20_000 }
 
 const button = (page: Page, name: string) => page.getByRole('button', { name, exact: true })
+/** What fills the screen while a place is measured. */
+const screenOf = (page: Page) => page.getByRole('dialog', { name: 'Measuring' })
+/** Waits until the place the phone stands at is done: the map is back by itself. */
+async function finish(page: Page) {
+  await expect(page.getByRole('region', { name: 'Coverage' }).getByRole('status')).toHaveText('Done. Tap the next place.', MEASURED)
+  await expect(screenOf(page)).toHaveCount(0)
+}
 const heats = (page: Page, n: number) => expect(page.locator('canvas')).toHaveAttribute('data-heat', String(n))
 
 /** An appliance with an OpenWrt access point on a floor plan, and a phone on the Network tab, not on its Wi-Fi yet. */
@@ -48,7 +55,7 @@ async function measuredHome(testbed: Testbed) {
   await expect(says).toHaveText('Tap where you stand.', { timeout: 60_000 })
   const canvas = (await page.locator('canvas').boundingBox())!
   await page.mouse.click(canvas.x + canvas.width / 2 - 70, canvas.y + canvas.height / 2 - 130)
-  await expect(says).toHaveText('Done. Tap the next place.', MEASURED)
+  await finish(page)
   await button(page, 'Done').click()
   await button(page, 'Done').click()
   return { page, id }
@@ -75,17 +82,26 @@ test('a phone measures the Wi-Fi place by place, and each access point it heard 
   const canvas = (await page.locator('canvas').boundingBox())!
   const middle = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 - 130 }
   await page.mouse.click(middle.x - 70, middle.y)
-  await expect(says).toHaveText('Hold still.')
-  await expect(says).toHaveText('Done. Tap the next place.', MEASURED)
+  const measuring = screenOf(page)
+  await expect(measuring.getByRole('status')).toHaveText('Hold still.')
+  await expect(measuring.getByRole('timer')).toHaveText(/^(30|2\d)$/)
+  await finish(page)
   const row = (name: string) => card.getByRole('listitem').filter({ hasText: name })
   await expect(row('Router 00:42')).toContainText('5 GHz · −48 dBm')
   await expect(row('attic-ap')).toContainText('Not measured')
   await heats(page, 1)
 
+  // One tapped by mistake is measured nowhere.
+  await page.mouse.click(middle.x, middle.y)
+  await expect(measuring.getByRole('status')).toHaveText('Hold still.')
+  await button(page, 'Cancel').click()
+  await expect(measuring).toHaveCount(0)
+  await expect(says).toHaveText('Tap where you stand.')
+  await expect(page.getByRole('list', { name: 'Measured places' }).getByRole('listitem')).toHaveCount(1)
+
   await testbed.sim('hears', PHONE, `${ROUTER}/5=-66`, `${ROUTER}/2.4=-57`)
   await page.mouse.click(middle.x + 70, middle.y)
-  await expect(says).toHaveText('Hold still.')
-  await expect(says).toHaveText('Done. Tap the next place.', MEASURED)
+  await finish(page)
   await button(page, 'Done').click()
   await expect(page.getByRole('button', { name: 'Place 2: −66 dBm' })).toBeVisible()
   await expect(page.getByRole('button', { name: 'Place 1: −48 dBm' })).toBeVisible()
@@ -95,6 +111,10 @@ test('a phone measures the Wi-Fi place by place, and each access point it heard 
   await expect(card.getByRole('button', { name: 'attic-ap' })).toHaveAttribute('aria-pressed', 'true')
   await heats(page, 0)
   await expect(page.getByRole('button', { name: 'Place 1: not measured' })).toBeVisible()
+  // Measuring shows every place again, whichever was looked at.
+  await button(page, 'Measure').click()
+  await expect(page.getByRole('button', { name: 'Place 1: −48 dBm' })).toBeVisible()
+  await button(page, 'Done').click()
   await button(page, 'Best').click()
   await heats(page, 1)
   await button(page, '2.4 GHz').click()

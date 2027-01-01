@@ -10,6 +10,7 @@
 //! - **What the access point hears of the phone** stands in for the radio the phone is on, until the phone
 //!   tells of it, and is marked as such ([`HeardBy`]).
 //! - **Everything else is not measured.** That is never the same as no signal.
+//! - **A place left before it is done** isn't kept: whoever measures was told to hold still, and cancelled.
 
 use std::{collections::BTreeMap, time::Duration};
 
@@ -17,7 +18,7 @@ use tokio::time::Instant;
 use wrenway_adoption::Heard;
 
 use crate::{
-    resources::{Band, HeardBy, MeasuredSignal, Spot},
+    resources::{Band, HeardBy, MeasuredSignal, MeasuringPlace, Spot},
     state::InfrastructureId,
 };
 
@@ -45,20 +46,28 @@ struct Standing {
     spot: Spot,
     since: Instant,
     done: bool,
-    phone: BTreeMap<(InfrastructureId, Band), i32>,
+    /// By BSSID: whose radio it is may be known only later, once its access point is signed in to.
+    phone: BTreeMap<String, i32>,
     access_point: BTreeMap<(InfrastructureId, Band), Vec<i32>>,
 }
 
 impl Standing {
     /// What was heard here so far: what the phone told, and for a radio it told nothing of, the average
     /// of what the access point heard.
-    fn signals(&self) -> Vec<MeasuredSignal> {
+    fn signals(&self, radios: &Radios) -> Vec<MeasuredSignal> {
+        // The loudest of an access point's radios on a band, where it has two.
+        let mut phone: BTreeMap<&(InfrastructureId, Band), i32> = BTreeMap::new();
+        for (bssid, dbm) in &self.phone {
+            let Some(radio) = radios.get(bssid) else { continue };
+            let loudest = phone.entry(radio).or_insert(*dbm);
+            *loudest = (*loudest).max(*dbm);
+        }
         let mut signals: BTreeMap<&(InfrastructureId, Band), (i32, HeardBy)> = BTreeMap::new();
         for (radio, heard) in &self.access_point {
             let average = f64::from(heard.iter().sum::<i32>()) / heard.len() as f64;
             signals.insert(radio, (average.round() as i32, HeardBy::AccessPoint));
         }
-        signals.extend(self.phone.iter().map(|(radio, dbm)| (radio, (*dbm, HeardBy::Phone))));
+        signals.extend(phone.into_iter().map(|(radio, dbm)| (radio, (dbm, HeardBy::Phone))));
         signals
             .into_iter()
             .map(|((access_point, band), (signal_dbm, heard_by))| MeasuredSignal {
@@ -82,6 +91,8 @@ pub struct Measured {
 pub struct Walk {
     began: Instant,
     clocks: BTreeMap<String, Clock>,
+    /// Every radio known on this walk, one whose access point fails meanwhile too.
+    radios: Radios,
     /// When the phone last told anything with its time.
     told: Option<Instant>,
     standing: Option<Standing>,
@@ -89,30 +100,34 @@ pub struct Walk {
 
 impl Walk {
     pub fn new(now: Instant) -> Walk {
-        Walk { began: now, clocks: BTreeMap::new(), told: None, standing: None }
+        Walk { began: now, clocks: BTreeMap::new(), radios: Radios::new(), told: None, standing: None }
     }
 
-    /// The phone is at `spot` now, or at none that is to be measured. The place it leaves is given, if it
-    /// wasn't done but was long enough there to have heard something.
-    pub fn stand(&mut self, spot: Option<Spot>, now: Instant) -> Option<Measured> {
+    /// The phone is at `spot` now, or at none that is to be measured.
+    pub fn stand(&mut self, spot: Option<Spot>, now: Instant) {
         if self.standing.as_ref().map(|standing| &standing.spot) == spot.as_ref() {
-            return None;
+            return;
         }
         let standing =
             |spot| Standing { spot, since: now, done: false, phone: BTreeMap::new(), access_point: BTreeMap::new() };
-        let left = std::mem::replace(&mut self.standing, spot.map(standing))?;
-        let signals = left.signals();
-        let counts = !left.done && now.duration_since(left.since) >= STANDS && !signals.is_empty();
-        counts.then_some(Measured { spot: left.spot, signals })
+        self.standing = spot.map(standing);
     }
 
     /// The phone was asked at `asked`, and `heard` is what came of it at `now`. The place it stands at is
-    /// given once it is done.
-    pub fn heard(&mut self, heard: &Heard, radios: &Radios, asked: Instant, now: Instant) -> Option<Measured> {
+    /// given once it is done. While `more` access points are signed in to, a radio nobody knows may be
+    /// one of theirs, and is waited for.
+    pub fn heard(
+        &mut self,
+        heard: &Heard,
+        radios: &Radios,
+        more: bool,
+        asked: Instant,
+        now: Instant,
+    ) -> Option<Measured> {
+        self.radios.extend(radios.clone());
         let told_before = self.told;
         let since = self.standing.as_ref().filter(|standing| !standing.done).map(|standing| standing.since);
-        // The loudest of an access point's radios on a band, where it has two.
-        let mut fresh: BTreeMap<(InfrastructureId, Band), i32> = BTreeMap::new();
+        let mut fresh: BTreeMap<String, i32> = BTreeMap::new();
         for told in &heard.told {
             let Some(heard_at_us) = told.heard_at_us.map(i128::from) else { continue };
             let answered = now.checked_sub(Duration::from_millis(told.answered_ago_ms)).unwrap_or(now);
@@ -136,9 +151,8 @@ impl Walk {
                 heard_us >= since.saturating_duration_since(self.began).as_micros() as i128
                     && clock.first_us.is_none_or(|first| heard_at_us > first)
             });
-            if let Some(radio) = radios.get(&told.bssid).filter(|_| here && told.signal_dbm < 0) {
-                let loudest = fresh.entry(radio.clone()).or_insert(told.signal_dbm);
-                *loudest = (*loudest).max(told.signal_dbm);
+            if here && told.signal_dbm < 0 {
+                fresh.insert(told.bssid.clone(), told.signal_dbm);
             }
         }
         let standing = self.standing.as_mut().filter(|standing| !standing.done)?;
@@ -153,12 +167,14 @@ impl Walk {
             }
         }
         let stood = now.duration_since(standing.since);
-        let waits = match (standing.phone.is_empty(), self.told) {
-            (false, _) => STANDS,
-            (true, None) => NEVER_TOLD,
-            (true, Some(_)) => TELLS_LATE,
+        let (known, unknown): (Vec<_>, Vec<_>) =
+            standing.phone.keys().partition(|bssid| self.radios.contains_key(*bssid));
+        let waits = match self.told {
+            _ if !known.is_empty() && (unknown.is_empty() || !more) => STANDS,
+            None => NEVER_TOLD,
+            Some(_) => TELLS_LATE,
         };
-        let signals = standing.signals();
+        let signals = standing.signals(&self.radios);
         if stood < waits || signals.is_empty() {
             return None;
         }
@@ -166,9 +182,20 @@ impl Walk {
         Some(Measured { spot: standing.spot.clone(), signals })
     }
 
-    /// Where the phone stands, what was heard there so far, and whether that is done.
-    pub fn standing(&self) -> Option<(&Spot, Vec<MeasuredSignal>, bool)> {
-        self.standing.as_ref().map(|standing| (&standing.spot, standing.signals(), standing.done))
+    /// Where the phone stands, and how that goes.
+    pub fn standing(&self, now: Instant) -> Option<MeasuringPlace> {
+        self.standing.as_ref().map(|standing| {
+            let left = match standing.done {
+                true => Duration::ZERO,
+                false => TELLS_LATE.saturating_sub(now.duration_since(standing.since)),
+            };
+            MeasuringPlace {
+                spot: standing.spot.clone(),
+                signals: standing.signals(&self.radios),
+                done: standing.done,
+                seconds_left: left.as_secs_f64().ceil() as u32,
+            }
+        })
     }
 }
 
@@ -207,12 +234,27 @@ mod tests {
             self.began + Duration::from_secs(seconds)
         }
 
-        fn stands(&mut self, x: f64, seconds: u64) -> Option<Measured> {
-            self.walk.stand(Some(spot(x)), self.at(seconds))
+        fn stands(&mut self, x: f64, seconds: u64) {
+            self.walk.stand(Some(spot(x)), self.at(seconds));
+        }
+
+        fn standing(&self, seconds: u64) -> MeasuringPlace {
+            self.walk.standing(self.at(seconds)).expect("it stands somewhere")
         }
 
         /// It is asked at `seconds`, and tells what it heard at `scanned`.
         fn tells(&mut self, seconds: u64, scanned: u64, hears: &[(&str, i32)]) -> Option<Measured> {
+            self.tells_while(seconds, scanned, hears, &radios(), false)
+        }
+
+        fn tells_while(
+            &mut self,
+            seconds: u64,
+            scanned: u64,
+            hears: &[(&str, i32)],
+            radios: &Radios,
+            more: bool,
+        ) -> Option<Measured> {
             let told = hears.iter().map(|(bssid, signal_dbm)| Told {
                 bssid: (*bssid).into(),
                 signal_dbm: *signal_dbm,
@@ -220,7 +262,7 @@ mod tests {
                 answered_ago_ms: 0,
             });
             let heard = Heard { on: ATTIC.into(), signal_dbm: vec![-40, -42], active: true, told: told.collect() };
-            self.walk.heard(&heard, &radios(), self.at(seconds), self.at(seconds))
+            self.walk.heard(&heard, radios, more, self.at(seconds), self.at(seconds))
         }
     }
 
@@ -236,14 +278,16 @@ mod tests {
         phone.stands(0.2, 5);
         assert_eq!(phone.tells(6, 0, &[(ATTIC, -30), (HALL, -90)]), None, "from its last scan, elsewhere");
         assert_eq!(phone.tells(11, 0, &[(ATTIC, -30), (HALL, -90)]), None, "still waiting for it to scan");
-        let (_, so_far, done) = phone.walk.standing().unwrap();
-        assert_eq!((so_far.len(), so_far[0].heard_by, done), (1, HeardBy::AccessPoint, false));
+        let so_far = phone.standing(11);
+        assert_eq!((so_far.signals.len(), so_far.signals[0].heard_by), (1, HeardBy::AccessPoint));
+        assert_eq!((so_far.done, so_far.seconds_left), (false, 24));
 
         let done = phone.tells(13, 12, &[(ATTIC, -44), (HALL, -71)]);
 
         assert_eq!(signals(done), [("3".into(), -44, HeardBy::Phone), ("4".into(), -71, HeardBy::Phone)]);
         assert_eq!(phone.tells(20, 19, &[(ATTIC, -80)]), None, "it is done once");
-        assert!(phone.walk.standing().unwrap().2);
+        let standing = phone.standing(20);
+        assert_eq!((standing.done, standing.seconds_left), (true, 0));
     }
 
     #[test]
@@ -269,7 +313,7 @@ mod tests {
         phone.tells(1, 0, &[(ATTIC, -30)]);
         phone.stands(0.2, 5);
         assert_eq!(phone.tells(6, 0, &[(ATTIC, -30)]), None);
-        assert_eq!(phone.walk.standing().unwrap().1.len(), 1);
+        assert_eq!(phone.standing(6).signals.len(), 1);
         let done = signals(phone.tells(11, 10, &[(ATTIC, -30), (HALL, -60)]));
         assert_eq!(done, [("3".into(), -30, HeardBy::Phone), ("4".into(), -60, HeardBy::Phone)]);
     }
@@ -292,19 +336,37 @@ mod tests {
     }
 
     #[test]
-    fn a_place_left_early_is_kept_only_if_it_was_stood_at() {
+    fn a_place_left_before_it_is_done_is_measured_from_the_start_again() {
         let mut phone = Phone::new();
         phone.tells(1, 0, &[(ATTIC, -30)]);
         phone.stands(0.2, 5);
         phone.tells(7, 0, &[(ATTIC, -30)]);
-        assert_eq!(phone.stands(0.2, 8), None, "it stays");
-        let left = phone.stands(0.4, 11);
-        assert_eq!(left.as_ref().unwrap().spot, spot(0.2));
-        assert_eq!(signals(left), [("3".into(), -41, HeardBy::AccessPoint)]);
-        phone.tells(12, 0, &[(ATTIC, -30)]);
-        assert_eq!(phone.stands(0.6, 13), None, "two seconds");
-        assert_eq!(phone.walk.stand(None, phone.at(30)), None, "nothing heard");
-        assert!(phone.walk.standing().is_none());
+        phone.stands(0.2, 8);
+        assert_eq!(phone.standing(8).seconds_left, 27, "it stays");
+        phone.walk.stand(None, phone.at(12));
+        assert_eq!(phone.walk.standing(phone.at(12)), None);
+        phone.stands(0.2, 13);
+        let again = phone.standing(13);
+        assert_eq!((again.signals, again.seconds_left), (vec![], 30));
+    }
+
+    #[test]
+    fn an_access_point_still_signed_in_to_is_waited_for_when_the_phone_hears_it() {
+        let attic = || radios().into_iter().filter(|(bssid, _)| bssid == ATTIC).collect::<Radios>();
+        let hears = [(ATTIC, -44), (HALL, -71)];
+        let mut phone = Phone::new();
+        phone.tells_while(1, 0, &hears, &attic(), true);
+        phone.stands(0.2, 5);
+        assert_eq!(phone.tells_while(11, 10, &hears, &attic(), true), None);
+        let done = signals(phone.tells_while(14, 10, &hears, &radios(), false));
+        assert_eq!(done, [("3".into(), -44, HeardBy::Phone), ("4".into(), -71, HeardBy::Phone)]);
+
+        phone.stands(0.4, 20);
+        let done = signals(phone.tells_while(26, 25, &hears, &attic(), true));
+        assert_eq!(done.len(), 2, "known, though it failed since");
+        phone.stands(0.6, 30);
+        let others = [(ATTIC, -44), ("0a:00:00:00:00:99", -50)];
+        assert_eq!(signals(phone.tells_while(36, 35, &others, &radios(), false)).len(), 1, "nobody's");
     }
 
     #[test]
@@ -322,6 +384,6 @@ mod tests {
         phone.tells(1, 0, &[("0a:00:00:00:00:99", -30)]);
         phone.stands(0.2, 5);
         phone.tells(8, 7, &[("0a:00:00:00:00:99", -30)]);
-        assert_eq!(phone.walk.standing().unwrap().1.len(), 1, "what its own access point hears");
+        assert_eq!(phone.standing(8).signals.len(), 1, "what its own access point hears");
     }
 }

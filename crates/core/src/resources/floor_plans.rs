@@ -197,4 +197,6 @@ pub struct MeasuringPlace {
     pub signals: Vec<MeasuredSignal>,
     /// Whether it is done, and kept.
     pub done: bool,
+    /// How long it takes at most until it is done, in seconds. It may be done sooner.
+    pub seconds_left: u32,
 }
