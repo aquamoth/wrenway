@@ -30,17 +30,15 @@
   #ar { position:fixed; inset:0; display:flex; flex-direction:column; padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
   #state { padding:8px 12px; font-weight:700; background:var(--ok); color:#06240f; }
   #state.lost { background:var(--bad); color:#2b0300; }
-  #todo { background:rgba(16,21,26,.85); padding:8px 12px; min-height:60px; }
+  #todo { background:rgba(16,21,26,.85); padding:10px 12px; min-height:76px; font-size:18px; }
+  #note { color:var(--act); display:block; font-size:15px; min-height:21px; }
   #camera { flex:1 1 0; min-height:60px; }
   #nums { display:grid; grid-template-columns:repeat(4,1fr); background:var(--bg); }
   #nums div { padding:6px 8px; } #nums b { display:block; font-size:20px; font-variant-numeric:tabular-nums; white-space:nowrap; } #nums span { font-size:12px; color:var(--dim); }
   #mapbox { position:relative; flex:0 0 44%; background:#fff; }
   #map { width:100%; height:100%; display:block; touch-action:none; }
-  #swap { position:absolute; right:8px; top:8px; min-height:40px; padding:6px 12px; }
-  #redo { position:absolute; left:8px; top:8px; min-height:40px; padding:6px 12px; }
-  #conds, #acts { display:flex; gap:6px; padding:6px 8px; background:var(--bg); }
-  #conds button { flex:1; min-height:40px; padding:4px 2px; font-size:14px; } #conds button[aria-pressed=true] { border-color:var(--act); color:var(--act); }
-  #acts button { flex:1; } #acts #done { flex:0 0 74px; }
+  #acts { display:flex; gap:6px; padding:6px 8px; background:var(--bg); }
+  #acts button { flex:1; } #acts #skip, #acts #stop { flex:0 0 74px; }
 </style>
 </head>
 <body>
@@ -55,8 +53,8 @@
   <section id="results" hidden>
     <h2>Last walk</h2>
     <table><tbody id="rows"></tbody></table>
-    <h2>Tracking</h2>
-    <table><thead><tr><th>Where<th>Time<th>Lost<th>Longest<th>Shift</tr></thead><tbody id="tracks"></tbody></table>
+    <h2>Step by step</h2>
+    <table><thead><tr><th>Step<th>Dot off<th>Lost<th>Longest<th>Jump</tr></thead><tbody id="tracks"></tbody></table>
   </section>
   <button id="send">Send the numbers to the computer</button>
   <p class="dim" id="sent">The path and the numbers, never the image.</p>
@@ -64,7 +62,7 @@
 
 <div id="ar" hidden>
   <div id="state" role="status">Starting…</div>
-  <div id="todo"></div>
+  <div id="todo"><span id="say"></span><span id="note" role="status"></span></div>
   <div id="camera"></div>
   <div id="nums">
     <div><b id="nOff">–</b><span>from start</span></div>
@@ -72,9 +70,8 @@
     <div><b id="nWalk">–</b><span>walked</span></div>
     <div><b id="nLost">0</b><span>times lost</span></div>
   </div>
-  <div id="mapbox"><canvas id="map"></canvas><button id="redo" hidden>Redo spots</button><button id="swap" hidden></button></div>
-  <div id="conds"></div>
-  <div id="acts"><button id="loop" class="main">Mark start</button><button id="here" hidden>I'm here</button><button id="done">Done</button></div>
+  <div id="mapbox"><canvas id="map"></canvas></div>
+  <div id="acts"><button id="here" class="main">I'm here</button><button id="skip">Skip</button><button id="stop">Stop</button></div>
 </div>
 
 <script>
@@ -82,8 +79,19 @@
 const $ = id => document.getElementById(id);
 const m = (v, d = 2) => v == null ? '–' : v.toFixed(d) + ' m';
 const round = (v, d = 3) => v == null ? null : +v.toFixed(d);
-const CONDS = ['Normal', 'Low', 'Dark', 'Door', 'Stairs'];
-const KEEP = 'ar-phone-position';
+// The walk, one thing at a time. `tap`: the plan is tapped first.
+const STEPS = [
+  { key: 'Start', say: 'Stand in a doorway with the camera towards the room. Tap the doorway on the plan.', tap: true },
+  { key: 'Far end', say: 'Walk to the far end of this floor. Tap where you are.', tap: true },
+  { key: 'Room', say: 'Walk to another room. Tap where you are.', tap: true },
+  { key: 'Low', say: 'Let the phone hang at your side and walk to another room. Then lift it and tap where you are.', tap: true },
+  { key: 'Dark', say: 'Switch the light off in a room and walk around in it. Tap where you are.', tap: true },
+  { key: 'Door', say: 'Go through a closed door and close it behind you. Tap where you are.', tap: true },
+  { key: 'Stairs', say: 'Take the stairs to another floor.' },
+  { key: 'Stairs back', say: 'Take the stairs back again.' },
+  { key: 'Back', say: 'Go back to the doorway you started in. Stand as you did then.' },
+];
+const KEEP = 'ar-phone-position-2';
 
 // ---------- what this phone answers ----------
 const facts = { secure: isSecureContext, xr: 'xr' in navigator, ar: null, error: null, agent: navigator.userAgent };
@@ -108,20 +116,20 @@ async function check() {
   try { facts.ar = await navigator.xr.isSessionSupported('immersive-ar'); }
   catch (e) { facts.ar = e.name; facts.error = `${e.name}: ${e.message}`; }
   if (facts.ar !== true) return showFacts(facts.error ? 'No AR: the browser refused to answer.' : 'No AR: this phone or browser does not support it.', true);
-  $('start').disabled = false;
-  showFacts('AR should work. Tap Start AR.');
+  $('start').disabled = !plan;
+  showFacts('AR should work. Choose a floor plan, then tap Start AR.');
 }
 
 $('file').onchange = () => {
   const f = $('file').files[0]; if (!f) return;
   const img = new Image();
-  img.onload = () => { plan = img; $('thumb').src = img.src; $('thumb').hidden = false; $('pick').textContent = 'Choose another floor plan'; };
+  img.onload = () => { plan = img; $('thumb').src = img.src; $('thumb').hidden = false; $('pick').textContent = 'Choose another floor plan'; $('start').disabled = facts.ar !== true; };
   img.onerror = () => { $('pick').textContent = "That image can't be read. Choose another"; };
   img.src = URL.createObjectURL(f);
 };
 
 // ---------- the walk ----------
-let session, ref, gl, pending, cond, lastPose, lastFrame, lastDraw, lastSample, lastSave, counted, lost, start, spots, mark, view, showPlan, path, toastUntil, now;
+let session, ref, gl, pending, cond, lastPose, lastFrame, lastDraw, lastSample, lastSave, counted, lost, start, spots, mark, view, path, noteUntil, now, step, recent, after;
 
 const flat = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const pos = p => ({ x: p.x, y: p.y, z: p.z });
@@ -135,7 +143,7 @@ function heading(q) {
 const turned = a => Math.abs(Math.atan2(Math.sin(a), Math.cos(a))) * 180 / Math.PI;
 const t = () => round((performance.now() - log.began) / 1000, 2);
 
-function toast(text) { $('todo').textContent = text; toastUntil = performance.now() + 5000; }
+function toast(text) { $('note').textContent = text; noteUntil = performance.now() + 6000; }
 function event(what, more = {}) { log.events.push({ t: t(), what, in: cond, ...more }); }
 
 async function begin() {
@@ -155,12 +163,11 @@ async function begin() {
     return showFacts('AR did not start: ' + (why[e.name] || 'see the error.'), true);
   }
   facts.started = true;
-  pending = []; cond = 'Normal'; lastPose = null; counted = null; lost = null; start = null; spots = []; mark = null; path = []; toastUntil = 0;
-  lastDraw = lastSample = 0; lastFrame = lastSave = performance.now(); showPlan = !!plan; view = null;
+  pending = []; lastPose = null; counted = null; lost = null; start = null; spots = []; mark = null; path = []; noteUntil = 0; step = 0; cond = STEPS[0].key; recent = []; after = null;
+  lastDraw = lastSample = 0; lastFrame = lastSave = performance.now(); view = null;
   log = { date: new Date().toISOString(), began: performance.now(), facts, features: session.enabledFeatures ? [...session.enabledFeatures] : null, overlay: session.domOverlayState?.type ?? null,
-    walked: 0, losses: 0, loops: [], spots: [], checks: [], planWidth: null, low: 0, high: 0, conds: Object.fromEntries(CONDS.map(c => [c, { time: 0, lost: 0, lostTime: 0, longest: 0, shift: 0 }])), events: [], samples: [] };
-  $('conds').replaceChildren(...CONDS.map(c => { const b = document.createElement('button'); b.textContent = c; b.onclick = () => { cond = c; event('now'); pressCond(); }; return b; }));
-  pressCond(); $('loop').textContent = 'Mark start'; $('swap').hidden = !plan; buttons();
+    walked: 0, losses: 0, loops: [], spots: [], checks: [], heights: [], planWidth: null, low: 0, high: 0, conds: Object.fromEntries(STEPS.map(s => [s.key, { time: 0, lost: 0, lostTime: 0, longest: 0, shift: 0 }])), events: [], jumps: [], samples: [] };
+  $('note').textContent = ''; buttons();
   for (const k of ['nOff', 'nUp', 'nWalk']) $(k).textContent = '–'; $('nLost').textContent = '0';
   ref.addEventListener('reset', () => event('reset'));
   session.addEventListener('visibilitychange', () => event('visibility', { is: session.visibilityState }));
@@ -168,8 +175,6 @@ async function begin() {
   session.addEventListener('end', () => { clearInterval(watch); finish(); }, { once: true });
   session.requestAnimationFrame(frame);
 }
-function pressCond() { for (const b of $('conds').children) b.setAttribute('aria-pressed', b.textContent === cond); }
-
 function lose(how) {
   if (!lost) {
     lost = { at: performance.now(), how, in: cond, from: lastPose && pos(lastPose.p) };
@@ -180,14 +185,22 @@ function lose(how) {
   $('state').className = 'lost';
   $('state').textContent = lastPose ? `Lost track ${s.toFixed(1)} s (${lost.how})` : `Finding its place ${s.toFixed(0)} s. Move the phone slowly.`;
 }
-function found(p) {
+function found(p, h) {
   const s = (performance.now() - lost.at) / 1000, c = log.conds[lost.in];
   if (lastPose) {
     const shift = flat(p, lost.from);
     c.lostTime += s; c.longest = Math.max(c.longest, s); c.shift = Math.max(c.shift, shift);
-    event('found', { after: round(s, 2), shift: round(shift) });
+    const turn = turned(h - lastPose.h);
+    event('found', { after: round(s, 2), shift: round(shift), turn: round(turn, 0) });
+    if (shift > 0.3 + 2 * s || (s < 0.3 && turn > 20)) jump(shift, turn);
   } else event('first position', { after: round(s, 2) });
   lost = null; counted = null; path.push(null);
+}
+
+// Every frame just before and after a jump is kept, to see whether a page could undo it.
+function jump(shift, turn) {
+  after = { t: t(), in: cond, shift: round(shift), turn: round(turn, 0), frames: recent.slice(-30), left: 60 };
+  log.jumps.push(after); toast(`The map jumped ${m(shift, 1)} and turned ${turn.toFixed(0)}°.`);
 }
 
 // ARCore keeps correcting its map. An anchor moves with the corrections, a bare position does not.
@@ -214,19 +227,25 @@ function frame(_, f) {
   if (!pose) lose('no position'); else if (pose.emulatedPosition) lose('guessed position');
   else {
     const p = pos(pose.transform.position), h = heading(pose.transform.orientation), fresh = lost || !lastPose;
-    if (lost) found(p);
-    else if (lastPose && flat(p, lastPose.p) > 0.2 && flat(p, lastPose.p) / Math.max(dt, 1 / 60) > 5) {
-      const shift = flat(p, lastPose.p); log.conds[cond].shift = Math.max(log.conds[cond].shift, shift);
-      event('jump', { shift: round(shift) }); counted = null; path.push(null);
+    if (lost) found(p, h);
+    else if (lastPose) {
+      const shift = flat(p, lastPose.p), turn = turned(h - lastPose.h), s = Math.max(dt, 1 / 60);
+      if ((shift > 0.2 && shift / s > 5) || (turn > 20 && turn / s > 600)) {
+        log.conds[cond].shift = Math.max(log.conds[cond].shift, shift);
+        event('jump', { shift: round(shift), turn: round(turn, 0) }); jump(shift, turn); counted = null; path.push(null);
+      }
     }
+    const one = [round((now - log.began) / 1000), round(p.x), round(p.y), round(p.z), round(h * 180 / Math.PI, 1)];
+    recent.push(one); if (recent.length > 30) recent.shift();
+    if (after) { after.frames.push(one); if (--after.left <= 0) after = null; }
     lastPose = { p, h };
     if (fresh) buttons();
-    follow(f, start); spots.forEach(s => follow(f, s));
+    spots.forEach((s, i) => { const was = s.now; follow(f, s); if (s.now && (!was || flat(s.now, s.told ?? was) > 0.03 || turned(s.nowTurn - (s.toldTurn ?? s.nowTurn)) > 2)) { s.told = s.now; s.toldTurn = s.nowTurn; event('anchor', { i, at: [round(s.now.x), round(s.now.y), round(s.now.z)], turn: round(s.nowTurn * 180 / Math.PI, 1) }); } });
     if (!counted) counted = p;
     const step = flat(p, counted);
     if (step >= 0.15) { if (start) log.walked += step; counted = p; path.push(p); }
     for (const act of pending.splice(0)) act(f, pose, p, h);
-    if (now - lastSample > 250) { lastSample = now; log.samples.push([t(), round(p.x), round(p.y), round(p.z), Math.round(h * 180 / Math.PI), CONDS.indexOf(cond)]); }
+    if (now - lastSample > 250) { lastSample = now; log.samples.push([t(), round(p.x), round(p.y), round(p.z), Math.round(h * 180 / Math.PI), step]); }
     if (now - lastDraw > 66) {
       $('state').className = ''; $('state').textContent = 'Tracking';
       if (start) {
@@ -236,49 +255,35 @@ function frame(_, f) {
       }
     }
   }
-  if (now - lastDraw > 66) { lastDraw = now; if (now > toastUntil) $('todo').textContent = todo(); draw(); }
+  if (now - lastDraw > 66) { lastDraw = now; if (now > noteUntil) $('note').textContent = ''; $('say').textContent = lastPose ? `${step + 1} of ${STEPS.length}. ${STEPS[step].say}` : 'Point the camera at the room and move it slowly.'; draw(); }
   if (now - lastSave > 10000) { lastSave = now; save(); }
 }
 const off = p => flat(p, where(start));
 
-function todo() {
-  if (!lastPose) return 'Point the camera at the room and move it slowly.';
-  if (!start) return 'Hold the phone against a door frame, then tap Mark start.';
-  if (plan && showPlan && spots.length < 2) return spots.length ? 'Walk at least 3 m. Tap where you are on the plan, then I\'m here.' : 'Stand somewhere easy to find. Tap it on the plan, then I\'m here.';
-  if (plan && showPlan) return 'Walk. To check the dot, tap where you really are, then I\'m here.';
-  return 'Walk a loop. Hold the phone to the same door frame and tap Back at start.';
-}
 function buttons() {
-  $('loop').disabled = !!lost || !lastPose; $('here').disabled = !!lost || !mark;
-  $('here').hidden = !(plan && showPlan); $('redo').hidden = !(plan && showPlan && spots.length);
-  $('swap').textContent = showPlan ? 'Path' : 'Plan';
+  $('here').disabled = !!lost || !lastPose || (STEPS[step].tap && !mark);
+  $('skip').disabled = step < 2;
 }
+function next() { mark = null; if (++step === STEPS.length) { step--; return session.end(); } cond = STEPS[step].key; event('step'); save(); buttons(); }
 
-$('loop').onclick = () => pending.push((f, pose, p, h) => {
-  if (!start) {
-    start = { p, h }; pin(f, pose, start); counted = p; path = [p]; log.walked = 0; event('start', { at: [round(p.x), round(p.y), round(p.z)] });
-    $('loop').textContent = 'Back at start'; toast('Start marked.');
-  } else {
-    const r = { t: t(), walked: round(log.walked, 1), off: round(off(p)), up: round(p.y - where(start).y), turn: round(turned(h - (start.nowTurn ?? start.h)), 1),
-      bare: round(flat(p, start.p)), anchored: !!start.now, losses: log.losses };
-    log.loops.push(r); save(); toast(`Off by ${m(r.off)} after ${m(r.walked, 1)}. Height ${m(r.up)}, turned ${r.turn.toFixed(0)}°.`);
-  }
-});
-$('here').onclick = () => { const at = mark; pending.push((f, pose, p) => {
-  if (spots.length < 2) {
-    if (spots.length && (flat(p, where(spots[0])) < 1.5 || Math.hypot(at.x - spots[0].at.x, at.y - spots[0].at.y) < 2)) return toast('Too close to the first spot. Walk at least 3 m.');
-    const s = { p, at }; spots.push(s); pin(f, pose, s); log.spots.push({ t: t(), p: [round(p.x), round(p.y), round(p.z)], at: [Math.round(at.x), Math.round(at.y)] });
-    if (spots.length === 2) { log.planWidth = round(plan.naturalWidth / fit().scale, 2); toast(`The dot is you. The plan is ${m(log.planWidth, 1)} wide.`); } else toast('First spot set.');
-  } else {
-    const a = fit(), b = fit(true), c = a.map(p), d = b.map(p);
-    const r = { t: t(), walked: round(log.walked, 1), off: round(Math.hypot(c.x - at.x, c.y - at.y) / a.scale), bare: round(Math.hypot(d.x - at.x, d.y - at.y) / b.scale), p: [round(p.x), round(p.y), round(p.z)], at: [Math.round(at.x), Math.round(at.y)] };
-    log.checks.push(r); save(); toast(`The dot was ${m(r.off)} from where you are.`);
-  }
-  mark = null; buttons();
+$('here').onclick = () => { $('here').disabled = true; const at = mark; pending.push((f, pose, p, h) => {
+  const key = STEPS[step].key, spot = [round(p.x), round(p.y), round(p.z)], on = at && [Math.round(at.x), Math.round(at.y)];
+  const error = to => { const a = fit(), b = fit(true), c = a.map(p), d = b.map(p); return { off: round(Math.hypot(c.x - to.x, c.y - to.y) / a.scale), bare: round(Math.hypot(d.x - to.x, d.y - to.y) / b.scale) }; };
+  if (step < 2) {
+    if (step === 1 && (flat(p, where(spots[0])) < 3 || Math.hypot(at.x - spots[0].at.x, at.y - spots[0].at.y) < 2)) { toast('Too close to the start. Walk further.'); return buttons(); }
+    const s = { p, h, at }; spots.push(s); pin(f, pose, s); log.spots.push({ t: t(), p: spot, turn: round(h * 180 / Math.PI, 1), at: on });
+    if (step === 0) { start = s; counted = p; path = [p]; log.walked = 0; }
+    else { log.planWidth = round(plan.naturalWidth / fit().scale, 2); toast('The orange dot is you.'); }
+  } else if (key === 'Back') {
+    const r = { t: t(), walked: round(log.walked, 1), off: round(off(p)), up: round(p.y - where(start).y), turn: round(turned(h - (start.nowTurn ?? start.h)), 1), bare: round(flat(p, start.p)), anchored: !!start.now, plan: error(start.at) };
+    log.loops.push(r);
+  } else if (STEPS[step].tap) {
+    const e = error(at); log.checks.push({ step: key, t: t(), walked: round(log.walked, 1), ...e, p: spot, at: on }); toast(`The dot was ${m(e.off)} from your tap.`);
+  } else log.heights.push({ step: key, t: t(), up: round(p.y - where(start).y) });
+  next();
 }); };
-$('redo').onclick = () => { spots = []; log.spots = []; log.planWidth = null; mark = null; event('redo spots', { checks: log.checks.splice(0) }); toast('Spots removed.'); buttons(); };
-$('swap').onclick = () => { showPlan = !showPlan; buttons(); };
-$('done').onclick = () => session.end();
+$('skip').onclick = () => { event('skipped'); next(); };
+$('stop').onclick = () => session.end();
 
 // Two spots give the turn, the scale and the place: plan = a * world + b, as complex numbers.
 // Seen from above, x is right and z is down, just as in the image.
@@ -299,24 +304,12 @@ function draw() {
   const r = devicePixelRatio || 1, w = Math.round(map.clientWidth * r), h = Math.round(map.clientHeight * r);
   if (map.width !== w || map.height !== h) { map.width = w; map.height = h; view = null; }
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
-  let to, turn = 0;
-  if (plan && showPlan) {
-    const v = planView(); ctx.drawImage(plan, v.x, v.y, plan.naturalWidth * v.k, plan.naturalHeight * v.k);
-    const screen = a => ({ x: v.x + a.x * v.k, y: v.y + a.y * v.k });
-    for (const s of spots) cross(screen(s.at), '#1b6fd0', r);
-    if (mark) cross(screen(mark), '#d0281b', r);
-    if (spots.length < 2) return;
-    const f = fit(); turn = f.turn; to = p => screen(f.map(p));
-  } else {
-    const pts = path.filter(Boolean); if (lastPose) pts.push(lastPose.p); if (!pts.length) return;
-    const xs = pts.map(p => p.x), zs = pts.map(p => p.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
-    const k = Math.min((w - 60 * r) / Math.max(x1 - x0, 3), (h - 60 * r) / Math.max(z1 - z0, 3)), cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-    to = p => ({ x: w / 2 + (p.x - cx) * k, y: h / 2 + (p.z - cz) * k });
-    ctx.strokeStyle = '#dbe2e7'; ctx.lineWidth = 1; ctx.beginPath();
-    for (let x = Math.ceil(cx - w / 2 / k); x < cx + w / 2 / k; x++) { const a = to({ x, z: 0 }).x; ctx.moveTo(a, 0); ctx.lineTo(a, h); }
-    for (let z = Math.ceil(cz - h / 2 / k); z < cz + h / 2 / k; z++) { const a = to({ x: 0, z }).y; ctx.moveTo(0, a); ctx.lineTo(w, a); }
-    ctx.stroke(); ctx.fillStyle = '#56646f'; ctx.font = `${12 * r}px system-ui`; ctx.fillText('1 m squares', 8 * r, h - 8 * r);
-  }
+  const v = planView(); ctx.drawImage(plan, v.x, v.y, plan.naturalWidth * v.k, plan.naturalHeight * v.k);
+  const screen = a => ({ x: v.x + a.x * v.k, y: v.y + a.y * v.k });
+  for (const s of spots) cross(screen(s.at), '#1b6fd0', r);
+  if (mark) cross(screen(mark), '#d0281b', r);
+  if (spots.length < 2) return;
+  const f = fit(), turn = f.turn, to = p => screen(f.map(p));
   // The path; where it lost track or jumped, a red dashed line.
   ctx.lineWidth = 3 * r; ctx.lineJoin = 'round';
   let prev = null, gap = false;
@@ -341,7 +334,7 @@ const fingers = new Map(); let moved = false;
 const at = e => { const b = map.getBoundingClientRect(), r = map.width / b.width; return { x: (e.clientX - b.left) * r, y: (e.clientY - b.top) * r }; };
 map.onpointerdown = e => { map.setPointerCapture(e.pointerId); if (!fingers.size) moved = false; fingers.set(e.pointerId, { ...at(e), from: at(e) }); if (fingers.size > 1) moved = true; };
 map.onpointermove = e => {
-  const f = fingers.get(e.pointerId); if (!f || !plan || !showPlan) return;
+  const f = fingers.get(e.pointerId); if (!f || !plan) return;
   const n = at(e), v = planView();
   if (fingers.size === 1) {
     if (!moved && Math.hypot(n.x - f.from.x, n.y - f.from.y) < 10 * devicePixelRatio) return;
@@ -356,7 +349,7 @@ map.onpointermove = e => {
 };
 map.onpointerup = map.onpointercancel = e => {
   const f = fingers.get(e.pointerId); fingers.delete(e.pointerId);
-  if (!f || moved || e.type === 'pointercancel' || !plan || !showPlan) return;
+  if (!f || moved || e.type === 'pointercancel' || !plan) return;
   const v = planView(), x = (f.x - v.x) / v.k, y = (f.y - v.y) / v.k;
   if (x >= 0 && y >= 0 && x <= plan.naturalWidth && y <= plan.naturalHeight) { mark = { x, y }; buttons(); }
 };
@@ -369,12 +362,11 @@ function finish() {
   $('ar').hidden = true; $('start').disabled = false; showFacts(lastPose ? 'AR works on this page.' : 'AR started but never found its place.', !lastPose); results(); scrollTo(0, 0);
 }
 function results() {
-  const rows = log.loops.map((l, i) => [`Back at start ${i + 1}`, `off ${m(l.off)} after ${m(l.walked, 1)} · height ${m(l.up)} · turned ${l.turn.toFixed(0)}° · ${l.anchored ? 'without anchor ' + m(l.bare) : 'no anchor'}`]);
-  if (log.planWidth) rows.push(['Plan width', m(log.planWidth, 1)]);
-  log.checks.forEach((c, i) => rows.push([`Dot check ${i + 1}`, `off ${m(c.off)} after ${m(c.walked, 1)}`]));
-  rows.push(['Height', `${m(log.low)} to ${m(log.high)}`], ['Walked', m(log.walked, 1)], ['Times lost', String(log.losses)], ['Overlay, anchors', `${log.overlay ?? 'no'}, ${log.features ? log.features.includes('anchors') ? 'yes' : 'no' : '?'}`]);
+  const rows = log.loops.map(l => ['Back at start', `off ${m(l.off)} after ${m(l.walked, 1)} · on the plan ${m(l.plan.off)} · turned ${l.turn.toFixed(0)}°`]);
+  log.heights.forEach(h => rows.push([h.step, `height ${m(h.up)}`]));
+  rows.push(['Plan width', m(log.planWidth, 1)], ['Walked', m(log.walked, 1)], ['Times lost', String(log.losses)], ['Jumps', String(log.jumps.length)]);
   $('rows').replaceChildren(...rows.map(r => row(r)));
-  $('tracks').replaceChildren(...CONDS.filter(c => log.conds[c].time > 1).map(c => { const d = log.conds[c]; return row([c, d.time.toFixed(0) + ' s', `${d.lost} × `, d.longest.toFixed(1) + ' s', m(d.shift)]); }));
+  $('tracks').replaceChildren(...STEPS.filter(s => log.conds[s.key].time > 1).map(s => { const d = log.conds[s.key]; return row([s.key, m(log.checks.find(c => c.step === s.key)?.off), `${d.lost} ×`, d.longest.toFixed(1) + ' s', m(d.shift)]); }));
   $('results').hidden = false;
 }
 $('send').onclick = async () => {
