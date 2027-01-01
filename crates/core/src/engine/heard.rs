@@ -58,12 +58,21 @@ impl Engine {
     /// that it is one; and a switch or an access point found already takes only a name or a model it
     /// has none of. Each is placed where it is heard. During setup one reached by cable is trusted, so
     /// its port gets the trunk like any trusted switch's; from Activate on it waits for the owner's
-    /// trust (#487). A forgotten one heard again is a new one. Gives what
-    /// clients must hear. Under the connection lock.
+    /// trust (#487). A forgotten one heard again is a new one.
+    ///
+    /// **What is heard on the internet port is someone else's**: the network in front of the box, where
+    /// its switches and access points tell of themselves as the home's do. None of it is taken in, and a
+    /// switch or an access point that was, before the box knew its internet port, goes again. One at an
+    /// address, or adopted, is the home's, and stays wherever its cable is.
+    ///
+    /// Gives what clients must hear. Under the connection lock.
     pub(super) async fn heard_on_ports(&self, conn: &HalConnection, hal: &Arc<dyn Hal>) -> Result<Vec<Changed>, Error> {
-        let (lldp, dropped) = match self.ports().as_ref() {
-            Some(ports) => (ports.lldp.clone(), ports.dropped.clone()),
-            None => return Ok(vec![]),
+        let (lldp, dropped, upstream) = {
+            let state = self.store().state()?;
+            match self.ports().as_ref() {
+                Some(ports) => (ports.lldp.clone(), ports.dropped.clone(), derive::wan_port(&state, Some(ports))),
+                None => return Ok(vec![]),
+            }
         };
         // Each hardware address heard, with how: its LLDP first, else the VLAN it was heard tagged on.
         let mut heard: Vec<(String, u32, Option<&wrenway_hal::LldpNeighbour>, Option<u16>)> = Vec::new();
@@ -79,10 +88,12 @@ impl Engine {
                 heard.push((address, tagged.port, None, Some(tagged.vlan)));
             }
         }
+        let (not_ours, heard): (Vec<_>, Vec<_>) = heard.into_iter().partition(|(_, port, ..)| Some(*port) == upstream);
+        let mut changed = self.let_go(not_ours.iter().map(|(address, ..)| address.as_str()))?;
         if heard.is_empty() {
-            return Ok(vec![]);
+            return Ok(changed);
         }
-        let mut changed = self.come_back_as_new(conn, |address| heard.iter().any(|(a, ..)| a == address)).await?;
+        changed.extend(self.come_back_as_new(conn, |address| heard.iter().any(|(a, ..)| a == address)).await?);
         let before = self.shown()?;
         let (devices, items) = {
             let store = self.store();
@@ -146,6 +157,30 @@ impl Engine {
         }
         changed.extend(before.changes(self.shown()?));
         Ok(changed)
+    }
+
+    /// Drops the switches and access points at these hardware addresses that were only ever heard on a
+    /// box port: at no address, and never adopted. Gives what clients must hear.
+    fn let_go<'a>(&self, addresses: impl Iterator<Item = &'a str>) -> Result<Vec<Changed>, Error> {
+        let (state, items) = {
+            let store = self.store();
+            (store.state()?, store.seen_infrastructure()?)
+        };
+        let gone: Vec<&SeenInfrastructure> = addresses
+            .filter(|address| !state.adopted.contains_key(*address) && !state.retries.contains_key(*address))
+            .filter_map(|address| items.iter().find(|i| i.hardware_address == address && i.ip_address.is_none()))
+            .collect();
+        if gone.is_empty() {
+            return Ok(vec![]);
+        }
+        let before = self.shown()?;
+        for SeenInfrastructure { id, hardware_address, .. } in gone {
+            self.store().remove_infrastructure(id)?;
+            tracing::info!(
+                "item {id} ({hardware_address}) is on the internet port's network, not the home's: it is gone"
+            );
+        }
+        Ok(before.changes(self.shown()?))
     }
 
     /// Whether `address`, heard at `ip_address`, is to be asked what it is there: when it was last
