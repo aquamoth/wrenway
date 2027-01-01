@@ -169,4 +169,129 @@ test('an access point placed elsewhere keeps its measurements when only the map 
   expect(spec.places.find((p) => p.item.id === id)!.x).toBeLessThan(0.5)
 })
 
-type FloorPlans = { spec: { places: { item: { id?: string }; x: number }[] }; status: { measurements: unknown[] } }
+/** Where a phone is, in metres, and whether it has lost track of that. */
+type Phone = { x: number; y: number; z: number; lost: boolean }
+type Walker = { walker: { to: (goal: Partial<Phone>) => Promise<void>; loses: (lost: boolean) => void } }
+
+/** Stands in for a phone's augmented reality (WebXR), which no desktop browser has, and walks with it. */
+async function following(page: Page) {
+  await page.addInitScript(() => {
+    const phone: Phone = { x: 0, y: 0, z: 0, lost: false }
+    const session = Object.assign(new EventTarget(), {
+      updateRenderState: async () => {},
+      requestReferenceSpace: async () => ({}),
+      requestAnimationFrame: (then: (now: number, frame: unknown) => void) =>
+        requestAnimationFrame((now) => {
+          const transform = { position: { ...phone }, orientation: { x: 0, y: 0, z: 0, w: 1 } }
+          then(now, { getViewerPose: () => (phone.lost ? null : { transform, emulatedPosition: false }) })
+        }),
+      end: async () => session.dispatchEvent(new Event('end')),
+    })
+    const xr = { isSessionSupported: async (mode: string) => mode === 'immersive-ar', requestSession: async () => session }
+    Object.defineProperty(navigator, 'xr', { value: xr })
+    const walker: Walker['walker'] = {
+      /** Two metres a second. */
+      to: async (to) => {
+        const from = { ...phone }
+        const goal = { ...from, ...to }
+        const began = performance.now()
+        const takes = 500 * Math.hypot(goal.x - from.x, goal.y - from.y, goal.z - from.z)
+        for (let part = 0; part < 1; ) {
+          await new Promise(requestAnimationFrame)
+          part = Math.min(1, (performance.now() - began) / takes)
+          for (const key of ['x', 'y', 'z'] as const) phone[key] = from[key] + (goal[key] - from[key]) * part
+        }
+      },
+      loses: (lost) => void (phone.lost = lost),
+    }
+    Object.assign(window, { walker, XRWebGLLayer: class {} })
+  })
+  await page.reload()
+  return {
+    to: (goal: Partial<Phone>) => page.evaluate((goal) => (window as unknown as Walker).walker.to(goal), goal),
+    loses: (lost: boolean) => page.evaluate((lost) => (window as unknown as Walker).walker.loses(lost), lost),
+  }
+}
+
+test('a phone that the page can follow is placed by two taps, and measures as its owner walks, upstairs too', async ({ testbed }) => {
+  test.setTimeout(120_000)
+  const { page } = await home(testbed)
+  const { spec } = (await testbed.get('/api/v1/floor-plans')).body as FloorPlans
+  const upstairs = { ...spec.plans[0], id: 'plan-2', level: 1 }
+  expect((await testbed.request('PATCH', '/api/v1/floor-plans', { spec: { plans: [...spec.plans, upstairs] } })).status).toBe(200)
+  await testbed.sim('lease', PHONE, '--on', ROUTER, '--signal', '-52')
+  await testbed.sim('hears', PHONE, `${ROUTER}/5=-48`, `${ROUTER}/2.4=-41`)
+  const walker = await following(page)
+  await button(page, 'Wi-Fi coverage').click()
+  await button(page, 'Measure').click()
+  const says = page.getByRole('region', { name: 'Coverage' }).getByRole('status')
+  await expect(says).toHaveText('Tap where you stand.', { timeout: 60_000 })
+  const canvas = (await page.locator('canvas').boundingBox())!
+  const middle = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 - 130 }
+  /** Where the plan shows a point of the phone's: 20 pixels to the metre, the start left of the middle. */
+  const at = (x: number, z: number) => ({ x: middle.x - 80 + 20 * x, y: middle.y + 20 * z })
+  const tap = (x: number, z: number) => page.mouse.click(at(x, z).x, at(x, z).y)
+  const you = page.getByRole('img', { name: 'You' })
+  const isAt = async (x: number, z: number) => {
+    await expect
+      .poll(async () => {
+        const box = (await you.boundingBox())!
+        return Math.hypot(box.x + box.width / 2 - at(x, z).x, box.y + box.height / 2 - at(x, z).y)
+      })
+      .toBeLessThan(3)
+  }
+  const places = async () => ((await testbed.get('/api/v1/floor-plans')).body as FloorPlans).status.measurements
+
+  await button(page, 'Follow me as I walk').click()
+  await expect(button(page, 'Follow me as I walk')).toHaveCount(0)
+  await expect(says).toHaveText('Tap where you stand.')
+  await tap(0, 0)
+  await expect(says).toHaveText('Walk 3 m.')
+  await walker.to({ x: 4 })
+  await expect(says).toHaveText('Tap where you stand.')
+  await tap(4, 0)
+  await expect(says).toHaveText('Walk slowly through every room.')
+  await isAt(4, 0)
+  await walker.to({ x: 8 })
+  await isAt(8, 0)
+  await expect.poll(async () => (await places()).length, MEASURED).toBeGreaterThan(0)
+  await walker.to({ z: 3 })
+  await walker.to({ x: 2 })
+  await expect.poll(async () => (await places()).length, MEASURED).toBeGreaterThan(1)
+  await expect(screenOf(page)).toHaveCount(0)
+  // Standing still is no new place.
+  await page.waitForTimeout(3000)
+  const before = (await places()).length
+  await page.waitForTimeout(4000)
+  expect((await places()).length).toBe(before)
+
+  // Up the stairs.
+  await walker.to({ y: 2.8, x: 4 })
+  await expect(page.getByRole('group', { name: 'Level' }).getByRole('status')).toHaveText('1')
+  await isAt(4, 3)
+  await walker.to({ x: 7 })
+  await expect.poll(async () => (await places()).filter((m) => m.spot.plan === 'plan-2').length, MEASURED).toBeGreaterThan(0)
+
+  // Having lost track, it is placed anew.
+  await walker.loses(true)
+  await expect(says).toHaveText('Hold the phone up and point it at the room.')
+  await page.waitForTimeout(1200)
+  await walker.loses(false)
+  await expect(says).toHaveText('Tap where you stand.')
+  await tap(7, 3)
+  await expect(says).toHaveText('Walk 2 m.')
+  await walker.to({ x: 4 })
+  await tap(4, 3)
+  await expect(says).toHaveText('Walk slowly through every room.')
+  await walker.to({ x: 30 })
+  await expect(says).toHaveText('Walk back onto the floor plan.')
+
+  await button(page, 'Stop following').click()
+  await expect(you).toHaveCount(0)
+  await expect(button(page, 'Follow me as I walk')).toBeVisible()
+  await expect(says).toHaveText('Tap where you stand.')
+  await tap(0, 0)
+  await expect(screenOf(page).getByRole('status')).toHaveText('Hold still.')
+})
+
+type FloorPlans = { spec: { plans: { id: string; level: number }[]; places: { item: { id?: string }; x: number }[] }; status: { measurements: { spot: { plan: string; x: number; y: number } }[] } }

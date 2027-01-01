@@ -13,9 +13,11 @@
 //!   tells of it, and is marked as such ([`HeardBy`]).
 //! - **Everything else is not measured.** That is never the same as no signal.
 //! - **A place left before it is done** isn't kept: whoever measures was told to hold still, and cancelled.
+//! - **Someone may walk on** while the page follows the phone ([`Walk::carry`], #523). What the phone heard is
+//!   then of where it was when it heard it, and a place is in the middle of what it heard there.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     time::Duration,
 };
 
@@ -40,6 +42,16 @@ const TIMES: u32 = 3;
 /// How many questions it is asked at a time: few, so that what it tells is soon known.
 const AT_A_TIME: usize = 2;
 
+/// How far apart places are measured while someone walks, in parts of the plan's width and height: about a
+/// metre in a home. So a walk back and forth leaves a place here and there, and not hundreds.
+const APART: f64 = 0.08;
+/// How far someone may have walked from where something was heard for it to be of the same place.
+const FAR: f64 = 0.25;
+/// How long the phone's way is remembered, and how far apart in time two points of it may be to tell where
+/// it was between them. Its page tells twice a second.
+const WAY: Duration = Duration::from_secs(60);
+const BETWEEN: Duration = Duration::from_secs(2);
+
 /// The access points' radios, by BSSID, each with the question that is about it.
 pub type Radios = BTreeMap<String, ((InfrastructureId, Band), Question)>;
 
@@ -54,17 +66,61 @@ struct Clock {
 
 /// A place that is being measured, or was.
 struct Standing {
+    /// Where it is, or where the phone is just now when it is carried along.
     spot: Spot,
+    /// Whether whoever measures walks on.
+    walks: bool,
     since: Instant,
     done: bool,
-    /// By BSSID: whose radio it is may be known only later, once its access point is signed in to.
-    phone: BTreeMap<String, i32>,
+    /// What was heard, and where the phone was then. By BSSID: whose radio it is may be known only later, once its
+    /// access point is signed in to.
+    phone: BTreeMap<String, (i32, Spot)>,
     /// How often the phone answered each question here.
     answered: BTreeMap<Question, u32>,
-    access_point: BTreeMap<(InfrastructureId, Band), Vec<i32>>,
+    access_point: BTreeMap<(InfrastructureId, Band), Vec<(i32, Spot)>>,
 }
 
 impl Standing {
+    fn new(spot: Spot, walks: bool, now: Instant) -> Standing {
+        Standing {
+            spot,
+            walks,
+            since: now,
+            done: false,
+            phone: BTreeMap::new(),
+            answered: BTreeMap::new(),
+            access_point: BTreeMap::new(),
+        }
+    }
+
+    /// The phone is carried on to `spot`: what was heard far from there is of another place.
+    fn carried(&mut self, spot: Spot) {
+        let heard = self.phone.len();
+        self.phone.retain(|_, (_, at)| apart(at, &spot) < FAR);
+        if self.phone.len() < heard {
+            self.answered.clear();
+        }
+        self.access_point.retain(|_, heard| {
+            heard.retain(|(_, at)| apart(at, &spot) < FAR);
+            !heard.is_empty()
+        });
+        self.spot = spot;
+    }
+
+    /// The place that was measured: where it is, or in the middle of where the phone heard what it told.
+    fn place(&self, radios: &Radios) -> Spot {
+        if !self.walks {
+            return self.spot.clone();
+        }
+        let told = self.phone.iter().filter(|(bssid, _)| radios.contains_key(*bssid)).map(|(_, (_, at))| at);
+        let mut heard: Vec<&Spot> = told.collect();
+        if heard.is_empty() {
+            heard = self.access_point.values().flatten().map(|(_, at)| at).collect();
+        }
+        let middle = |of: fn(&Spot) -> f64| heard.iter().map(|at| of(at)).sum::<f64>() / heard.len().max(1) as f64;
+        Spot { plan: self.spot.plan.clone(), x: middle(|at| at.x), y: middle(|at| at.y) }
+    }
+
     /// What the phone is still to be asked here, what it answered least first: about the channels of the
     /// radios it hasn't told of, and its own last scan.
     fn asks(&self, radios: &Radios) -> Vec<Question> {
@@ -88,14 +144,14 @@ impl Standing {
     fn signals(&self, radios: &Radios) -> Vec<MeasuredSignal> {
         // The loudest of an access point's radios on a band, where it has two.
         let mut phone: BTreeMap<&(InfrastructureId, Band), i32> = BTreeMap::new();
-        for (bssid, dbm) in &self.phone {
+        for (bssid, (dbm, _)) in &self.phone {
             let Some((radio, _)) = radios.get(bssid) else { continue };
             let loudest = phone.entry(radio).or_insert(*dbm);
             *loudest = (*loudest).max(*dbm);
         }
         let mut signals: BTreeMap<&(InfrastructureId, Band), (i32, HeardBy)> = BTreeMap::new();
         for (radio, heard) in &self.access_point {
-            let average = f64::from(heard.iter().sum::<i32>()) / heard.len() as f64;
+            let average = f64::from(heard.iter().map(|(dbm, _)| dbm).sum::<i32>()) / heard.len() as f64;
             signals.insert(radio, (average.round() as i32, HeardBy::AccessPoint));
         }
         signals.extend(phone.into_iter().map(|(radio, dbm)| (radio, (dbm, HeardBy::Phone))));
@@ -109,6 +165,11 @@ impl Standing {
             })
             .collect()
     }
+}
+
+/// How far apart two places are, in parts of the plan's width and height.
+fn apart(a: &Spot, b: &Spot) -> f64 {
+    if a.plan == b.plan { (a.x - b.x).hypot(a.y - b.y) } else { f64::INFINITY }
 }
 
 /// A place measured, to be kept.
@@ -127,27 +188,81 @@ pub struct Walk {
     /// When the phone last told anything with its time.
     told: Option<Instant>,
     standing: Option<Standing>,
+    /// Where the phone was carried along, and when; nowhere while that isn't known.
+    way: VecDeque<(Instant, Option<Spot>)>,
+    /// The places measured on the way.
+    passed: Vec<Spot>,
 }
 
 impl Walk {
     pub fn new(now: Instant) -> Walk {
-        Walk { began: now, clocks: BTreeMap::new(), radios: Radios::new(), told: None, standing: None }
+        Walk {
+            began: now,
+            clocks: BTreeMap::new(),
+            radios: Radios::new(),
+            told: None,
+            standing: None,
+            way: VecDeque::new(),
+            passed: Vec::new(),
+        }
     }
 
     /// The phone is at `spot` now, or at none that is to be measured.
     pub fn stand(&mut self, spot: Option<Spot>, now: Instant) {
-        if self.standing.as_ref().map(|standing| &standing.spot) == spot.as_ref() {
+        let stays = match &self.standing {
+            Some(standing) => !standing.walks && Some(&standing.spot) == spot.as_ref(),
+            None => spot.is_none(),
+        };
+        if stays {
             return;
         }
-        let standing = |spot| Standing {
-            spot,
-            since: now,
-            done: false,
-            phone: BTreeMap::new(),
-            answered: BTreeMap::new(),
-            access_point: BTreeMap::new(),
+        self.standing = spot.map(|spot| Standing::new(spot, false, now));
+    }
+
+    /// The phone is carried along, and is at `spot` just now, or nobody can tell. Once a place is done the
+    /// next one begins, away from every place that was measured on the way.
+    pub fn carry(&mut self, spot: Option<Spot>, now: Instant) {
+        self.way.push_back((now, spot.clone()));
+        while self.way.front().is_some_and(|(at, _)| now.duration_since(*at) > WAY) {
+            self.way.pop_front();
+        }
+        let Some(spot) = spot else {
+            self.standing = None;
+            return;
         };
-        self.standing = spot.map(standing);
+        match &mut self.standing {
+            Some(standing) if standing.walks && !standing.done && standing.spot.plan == spot.plan => {
+                standing.carried(spot);
+            }
+            _ => {
+                let away = self.passed.iter().all(|passed| apart(passed, &spot) >= APART);
+                self.standing = away.then(|| Standing::new(spot, true, now));
+            }
+        }
+    }
+
+    /// Everything measured was removed: the places passed are measured again.
+    pub fn start_over(&mut self) {
+        self.passed.clear();
+    }
+
+    /// Where the phone was carried at `then`.
+    fn was_at(&self, then: Instant) -> Option<Spot> {
+        let after = self.way.partition_point(|(at, _)| *at <= then);
+        let (from, before) = self.way.get(after.checked_sub(1)?)?;
+        let before = before.as_ref()?;
+        let Some((to, next)) = self.way.get(after) else {
+            return (then.duration_since(*from) < BETWEEN).then(|| before.clone());
+        };
+        let next = next.as_ref().filter(|next| next.plan == before.plan)?;
+        let between = to.duration_since(*from);
+        let part = then.duration_since(*from).as_secs_f64() / between.as_secs_f64();
+        let on = |from: f64, to: f64| from + (to - from) * part;
+        (between < BETWEEN).then(|| Spot {
+            plan: before.plan.clone(),
+            x: on(before.x, next.x),
+            y: on(before.y, next.y),
+        })
     }
 
     /// What to ask the phone now.
@@ -173,7 +288,7 @@ impl Walk {
         self.radios.extend(radios.clone());
         let told_before = self.told;
         let since = self.standing.as_ref().filter(|standing| !standing.done).map(|standing| standing.since);
-        let mut fresh: BTreeMap<String, i32> = BTreeMap::new();
+        let mut fresh: BTreeMap<String, (i32, Spot)> = BTreeMap::new();
         for told in &heard.told {
             let Some(heard_at_us) = told.heard_at_us.map(i128::from) else { continue };
             let answered = now.checked_sub(Duration::from_millis(told.answered_ago_ms)).unwrap_or(now);
@@ -197,10 +312,11 @@ impl Walk {
                 heard_us >= since.saturating_duration_since(self.began).as_micros() as i128
                     && clock.first_us.is_none_or(|first| heard_at_us > first)
             });
-            if here && told.signal_dbm < 0 {
-                fresh.insert(told.bssid.clone(), told.signal_dbm);
-            }
+            let at = u64::try_from(heard_us).ok().map(|us| self.began + Duration::from_micros(us));
+            let spot = at.filter(|_| here && told.signal_dbm < 0).and_then(|at| self.spot_at(at));
+            fresh.extend(spot.map(|spot| (told.bssid.clone(), (told.signal_dbm, spot))));
         }
+        let spot = self.spot_at(now);
         let standing = self.standing.as_mut().filter(|standing| !standing.done)?;
         standing.phone.extend(fresh);
         if heard.answered && asked >= standing.since {
@@ -208,10 +324,11 @@ impl Walk {
         }
         if let Some((radio, _)) = radios.get(&heard.on)
             && asked >= standing.since
+            && let Some(spot) = spot
         {
-            let signals = heard.signal_dbm.iter().copied().filter(|dbm| *dbm < 0).peekable();
-            let mut signals = signals;
-            if signals.peek().is_some() {
+            let signals = heard.signal_dbm.iter().filter(|dbm| **dbm < 0).map(|dbm| (*dbm, spot.clone()));
+            let signals: Vec<_> = signals.collect();
+            if !signals.is_empty() {
                 standing.access_point.entry(radio.clone()).or_default().extend(signals);
             }
         }
@@ -220,7 +337,10 @@ impl Walk {
             standing.phone.keys().partition(|bssid| self.radios.contains_key(*bssid));
         let looked = standing.looks(&self.radios).iter().all(|question| standing.times(question) >= TIMES);
         let waits = match self.told {
-            _ if !known.is_empty() && looked && (unknown.is_empty() || !more) => STANDS,
+            _ if !known.is_empty() && looked && (unknown.is_empty() || !more) => match standing.walks {
+                true => Duration::ZERO,
+                false => STANDS,
+            },
             None => NEVER_TOLD,
             Some(_) => TELLS_LATE,
         };
@@ -229,7 +349,17 @@ impl Walk {
             return None;
         }
         standing.done = true;
-        Some(Measured { spot: standing.spot.clone(), signals })
+        let spot = standing.place(&self.radios);
+        if standing.walks {
+            self.passed.push(spot.clone());
+        }
+        Some(Measured { spot, signals })
+    }
+
+    /// Where what was heard at `then` is of: where they stand, or where the phone was carried then.
+    fn spot_at(&self, then: Instant) -> Option<Spot> {
+        let standing = self.standing.as_ref()?;
+        if standing.walks { self.was_at(then) } else { Some(standing.spot.clone()) }
     }
 
     /// Where the phone stands, and how that goes.
@@ -288,6 +418,15 @@ mod tests {
 
         fn stands(&mut self, x: f64, seconds: u64) {
             self.walk.stand(Some(spot(x)), self.at(seconds));
+        }
+
+        /// It is carried from `from` at a steady pace, along the plan's width, `to` there at the second given.
+        fn walks(&mut self, from: (u64, f64), to: (u64, f64)) {
+            for half in from.0 * 2..=to.0 * 2 {
+                let part = (half - from.0 * 2) as f64 / ((to.0 - from.0) * 2) as f64;
+                let now = self.began + Duration::from_millis(half * 500);
+                self.walk.carry(Some(spot(from.1 + (to.1 - from.1) * part)), now);
+            }
         }
 
         fn standing(&self, seconds: u64) -> MeasuringPlace {
@@ -495,6 +634,60 @@ mod tests {
         phone.stands(0.2, 505);
         assert_eq!(phone.tells(511, 2, &[(ATTIC, -31)]), None);
         assert_eq!(signals(phone.tells(513, 4, &[(ATTIC, -44)])), [("3".into(), -44, HeardBy::Phone)]);
+    }
+
+    #[test]
+    fn on_a_walk_a_place_is_in_the_middle_of_where_the_phone_heard_it() {
+        let mut phone = Phone::new();
+        phone.tells(1, 1, &[(ATTIC, -30), (HALL, -90)]);
+        phone.walks((2, 0.2), (4, 0.3));
+        assert_eq!(phone.answers(&[ATTICS], 4, 3, &[(ATTIC, -44)], &radios(), false), None);
+        phone.walks((5, 0.35), (7, 0.45));
+        // Told of at 7, heard at 6, where it was at 0.4.
+        let done = phone.answers(&[HALLS], 7, 6, &[(HALL, -71)], &radios(), false).expect("nobody has to stand still");
+        assert!((done.spot.x - (0.25 + 0.4) / 2.0).abs() < 0.001, "{:?}", done.spot);
+        assert_eq!(signals(Some(done)), [("3".into(), -44, HeardBy::Phone), ("4".into(), -71, HeardBy::Phone)]);
+
+        phone.walks((8, 0.4), (9, 0.38));
+        assert_eq!(phone.walk.standing(phone.at(9)), None, "too near the one before");
+        phone.walk.start_over();
+        phone.walks((10, 0.38), (11, 0.38));
+        assert!(phone.walk.standing(phone.at(11)).is_some());
+    }
+
+    #[test]
+    fn on_a_walk_what_was_heard_far_from_here_is_heard_again() {
+        let mut phone = Phone::new();
+        phone.tells(1, 0, &[(ATTIC, -30)]);
+        phone.walks((2, 0.1), (4, 0.1));
+        phone.answers(&[ATTICS], 4, 3, &[(ATTIC, -44)], &radios(), false);
+        phone.walks((5, 0.1), (9, 0.6));
+        assert_eq!(phone.answers(&[HALLS], 9, 8, &[(HALL, -71)], &radios(), false), None);
+        assert_eq!(phone.walk.asks(), [ATTICS, Question::LastScan]);
+    }
+
+    #[test]
+    fn on_a_walk_nothing_counts_from_where_nobody_knows_it_was() {
+        let mut phone = Phone::new();
+        phone.tells(1, 0, &[(ATTIC, -30)]);
+        phone.walks((2, 0.2), (4, 0.2));
+        phone.walk.carry(None, phone.at(5));
+        assert_eq!(phone.walk.standing(phone.at(5)), None);
+        assert_eq!(phone.tells(6, 5, &[(ATTIC, -44), (HALL, -71)]), None);
+        phone.walks((8, 0.3), (9, 0.3));
+        assert_eq!(phone.tells(9, 6, &[(ATTIC, -44), (HALL, -71)]), None, "from while it was lost");
+        assert_eq!(signals(phone.tells(10, 9, &[(ATTIC, -44), (HALL, -71)])).len(), 2);
+    }
+
+    #[test]
+    fn whoever_stops_the_walk_stands_where_they_tap() {
+        let mut phone = Phone::new();
+        phone.tells(1, 0, &[(ATTIC, -30)]);
+        phone.walks((2, 0.2), (4, 0.2));
+        phone.stands(0.2, 5);
+        assert_eq!(phone.standing(5).seconds_left, 30);
+        assert_eq!(phone.tells(7, 6, &[(ATTIC, -44), (HALL, -71)]), None, "five seconds, as ever");
+        assert_eq!(phone.tells(10, 9, &[(ATTIC, -44), (HALL, -71)]).expect("done").spot, spot(0.2));
     }
 
     #[test]

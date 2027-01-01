@@ -146,6 +146,9 @@ async fn get_floor_plan_image(
 pub struct MeasuringUpdate {
     /// The place to measure; null while it is at none.
     pub place: Option<Spot>,
+    /// Whether whoever carries it walks on (#523): `place` is then where it is just now, null while nobody can tell.
+    #[serde(default)]
+    pub walking: bool,
 }
 
 /// Measure the Wi-Fi with the phone this request comes from (#421), at the place it stands. The router
@@ -153,7 +156,8 @@ pub struct MeasuringUpdate {
 /// second for as long as someone measures: that keeps the phone awake to answer, and the router stops
 /// asking some seconds after the last one. Start before the first place is known, with none. A place
 /// left before it is done is not kept. One that is done is, in place of what was measured there before, and is then among the floor plans'
-/// `measurements`. Only the root account may.
+/// `measurements`. With `walking`, send where the phone is about twice a second: places are then measured on
+/// the way, each in the middle of where the phone was when it heard what it tells of. Only the root account may.
 #[utoipa::path(
     put,
     path = "/floor-plans/measuring",
@@ -172,7 +176,9 @@ async fn measure_wifi(
     by: Option<Extension<Author>>,
     Json(update): Json<MeasuringUpdate>,
 ) -> Result<Json<Measuring>, Rejection> {
-    Ok(Json(engine.measure_wifi(caller.address, update.place, by.map(|Extension(author)| author)).await?))
+    Ok(Json(
+        engine.measure_wifi(caller.address, update.place, update.walking, by.map(|Extension(author)| author)).await?,
+    ))
 }
 
 /// Remove everything that was measured of the Wi-Fi. Only the root account may.
