@@ -2271,6 +2271,11 @@ export interface components {
              * @example -62
              */
             signal_dbm?: number | null;
+            /**
+             * @description Whether the appliance can't tell where it is: `at` is then only the switch or access point its port
+             *     of the appliance leads to first, and the device isn't on that one's Wi-Fi as far as anyone knows.
+             */
+            unknown: boolean;
         };
         /** @description Who made a change: the account, and the kind of client it came through. */
         Author: {

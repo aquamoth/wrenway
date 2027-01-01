@@ -627,8 +627,8 @@ async fn a_device_on_the_network_in_several_places_at_once_lists_each_and_is_no_
     assert_eq!(
         status["attachment_points"],
         json!([
-            { "at": { "item": "appliance", "port": 3 }, "separation": "strong", "link_speed_mbps": 100, "signal_dbm": null },
-            { "at": { "item": "appliance", "port": 2 }, "separation": "strong", "link_speed_mbps": 1000, "signal_dbm": null },
+            { "at": { "item": "appliance", "port": 3 }, "separation": "strong", "link_speed_mbps": 100, "signal_dbm": null, "unknown": false },
+            { "at": { "item": "appliance", "port": 2 }, "separation": "strong", "link_speed_mbps": 1000, "signal_dbm": null, "unknown": false },
         ]),
         "its newest card's port first"
     );

@@ -60,6 +60,7 @@ fn describe(
                     separation: a.separation,
                     link_speed_mbps: a.link_speed_mbps,
                     signal_dbm: a.signal_dbm.filter(|_| online_now),
+                    unknown: a.unknown,
                 })
                 .collect(),
             // The weakest of its places: another group's device can reach it there (#256).
@@ -336,6 +337,7 @@ mod tests {
             link_speed_mbps,
             signal_dbm,
             hardware_addresses: vec![],
+            unknown: false,
         };
         let mut wiring = Wiring::default();
         wiring.attachments.insert(laptop.id.clone(), place(&on_port, Separation::Strong, Some(1000), None));
@@ -354,13 +356,15 @@ mod tests {
                     at: on_port,
                     separation: Separation::Strong,
                     link_speed_mbps: Some(1000),
-                    signal_dbm: None
+                    signal_dbm: None,
+                    unknown: false,
                 },
                 AttachmentPoint {
                     at: on_wifi,
                     separation: Separation::Weak,
                     link_speed_mbps: None,
-                    signal_dbm: Some(-60)
+                    signal_dbm: Some(-60),
+                    unknown: false,
                 },
             ]
         );

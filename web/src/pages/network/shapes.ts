@@ -17,6 +17,9 @@ export const isHub = (node: Pick<Node, 'kind'>) => node.kind !== 'device' && nod
 /** How many ports a hub has for a cable: all it lists but an access point's radio. */
 export const cablePorts = (node: Node) => node.ports.filter((p) => !p.wifi).length
 
+/** Whether a hub's interfaces have their numbers: not with a single port for a cable. A switch that lists none hasn't answered since the router started: its links tell its ports. */
+export const isNumbered = (node: Node) => cablePorts(node) > 1 || (node.kind === 'switch' && node.ports.length === 0)
+
 /** The router's port the internet is on, where it has a WAN. */
 export const wanOf = (node: Node) => node.ports.find((p) => p.wan)?.port
 
