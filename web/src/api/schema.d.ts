@@ -4920,6 +4920,11 @@ export interface components {
              *     Absent where its NIC doesn't tell, and on a switch's port, which doesn't over SNMP.
              */
             both_can_mbps?: number | null;
+            /**
+             * @description Whether it has a link: a cable in it, with something on at the far end. Null where its NIC (or
+             *     the switch) doesn't tell.
+             */
+            connected?: boolean | null;
             /** @description The one device alone on it, by id. */
             device?: string | null;
             /**

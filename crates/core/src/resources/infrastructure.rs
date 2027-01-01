@@ -144,6 +144,9 @@ pub struct Port {
     pub wan: bool,
     /// Whether it is an access point's Wi-Fi rather than a cable's port.
     pub wifi: bool,
+    /// Whether it has a link: a cable in it, with something on at the far end. Null where its NIC (or
+    /// the switch) doesn't tell.
+    pub connected: Option<bool>,
     /// The speed it runs at now, in Mbit/s. Absent while it has no link, and where its NIC (or the
     /// switch) doesn't tell.
     pub speed_mbps: Option<u32>,

@@ -2,6 +2,7 @@
 // command line shows up in Untrusted, a rename reaches every other open client and survives a
 // restart, and a device leaving the network shows as offline, with no reload; one in Untrusted is
 // hidden while it is offline, and shows again, as it was, once it is back (#166).
+// Above them are the router, the switches and the access points, each opening its sheet.
 import type { Page } from '@playwright/test'
 import { expect, test } from './testbed'
 
@@ -99,4 +100,33 @@ test('a device in Untrusted is hidden while it is offline, its open sheet stays,
   await testbed.sim('lease', '02:00:00:00:00:01', '--hostname', 'tablet')
   await expect(row(page, /Kitchen tablet/)).toContainText('Online')
   await expect(row(page, /Kitchen tablet/)).toContainText('Untrusted')
+})
+
+test('the router, the switches and the access points are above the devices, each opening its sheet, and the internet port is changed from the router’s', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.activate()
+  await testbed.sim('snmp', 'switch', '127.0.3.10', '02:00:00:00:00:21', '--name', 'hall-switch', '--model', 'Example GS-8', '--port', '2')
+  const page = await testbed.phone({ signedIn: true })
+  await onDevices(page)
+
+  const rows = page.getByRole('region', { name: 'Infrastructure' }).getByRole('button')
+  await expect(rows).toHaveText([/^Router\s*Online/, /^hall-switch\s*Not trusted yet/])
+  await rows.nth(1).click()
+  const hall = page.getByRole('dialog', { name: 'hall-switch' })
+  await hall.getByRole('button', { name: 'Trust' }).click()
+  await expect(rows.nth(1)).toContainText('Online')
+  await page.keyboard.press('Escape')
+
+  // The modem is moved from port 1 to port 3.
+  await testbed.sim('unplug', '1')
+  await rows.first().click()
+  const router = page.getByRole('dialog', { name: 'Router' })
+  await router.getByRole('button', { name: 'Internet Port 1 · No internet cable' }).click()
+  const internet = page.getByRole('dialog', { name: 'Internet' })
+  await internet.getByRole('checkbox', { name: 'Port 3' }).click()
+  await expect(internet.getByRole('checkbox', { name: 'Port 3' })).toBeChecked()
+  await expect(internet.getByRole('checkbox', { name: 'Port 1' })).not.toBeChecked()
+  await testbed.sim('upstream', '3', '--internet')
+  await expect(internet.getByText('Port 3 · Connected')).toBeVisible()
 })

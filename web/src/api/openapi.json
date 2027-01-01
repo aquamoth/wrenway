@@ -12133,6 +12133,13 @@
             "description": "The fastest speed both it and the far end advertise, in Mbit/s: what the cable could run at.\nAbsent where its NIC doesn't tell, and on a switch's port, which doesn't over SNMP.",
             "minimum": 0
           },
+          "connected": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether it has a link: a cable in it, with something on at the far end. Null where its NIC (or\nthe switch) doesn't tell."
+          },
           "device": {
             "type": [
               "string",

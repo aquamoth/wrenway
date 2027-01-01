@@ -130,6 +130,7 @@ mod tests {
             port,
             wan: false,
             wifi: false,
+            connected: None,
             speed_mbps: None,
             both_can_mbps: None,
             link: Some(InfrastructureId(link.into())),

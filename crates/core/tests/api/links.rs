@@ -76,17 +76,17 @@ async fn the_router_lists_its_ports_with_their_speeds_and_what_is_on_each() {
     assert_eq!(
         router["status"]["ports"],
         json!([
-            { "port": 1, "wan": true, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null, "role": null, "poe": null, "traffic": null },
+            { "port": 1, "wan": true, "wifi": false, "connected": null, "speed_mbps": null, "both_can_mbps": null, "link": null, "device": null, "role": null, "poe": null, "traffic": null },
             {
-                "port": 2, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": 1000, "link": null,
+                "port": 2, "wan": false, "wifi": false, "connected": true, "speed_mbps": 1000, "both_can_mbps": 1000, "link": null,
                 "device": tablet["id"], "role": null, "poe": null, "traffic": null
             },
             {
-                "port": 3, "wan": false, "wifi": false, "speed_mbps": 100, "both_can_mbps": 1000,
+                "port": 3, "wan": false, "wifi": false, "connected": true, "speed_mbps": 100, "both_can_mbps": 1000,
                 "link": "inferred-appliance-3", "device": null, "role": null, "poe": null, "traffic": null
             },
             {
-                "port": 4, "wan": false, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": switch_id,
+                "port": 4, "wan": false, "wifi": false, "connected": null, "speed_mbps": null, "both_can_mbps": null, "link": switch_id,
                 "device": null, "role": null, "poe": null, "traffic": null
             },
         ])
@@ -260,23 +260,23 @@ async fn a_reported_switch_lists_its_ports_with_their_links_and_speeds() {
         switch["status"]["ports"],
         json!([
             {
-                "port": 1, "wan": false, "wifi": false, "speed_mbps": 100, "both_can_mbps": null, "link": null,
+                "port": 1, "wan": false, "wifi": false, "connected": true, "speed_mbps": 100, "both_can_mbps": null, "link": null,
                 "device": desktop["id"], "role": "mab", "poe": null, "traffic": null
             },
             {
-                "port": 2, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null, "link": inferred,
+                "port": 2, "wan": false, "wifi": false, "connected": true, "speed_mbps": 1000, "both_can_mbps": null, "link": inferred,
                 "device": null, "role": "untagged", "poe": null, "traffic": null
             },
             {
-                "port": 3, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null, "link": desk,
+                "port": 3, "wan": false, "wifi": false, "connected": true, "speed_mbps": 1000, "both_can_mbps": null, "link": desk,
                 "device": null, "role": "trunk", "poe": null, "traffic": null
             },
             {
-                "port": 4, "wan": false, "wifi": false, "speed_mbps": 1000, "both_can_mbps": null,
+                "port": 4, "wan": false, "wifi": false, "connected": true, "speed_mbps": 1000, "both_can_mbps": null,
                 "link": "appliance", "device": null, "role": "trunk", "poe": null, "traffic": null
             },
             {
-                "port": 5, "wan": false, "wifi": false, "speed_mbps": null, "both_can_mbps": null, "link": null,
+                "port": 5, "wan": false, "wifi": false, "connected": null, "speed_mbps": null, "both_can_mbps": null, "link": null,
                 "device": null, "role": "mab", "poe": null, "traffic": null
             },
         ])
