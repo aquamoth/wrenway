@@ -199,6 +199,13 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
   // the tree can't take (to something not drawn, to what already hangs somewhere, or off what isn't
   // placed) is left out, and whatever no link placed hangs off the router.
   const placed = new Set([ROUTER])
+  // First those no link reaches: the appliance may know what is behind one all the same.
+  const far = new Set(links.map(({ status }) => status.ends[1]?.item))
+  const unlinked = (node: Node) => {
+    root.children.push({ unknown: true, wifi: false, item: node })
+    placed.add(node.id)
+  }
+  for (const node of nodes.values()) if (node.id !== ROUTER && !far.has(node.id)) unlinked(node)
   for (const { status } of links) {
     const [near, far] = status.ends
     const parent = nodes.get(near?.item ?? '')
@@ -208,7 +215,7 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     else parent.children.push({ port: near.port ?? undefined, uplink: far.port ?? undefined, wifi: false, speed: status.speed_mbps ?? undefined, attention: onPort(parent.id, near.port), slow: slow(parent.id, near.port), item: child })
     placed.add(child.id)
   }
-  for (const node of nodes.values()) if (!placed.has(node.id)) root.children.push({ unknown: true, wifi: false, item: node })
+  for (const node of nodes.values()) if (!placed.has(node.id)) unlinked(node)
 
   for (const device of devices) {
     if (!shows(filter, device)) continue

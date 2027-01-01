@@ -395,7 +395,11 @@ pub(super) async fn a_switch_gone_silent_is_shown_where_it_was_after_a_restart_a
         link
     };
     engine.readings().held.insert(attic.clone(), to_the_attic);
-    engine.observed(super::wiring::heard(&[(DESK, 3), (ATTIC, 3), (LAPTOP, 3)])).await.unwrap();
+    // One after another, as they are heard once the box starts: the desk switch is alone there at first.
+    for heard in [&[(DESK, 3)][..], &[(DESK, 3), (ATTIC, 3), (LAPTOP, 3)]] {
+        engine.observed(super::wiring::heard(heard)).await.unwrap();
+        engine.read_infrastructure().await.unwrap();
+    }
     engine.read_infrastructure().await.unwrap();
 
     let up = |id: &InfrastructureId| {

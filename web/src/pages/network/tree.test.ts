@@ -108,6 +108,14 @@ describe('the map’s tree', () => {
     expect(all.get('device:5')?.up?.attach).toMatchObject({ wifi: false, unknown: true })
   })
 
+  it('hangs what is behind a switch no link reaches off that switch, which hangs off the router with a question mark', () => {
+    const behind = device('6', 'laptop', 'home', true, ['1', 8])
+    const all = index(tree(infrastructure, links.filter((l) => l.status.ends[1].item !== '1'), [behind], EVERY_DEVICE)!)
+    expect(all.get('item:1')?.up).toMatchObject({ parent: { name: 'Router' }, attach: { unknown: true } })
+    expect(all.get('item:2')?.up?.parent.name).toBe('Hall switch')
+    expect(all.get('device:6')?.up).toMatchObject({ parent: { name: 'Hall switch' }, attach: { port: 8, wifi: false, unknown: false } })
+  })
+
   it('draws no Wi-Fi to a device the appliance only puts at an access point since it can’t tell where it is', () => {
     const lost = device('6', 'laptop', 'home', true, ['2', null])
     lost.status.attachment_points[0].unknown = true

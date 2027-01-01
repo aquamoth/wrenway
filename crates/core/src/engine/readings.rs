@@ -456,8 +456,10 @@ impl Engine {
             before
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
-        // Beside others nothing places, the root on a box port may only look like it: the switch that joins
-        // them has gone silent. The link held to it there is what tells where the switch was.
+        // Something heard on a box port looks like the first there while the switch that joins it is heard
+        // nowhere: gone silent, or not heard yet, as the box starts and hears one after another. The link
+        // held to it is what tells where the switch is, so it is kept until the switch is heard again or
+        // forgotten.
         let heard: BTreeSet<String> = self
             .ports()
             .as_ref()
@@ -470,9 +472,7 @@ impl Engine {
             known.iter().any(|seen| seen.id == *id && !heard.contains(&seen.hardware_address.to_ascii_lowercase()))
         };
         let only_looks_it = |held: Option<&crate::wiring::Link>, link: &crate::wiring::Link| {
-            link.ends[0].item == crate::wiring::appliance()
-                && wiring.unplaced.iter().any(|(_, port)| Some(*port) == link.ends[0].port)
-                && held.is_some_and(|held| silent(&held.ends[0].item))
+            link.ends[0].item == crate::wiring::appliance() && held.is_some_and(|held| silent(&held.ends[0].item))
         };
         let held = {
             let mut readings = self.readings();

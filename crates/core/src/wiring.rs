@@ -462,7 +462,8 @@ pub fn wire(facts: Facts) -> Wiring {
 }
 
 /// The wiring as clients see it: [`wire`]'s, with each switch gone silent where it was
-/// ([`gone_silent`]). Nothing the appliance sets goes by it: a cable may have moved since.
+/// ([`gone_silent`]), and what is behind each that nothing places where it says ([`behind_unplaced`]).
+/// Nothing the appliance sets goes by it: a cable may have moved since.
 pub fn drawn(facts: Facts) -> Wiring {
     wired(facts, true)
 }
@@ -577,9 +578,12 @@ fn wired(facts: Facts, recall: bool) -> Wiring {
             });
             let behind_root = ItemPort { item: root.clone(), port: None };
             box_port.link = Some(root);
-            for (device, addresses) in
-                tree.wire(&facts, &everyone, &|id| counted_on(&counted, id, Some(port)), &mut wiring)
-            {
+            let mut lost = tree.wire(&facts, &everyone, &|id| counted_on(&counted, id, Some(port)), &mut wiring);
+            if recall {
+                let apart = members.iter().filter(|(id, _)| !tree.reached.iter().any(|(r, _)| r == id)).copied();
+                lost = behind_unplaced(&facts, apart.collect(), &heard_here, lost, &mut wiring);
+            }
+            for (device, addresses) in lost {
                 wiring.attach(device, Attachment { unknown: true, ..weakly(behind_root.clone(), None, addresses) });
             }
         } else if everyone.len() > 1 {
@@ -807,6 +811,36 @@ fn weakly(point: ItemPort, link_speed_mbps: Option<u32>, hardware_addresses: Vec
         hardware_addresses,
         unknown: false,
     }
+}
+
+/// Adds to `wiring` what the switches and access points the box port's tree doesn't reach (`apart`) tell
+/// is behind them, each that none of the others leads to a root of its own with no link to it, for
+/// clients to see: a switch knows who is on its ports though nothing tells where its own cable leads.
+/// One whose uplink can't be told says nothing: anyone may be that way. Gives back the devices of `lost`
+/// none of them places.
+fn behind_unplaced(
+    facts: &Facts,
+    mut apart: Vec<&(InfrastructureId, String)>,
+    heard_here: &BTreeSet<String>,
+    mut lost: Vec<(DeviceId, Vec<String>)>,
+    wiring: &mut Wiring,
+) -> Vec<(DeviceId, Vec<String>)> {
+    while !apart.is_empty() {
+        let tree = Tree::grow(facts, &apart, heard_here);
+        apart.retain(|(id, _)| !tree.reached.iter().any(|(reached, _)| reached == id));
+        let Some(up) = tree.up_port(&tree.root) else { continue };
+        let devices = lost.iter().map(|(id, _)| Someone::Device(id.clone())).collect();
+        let by = |id: &DeviceId| lost.iter().find(|(l, _)| l == id).map(|(_, a)| a.clone()).unwrap_or_default();
+        let still = tree.wire(facts, &devices, &by, wiring);
+        lost = still;
+        // Where its uplink leads is what nobody knows.
+        if let Some(port) = wiring.items.get_mut(&tree.root).and_then(|ps| ps.iter_mut().find(|p| p.port == up)) {
+            port.link = None;
+        }
+        // Those it leads to are linked to it.
+        wiring.unplaced.retain(|(id, _)| *id == tree.root || !tree.reached.iter().any(|(reached, _)| reached == id));
+    }
+    lost
 }
 
 /// The reported switch that joined `members`, heard on one box port, and is heard nowhere itself: two or
@@ -1944,6 +1978,46 @@ mod tests {
         // The switch itself is on port 4 now, and two of those it joined still on port 3.
         let moved = behind_a_silent_hall(&[(HALL_SWITCH, 4), (DESK_SWITCH, 3), (ATTIC_AP, 3)], drawn);
         assert_eq!(up_of(&moved, &hall()).map(|ends| ends[0].clone()), Some(on_the_box(4)));
+    }
+
+    #[test]
+    fn a_device_is_drawn_on_the_port_of_the_switch_that_knows_it_though_nothing_tells_where_that_switch_is() {
+        // The attic's access point, found first, and the desk switch behind a switch that is silent and
+        // that nobody remembers: the tablet on the desk switch's port 8, its uplink its port 2.
+        let place = |wire: fn(Facts) -> Wiring, learned: &[(&str, u32)]| {
+            let readings: Readings =
+                [(attic(), reading(1, &[(THE_APPLIANCE, 1), (TABLET, 1)], &[])), (desk(), reading(8, learned, &[]))]
+                    .into_iter()
+                    .collect();
+            wire(Facts {
+                box_address: Some(THE_APPLIANCE),
+                ports: &[1, 2, 3, 4],
+                wan: Some(1),
+                heard: &[ATTIC_AP, DESK_SWITCH, TABLET].map(|a| HeardAddress::on_port(a.to_string(), 3)),
+                online: &[TABLET.to_string()].into(),
+                speeds: &BTreeMap::new(),
+                devices: &[device("1", &[TABLET])],
+                known: &[(attic(), ATTIC_AP.to_string()), (desk(), DESK_SWITCH.to_string())],
+                untrusted: &[],
+                black_holed: &[],
+                readings: &readings,
+                asked_radius: &BTreeMap::new(),
+            })
+        };
+        let tells = [(THE_APPLIANCE, 2), (ATTIC_AP, 2), (TABLET, 8)];
+        let wiring = place(drawn, &tells);
+
+        let tablet = &wiring.attachments[&DeviceId("1".into())];
+        assert_eq!((&tablet.point, tablet.unknown), (&at(&desk(), Some(8)), false));
+        assert_eq!(wiring.unplaced, [(desk(), 3)], "its own cable leads nobody knows where");
+        assert_eq!(up_of(&wiring, &desk()), None);
+        assert_eq!(item_port(&wiring, &desk(), 2).link, None);
+        assert_eq!(item_port(&wiring, &desk(), 8).device, Some(DeviceId("1".into())));
+
+        let set = &place(wire, &tells).attachments[&DeviceId("1".into())];
+        assert_eq!((&set.point, set.unknown), (&at(&attic(), None), true), "what the appliance sets is as it was");
+        let no_uplink = &place(drawn, &[(TABLET, 8)]).attachments[&DeviceId("1".into())];
+        assert!(no_uplink.unknown, "the tablet may be up that way");
     }
 
     #[test]
