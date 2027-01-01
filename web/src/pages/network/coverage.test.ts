@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { bandsOf, colourOf, guessed, heatOf, knownOn, RAMP, rowsOf, says, signalAt, unmeasured, type Heat, type Measurement, type Measuring, type Shown, type Signal } from './coverage'
+import { bandsOf, colourOf, guessed, heatOf, knownOn, RAMP, rowsOf, says, signalAt, signalOnAny, unmeasured, type Heat, type Measurement, type Measuring, type Shown, type Signal } from './coverage'
 
 const signal = (access_point: string, band: Signal['band'], signal_dbm: number, heard_by: Signal['heard_by'] = 'phone'): Signal => ({ access_point, band, signal_dbm, heard_by })
 const measured = (id: string, x: number, signals: Signal[], plan = 'ground'): Measurement => ({ id, spot: { plan, x, y: 0.5 }, measured_at: null, signals })
@@ -14,6 +14,13 @@ test('the best at a place is the loudest there on that band, and one not measure
   expect(signalAt(PLACES[0], { band: '5' })?.access_point).toBe('3')
   expect(signalAt(PLACES[0], { band: '2.4' })?.access_point).toBe('4')
   expect(signalAt(PLACES[1], { accessPoint: '3', band: '5' })).toBeUndefined()
+})
+
+test('every place measured has a signal to show while measuring, on another band if need be', () => {
+  const only24 = measured('4', 0.4, [signal('3', '2.4', -52, 'access_point')])
+  expect(signalAt(only24, { band: '5' })).toBeUndefined()
+  expect(signalOnAny(only24, '5')?.signal_dbm).toBe(-52)
+  expect(signalOnAny(PLACES[0], '5')?.signal_dbm).toBe(-45)
 })
 
 test('what is known of an access point on a plan is where it was measured there, and where it is placed on it', () => {
@@ -104,8 +111,9 @@ test('whoever measures is told the one thing to do now', () => {
   expect(say(at({ trouble: 'unknown_device' }))).toBe('Open this page on a phone that is on Copper Den.')
   expect(say(at({ trouble: 'not_on_wifi' }))).toBe('Join Copper Den near Attic or Hall.')
   expect(say(at({ on }))).toBe('Tap where you stand.')
-  expect(say(at({ on, place: { ...place, done: false } }), true)).toBe('Hold still.')
-  expect(say(at({ on, place: { ...place, done: true } }), true)).toBe('Done. Tap the next place.')
+  expect(say(at({ on, place: { ...place, done: false, seconds_left: 12 } }), true)).toBe('Hold still.')
+  expect(say(at({ on, place: { ...place, done: true, seconds_left: 0 } }), true)).toBe('Done. You can move.')
+  expect(say(at({ trouble: 'not_on_wifi', place: { ...place, done: true, seconds_left: 0 } }), true)).toBe('Done. You can move.')
 })
 
 test('one that is placed on a plan and can be measured, but was nowhere, is to be measured', () => {

@@ -153,7 +153,7 @@ async fn a_phone_on_an_openwrt_measures_the_wifi_where_its_owner_stands() {
 
     let on = json!({ "access_point": access_point, "band": "2.4", "signal_dbm": -48, "heard_by": "access_point" });
     let signal = json!({ "access_point": access_point, "band": "2.4", "signal_dbm": -50, "heard_by": "phone" });
-    let done = json!({ "spot": spot, "signals": [signal], "done": true });
+    let done = json!({ "spot": spot, "signals": [signal], "done": true, "seconds_left": 0 });
     let access_points = [access_point.as_str()];
     let expected = json!({ "trouble": null, "access_points": access_points, "on": on, "place": done });
     assert_eq!(measuring, expected);

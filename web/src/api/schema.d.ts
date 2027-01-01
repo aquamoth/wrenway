@@ -530,7 +530,7 @@ export interface paths {
          *     asks the phone, through the access point it is on, which access points it hears. Send it about once a
          *     second for as long as someone measures: that keeps the phone awake to answer, and the router stops
          *     asking some seconds after the last one. Start before the first place is known, with none. A place
-         *     that is done is kept, in place of what was measured there before, and is then among the floor plans'
+         *     left before it is done is not kept. One that is done is, in place of what was measured there before, and is then among the floor plans'
          *     `measurements`. Only the root account may.
          */
         put: operations["measure_wifi"];
@@ -4288,6 +4288,11 @@ export interface components {
         MeasuringPlace: {
             /** @description Whether it is done, and kept. */
             done: boolean;
+            /**
+             * Format: int32
+             * @description How long it takes at most until it is done, in seconds. It may be done sooner.
+             */
+            seconds_left: number;
             /** @description What was measured there so far. */
             signals: components["schemas"]["MeasuredSignal"][];
             spot: components["schemas"]["Spot"];

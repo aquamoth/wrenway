@@ -3,11 +3,13 @@
 // plan. Each place that was measured is a dot in its own signal's colour; the rest is a guess from them.
 // A tap on an access point shows its heatmap, and on a dot everything measured there.
 //
-// While someone measures with the phone the page is open on (`measuring`, useMeasuring.ts), a tap is
-// where they stand, and the card at the bottom says what to do now and what is measured there so far.
+// While someone measures with the phone the page is open on (`measuring`, useMeasuring.ts), the card says
+// what to do now, and a tap is where they stand: MeasuringScreen.tsx fills the screen until that place is
+// done. Every place measured has its colour then, whichever access point or band was looked at before, so
+// that it shows where they have been.
 //
 // A dot is filled where the phone heard the access point, a ring where only the access point heard the
-// phone, and a small grey one where the access point wasn't measured, which is no weak signal.
+// phone, and a grey one where the access point wasn't measured, which is no weak signal.
 import { useMemo, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import { useLive } from '../../api/live'
@@ -18,12 +20,13 @@ import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { cx } from '../../ui/cx'
 import { Segmented } from '../../ui/Segmented'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
-import { bandsOf, colourOf, heatOf, knownOn, listed, RAMP, rowsOf, says, signalAt, unmeasured, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
+import { bandsOf, colourOf, heatOf, knownOn, listed, RAMP, rowsOf, says, signalAt, signalOnAny, unmeasured, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
 import type { Pt } from './layout'
+import { MeasuringScreen } from './MeasuringScreen'
 import { NetworkMap, type NetworkMapProps } from './NetworkMap'
-import { laid, planAt, toMap, type FloorPlans, type Laid } from './plans'
+import { laid, planAt, toMap, type FloorPlans } from './plans'
 import { apartIn, keyOf } from './tree'
-import { useMeasuring, type Spot } from './useMeasuring'
+import { useMeasuring } from './useMeasuring'
 
 const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 /** What the map keeps free at the bottom as it opens, for the card at its highest: with a full list of signals. */
@@ -49,7 +52,7 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
   )
   const bands = bandsOf(measurements)
   const band = bands.includes(wanted) ? wanted : bands[0]
-  const chosen = accessPoints.some((a) => a.id === accessPoint) ? accessPoint : undefined
+  const chosen = !isMeasuring && accessPoints.some((a) => a.id === accessPoint) ? accessPoint : undefined
   const shown = useMemo(() => ({ accessPoint: chosen, band }), [chosen, band])
   const heat = useMemo(
     () =>
@@ -63,13 +66,15 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
   )
 
   const onTap = (at: Pt) => {
+    // Not before the phone is found: there is nobody to ask until then.
+    if (refused || measuring?.trouble || !measuring?.on) return
     const on = planAt(plans, at)
     if (on) stand({ plan: on.id, ...on.part })
   }
   const nameOf = (id: string) => accessPoints.find((a) => a.id === id)?.name ?? id
   const dots = measurements.flatMap((m) => {
     const plan = plans.find((p) => p.id === m.spot.plan)
-    return plan ? [{ measurement: m, at: toMap(plan, m.spot), signal: signalAt(m, shown) }] : []
+    return plan ? [{ measurement: m, at: toMap(plan, m.spot), signal: isMeasuring ? signalOnAny(m, band) : signalAt(m, shown) }] : []
   })
 
   const missing = unmeasured(measurements, floorPlans.spec, accessPoints)
@@ -100,7 +105,6 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
                   />
                 ))}
               </g>
-              {isMeasuring && spot && <Standing at={screen(spotOnMap(plans, spot))} done={!!measuring?.place?.done} />}
             </svg>
           ),
         }}
@@ -110,10 +114,9 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
           {isMeasuring ? (
             <>
               <p role="status" className="text-lg font-semibold">
-                {refused ?? says(measuring, !!spot, wifi, nameOf)}
+                {refused ?? says(measuring, false, wifi, nameOf)}
               </p>
-              {spot && !refused && !measuring?.trouble && <Signals rows={rowsOf(measuring?.place ?? { signals: [] }, accessPoints)} done={!!measuring?.place?.done} />}
-              {!spot && measurements.length > 0 && (
+              {measurements.length > 0 && (
                 <button type="button" onClick={() => setStartingOver(true)} className="min-h-11 self-start font-semibold text-blue-600">
                   Start over
                 </button>
@@ -143,6 +146,16 @@ export function Coverage({ floorPlans, measuring: isMeasuring, ...map }: Pick<Ne
           )}
         </section>
       </div>
+      {isMeasuring && spot && (
+        <MeasuringScreen
+          says={refused ?? says(measuring, true, wifi, nameOf)}
+          done={!!measuring?.place?.done}
+          secondsLeft={refused || measuring?.trouble ? undefined : measuring?.place?.seconds_left}
+          onClose={() => stand(undefined)}
+        >
+          <Signals rows={rowsOf(measuring?.place ?? { signals: [] }, accessPoints)} done={!!measuring?.place?.done} />
+        </MeasuringScreen>
+      )}
       <ConfirmDialog
         open={startingOver}
         title="Remove all measured places?"
@@ -171,11 +184,6 @@ function useAccessPoints(floorPlans: FloorPlans): AccessPoint[] {
     return JSON.stringify(all)
   }, [infrastructure, floorPlans])
   return useMemo(() => JSON.parse(now) as AccessPoint[], [now])
-}
-
-function spotOnMap(plans: Laid[], spot: Spot): Pt {
-  const plan = plans.find((p) => p.id === spot.plan)
-  return plan ? toMap(plan, spot) : { x: 0, y: 0 }
 }
 
 /** A place that was measured: a tap, Enter or Space opens it. */
@@ -207,25 +215,15 @@ function Dot({ at, label, signal, onOpen }: { at: Pt; label: string; signal: Sig
 
 /** A dot, grey while it is of no signal in particular. */
 function Shape({ signal }: { signal: (Pick<Signal, 'heard_by'> & Partial<Signal>) | undefined }) {
-  if (!signal) return <circle r={4} fill="#94a3b8" stroke="white" strokeWidth={2} />
-  const colour = signal.signal_dbm === undefined ? '#64748b' : `rgb(${colourOf(signal.signal_dbm).join(' ')})`
+  const colour = signal?.signal_dbm === undefined ? '#64748b' : `rgb(${colourOf(signal.signal_dbm).join(' ')})`
   return (
     <>
       {/* Its colour is much the same as the heatmap's round it, so it is outlined. */}
       <circle r={9} fill="white" stroke={INK} strokeWidth={1.5} />
-      {signal.heard_by === 'phone' ? <circle r={6.5} fill={colour} /> : <circle r={5} fill="white" stroke={colour} strokeWidth={3} />}
+      {signal?.heard_by === 'access_point' && <circle r={5} fill="white" stroke={colour} strokeWidth={3} />}
+      {signal?.heard_by === 'phone' && <circle r={6.5} fill={colour} />}
+      {!signal && <circle r={6.5} fill="#cbd5e1" />}
     </>
-  )
-}
-
-/** Where the phone stands now: a ring, round the place's own dot once it is done. */
-function Standing({ at, done }: { at: Pt; done: boolean }) {
-  return (
-    <g transform={`translate(${at.x},${at.y})`} data-standing={done ? 'done' : 'measuring'}>
-      <circle r={17} fill="none" stroke="white" strokeWidth={7} />
-      <circle r={17} fill="none" stroke="#2563eb" strokeWidth={4} className={cx(!done && 'animate-pulse')} />
-      {!done && <circle r={8} fill="#2563eb" stroke="white" strokeWidth={2} />}
-    </g>
   )
 }
 

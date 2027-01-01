@@ -55,6 +55,11 @@ export function signalAt({ signals }: Pick<Measurement, 'signals'>, { accessPoin
   return signals.filter((s) => s.band === band && (accessPoint === undefined || s.access_point === accessPoint)).sort((a, b) => b.signal_dbm - a.signal_dbm)[0]
 }
 
+/** The best signal at a place, on `band` if there is any: every place measured has one. */
+export function signalOnAny(measurement: Pick<Measurement, 'signals'>, band: Band): Signal | undefined {
+  return [band, ...BANDS].map((band) => signalAt(measurement, { band })).find((signal) => signal)
+}
+
 /** What is known of each access point that is shown and was measured on a plan. */
 export function knownOn(plan: string, measurements: Measurement[], { accessPoint, band }: Shown, { places }: FloorPlans['spec']): Known[] {
   const known = new Map<string, Point[]>()
@@ -188,8 +193,9 @@ export function rowsOf(measured: Pick<Measurement, 'signals'>, accessPoints: { i
 
 export type Measuring = Schemas['Measuring']
 
-/** What to do now, in a line, for whoever measures: `spot` once they tapped where they stand, `measuring` as the appliance last answered. */
+/** What to do now, in a line, for whoever measures: `spot` while they stand where they tapped, `measuring` as the appliance last answered. */
 export function says(measuring: Measuring | undefined, spot: boolean, wifi: string, nameOf: (id: string) => string): string {
+  if (spot && measuring?.place?.done) return 'Done. You can move.'
   switch (measuring?.trouble) {
     case 'unknown_device':
       return `Open this page on a phone that is on ${wifi}.`
@@ -198,7 +204,6 @@ export function says(measuring: Measuring | undefined, spot: boolean, wifi: stri
     case 'not_on_wifi':
       return `Join ${wifi} near ${either(measuring.access_points.map(nameOf))}.`
   }
-  if (spot && measuring?.place?.done) return 'Done. Tap the next place.'
   if (spot) return 'Hold still.'
   return measuring?.on ? 'Tap where you stand.' : 'Finding this phone…'
 }

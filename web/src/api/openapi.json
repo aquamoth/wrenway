@@ -1617,7 +1617,7 @@
         "tags": [
           "floor-plans"
         ],
-        "summary": "Measure the Wi-Fi with the phone this request comes from (#421), at the place it stands. The router\nasks the phone, through the access point it is on, which access points it hears. Send it about once a\nsecond for as long as someone measures: that keeps the phone awake to answer, and the router stops\nasking some seconds after the last one. Start before the first place is known, with none. A place\nthat is done is kept, in place of what was measured there before, and is then among the floor plans'\n`measurements`. Only the root account may.",
+        "summary": "Measure the Wi-Fi with the phone this request comes from (#421), at the place it stands. The router\nasks the phone, through the access point it is on, which access points it hears. Send it about once a\nsecond for as long as someone measures: that keeps the phone awake to answer, and the router stops\nasking some seconds after the last one. Start before the first place is known, with none. A place\nleft before it is done is not kept. One that is done is, in place of what was measured there before, and is then among the floor plans'\n`measurements`. Only the root account may.",
         "operationId": "measure_wifi",
         "requestBody": {
           "content": {
@@ -10557,12 +10557,19 @@
         "required": [
           "spot",
           "signals",
-          "done"
+          "done",
+          "seconds_left"
         ],
         "properties": {
           "done": {
             "type": "boolean",
             "description": "Whether it is done, and kept."
+          },
+          "seconds_left": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How long it takes at most until it is done, in seconds. It may be done sooner.",
+            "minimum": 0
           },
           "signals": {
             "type": "array",

@@ -152,7 +152,7 @@ pub struct MeasuringUpdate {
 /// asks the phone, through the access point it is on, which access points it hears. Send it about once a
 /// second for as long as someone measures: that keeps the phone awake to answer, and the router stops
 /// asking some seconds after the last one. Start before the first place is known, with none. A place
-/// that is done is kept, in place of what was measured there before, and is then among the floor plans'
+/// left before it is done is not kept. One that is done is, in place of what was measured there before, and is then among the floor plans'
 /// `measurements`. Only the root account may.
 #[utoipa::path(
     put,

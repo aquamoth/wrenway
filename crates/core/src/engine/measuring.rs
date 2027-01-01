@@ -13,7 +13,7 @@ use crate::{
     adoption::{Hearing, Reach},
     engine::firmware::the_root,
     measuring::{Measured, Radios, Walk},
-    resources::{HeardBy, MeasuredSignal, Measuring, MeasuringPlace, MeasuringTrouble, Spot},
+    resources::{HeardBy, MeasuredSignal, Measuring, MeasuringTrouble, Spot},
 };
 
 /// How long after the page last asked the phone is asked no more.
@@ -64,23 +64,19 @@ impl Engine {
             return Ok(Measuring { trouble: Some(MeasuringTrouble::UnknownDevice), ..Measuring::default() });
         };
         let now = Instant::now();
-        let (left, measuring) = {
-            let mut asked = lock(&self.measuring);
-            let asked = asked.entry(phone.clone()).or_insert_with(|| {
-                tokio::spawn(self.clone().ask_phone(phone.clone()));
-                Asked { walk: Walk::new(now), last: now, access_points: Vec::new(), on: None, trouble: None }
-            });
-            asked.last = now;
-            let left = asked.walk.stand(spot, now);
-            let place =
-                asked.walk.standing().map(|(spot, signals, done)| MeasuringPlace { spot: spot.clone(), signals, done });
-            let (access_points, on) = (asked.access_points.clone(), asked.on.clone());
-            (left, Measuring { trouble: asked.trouble, access_points, on, place })
-        };
-        if let Some(left) = left {
-            self.keep_measured(&left).await;
-        }
-        Ok(measuring)
+        let mut asked = lock(&self.measuring);
+        let asked = asked.entry(phone.clone()).or_insert_with(|| {
+            tokio::spawn(self.clone().ask_phone(phone.clone()));
+            Asked { walk: Walk::new(now), last: now, access_points: Vec::new(), on: None, trouble: None }
+        });
+        asked.last = now;
+        asked.walk.stand(spot, now);
+        Ok(Measuring {
+            trouble: asked.trouble,
+            access_points: asked.access_points.clone(),
+            on: asked.on.clone(),
+            place: asked.walk.standing(now),
+        })
     }
 
     /// Removes what was measured at one place, or everywhere.
@@ -157,7 +153,7 @@ impl Engine {
                     ready.hearing.radios().iter().map(|r| (r.bssid.clone(), (ready.id.clone(), r.band.into())))
                 })
                 .collect();
-            let (measured, over) = {
+            let measured = {
                 let mut measuring = lock(&self.measuring);
                 let Some(asked) = measuring.get_mut(&phone) else { return };
                 asked.access_points = can.into_keys().collect();
@@ -174,20 +170,16 @@ impl Engine {
                         Some(MeasuredSignal { access_point, band, signal_dbm, heard_by: HeardBy::AccessPoint })
                     });
                 }
-                match now.duration_since(asked.last) >= GONE_AFTER {
-                    true => (measuring.remove(&phone).and_then(|mut asked| asked.walk.stand(None, asked.last)), true),
-                    false => {
-                        let done = heard.as_ref().and_then(|(_, heard)| asked.walk.heard(heard, &radios, began, now));
-                        (done, false)
-                    }
+                if now.duration_since(asked.last) >= GONE_AFTER {
+                    measuring.remove(&phone);
+                    return tracing::info!("done measuring the Wi-Fi with {phone}");
                 }
+                let more = !signing_in.is_empty();
+                heard.as_ref().and_then(|(_, heard)| asked.walk.heard(heard, &radios, more, began, now))
             };
             last_on = heard.map(|(id, _)| id).or(last_on);
             if let Some(measured) = measured {
                 self.keep_measured(&measured).await;
-            }
-            if over {
-                return tracing::info!("done measuring the Wi-Fi with {phone}");
             }
             tokio::time::sleep_until(began + ASKED_EVERY).await;
         }
