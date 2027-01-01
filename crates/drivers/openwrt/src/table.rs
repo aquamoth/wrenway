@@ -186,6 +186,11 @@ impl Luci {
         Ok(Luci { web, at, token: token.to_string() })
     }
 
+    /// The same session, for a command that takes up to `answer`.
+    pub fn waiting(self, answer: Duration) -> Luci {
+        Luci { web: self.web.waiting(answer), ..self }
+    }
+
     /// Runs the kept `command` with `argument`, if any, as LuCI's own page does: what it told.
     pub async fn run(&mut self, command: &Command, argument: &str) -> Result<String, Failure> {
         let Command { section, name, what, .. } = command;

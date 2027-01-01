@@ -1,6 +1,5 @@
 // Measuring the Wi-Fi with the phone this page is open on (#421): while it goes on, the page tells the
-// appliance about once a second which place the phone stands at, which also keeps the phone awake to
-// answer the access points, and has back how it goes.
+// appliance about once a second which place the phone stands at, and has back how it goes.
 import { useEffect, useState } from 'react'
 import { api, isUnreachable, type Schemas } from '../../api/client'
 import { SILENT, write } from '../../api/write'
