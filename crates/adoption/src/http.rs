@@ -207,6 +207,11 @@ impl Web {
         }
     }
 
+    /// The same client, which waits `answer` for an answer.
+    pub fn waiting(self, answer: Duration) -> Web {
+        Web { answer, ..self }
+    }
+
     /// The fingerprint of the certificate pinned, once one is: given in advance, or the first shown.
     pub fn pinned(&self) -> Option<String> {
         self.pinned.lock().unwrap_or_else(|p| p.into_inner()).clone()

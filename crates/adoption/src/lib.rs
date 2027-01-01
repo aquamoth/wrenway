@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 
 pub use counters::{BURST, Counters, STANDS_OUT, StoodOut, rises, stands_out};
 pub use firmware::{FirmwareFile, FirmwareNews, FirmwareRelease, FirmwareStep, FirmwareTrouble, Internet, Page};
-pub use hearing::{Band, Heard, Hearing, Radio, Told};
+pub use hearing::{Band, Heard, Hearing, Question, Radio, Told};
 pub use jiff::Timestamp;
 pub use manifest::{
     DriverManifest, FactoryProbe, FeatureSupport, MacAuthSupport, ManagedOn, ModelPattern, ModelSpec, PortsSupport,

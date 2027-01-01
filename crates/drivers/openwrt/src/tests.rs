@@ -1064,7 +1064,7 @@ async fn one_that_cant_list_its_packages_gets_what_lists_them_once_there_is_a_ne
 
 #[tokio::test]
 async fn an_access_point_asks_a_phone_on_its_wifi_what_it_hears() {
-    use wrenway_adoption::{Band, Radio};
+    use wrenway_adoption::{Band, Question, Radio};
     use wrenway_fakes::openwrt::{Phone, bssid};
     let (bench, reach) = an_access_point().await;
     bench.device.add_a_5_ghz_radio();
@@ -1076,15 +1076,18 @@ async fn an_access_point_asks_a_phone_on_its_wifi_what_it_hears() {
     let mut hearing = bench.driver.hearing(&reach, PASSWORD).await.unwrap();
 
     assert!(bench.device.packages().contains("luci-app-commands"), "installed for it");
-    let radio = |five, band| Radio { bssid: mine(five), band };
-    assert_eq!(hearing.radios(), [radio(false, Band::Two), radio(true, Band::Five)]);
-    let heard = hearing.hears(&PHONE.to_uppercase()).await.unwrap().unwrap();
+    let radio = |five, band, channel| Radio { bssid: mine(five), band, channel };
+    assert_eq!(hearing.radios(), [radio(false, Band::Two, 6), radio(true, Band::Five, 36)]);
+    let both = [Question::Channel(Band::Two, 6), Question::Channel(Band::Five, 36)];
+    let heard = hearing.hears(&PHONE.to_uppercase(), &both).await.unwrap().unwrap();
     assert_eq!((heard.on, heard.signal_dbm), (mine(true), vec![-61, -61]));
     let told: Vec<(&str, i32)> = heard.told.iter().map(|t| (t.bssid.as_str(), t.signal_dbm)).collect();
-    assert_eq!(told, [(mine(false).as_str(), -52), (mine(true).as_str(), -60), ("06:00:00:00:00:77", -81)]);
+    assert_eq!(told, [(mine(false).as_str(), -52), ("06:00:00:00:00:77", -81), (mine(true).as_str(), -60)]);
     assert!(heard.told.iter().all(|t| t.heard_at_us.is_some()));
-    assert_eq!(hearing.hears(TABLET).await.unwrap(), None, "not on it");
-    assert!(hearing.hears("x; reboot").await.is_err(), "no hardware address");
+    let nothing = hearing.hears(PHONE, &[Question::LastScan]).await.unwrap().unwrap();
+    assert_eq!((nothing.answered, nothing.told), (true, vec![]));
+    assert_eq!(hearing.hears(TABLET, &both).await.unwrap(), None, "not on it");
+    assert!(hearing.hears("x; reboot", &both).await.is_err(), "no hardware address");
     assert_eq!(bench.device.running("luci", "wrenway_hearing", "param"), Some(json!("1")));
     let reading = bench.driver.read(&reach, &adopted_creds(PASSWORD)).await.reading.unwrap();
     assert_eq!(reading.stations.iter().map(|s| s.signal_dbm).collect::<Vec<_>>(), [-61]);
