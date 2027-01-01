@@ -51,6 +51,8 @@
 //!   power cut too.
 //! - [`configuration`]: the configuration file, the router's whole setup encrypted with the admin
 //!   password, and what it holds read back (pure).
+//! - [`backup`]: what a configuration file with everything holds beside the store: the traffic
+//!   history, the sites, the floor plans, and what the plugins keep.
 //! - [`snapshot`]: a store, and for an install the certificate and its key, next to the store, put
 //!   in place of the core's own as it starts: how a restore is applied, and how an install carries
 //!   the setup onto the box's disk, after a power cut too.
@@ -67,6 +69,7 @@
 
 pub mod adoption;
 pub mod api;
+pub mod backup;
 pub mod changeset;
 pub mod community;
 pub mod configuration;

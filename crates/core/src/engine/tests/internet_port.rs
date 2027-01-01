@@ -21,9 +21,9 @@ async fn activated_with_no_wan() -> (Arc<Engine>, Arc<MockHal>) {
 }
 
 /// The configuration file of an appliance activated with no WAN.
-async fn a_file_with_no_wan() -> Vec<u8> {
+async fn a_file_with_no_wan() -> std::fs::File {
     let (there, _) = activated_with_no_wan().await;
-    there.configuration(PASSWORD).await.unwrap().1
+    there.configuration(PASSWORD, false).await.unwrap().1
 }
 
 #[tokio::test]
@@ -92,7 +92,7 @@ async fn restoring_a_file_that_names_no_internet_port_keeps_the_one_there_is() {
     let file = a_file_with_no_wan().await;
     let (engine, mock, _tablet) = activated_with_a_tablet().await;
 
-    engine.restore(file, PASSWORD, None, true, root_on_the_web(), None).await.unwrap();
+    engine.restore(brought(file), PASSWORD, root_on_the_web(), None).await.unwrap();
 
     assert_eq!((wan_port(&mock), dhcp_ports(&mock)), (Some(1), vec![2, 3, 4]));
 }
@@ -100,11 +100,11 @@ async fn restoring_a_file_that_names_no_internet_port_keeps_the_one_there_is() {
 #[tokio::test]
 async fn restoring_a_file_from_before_activate_makes_no_port_the_wan_by_its_lease() {
     let (there, _) = engine_with_password().await;
-    let (_, file) = there.configuration(PASSWORD).await.unwrap();
+    let (_, file) = there.configuration(PASSWORD, false).await.unwrap();
     let (engine, mock) = activated_with_no_wan().await;
     engine.observed(upstream(3, 5, Some(6), true)).await.unwrap();
 
-    engine.restore(file, PASSWORD, None, true, root_on_the_web(), None).await.unwrap();
+    engine.restore(brought(file), PASSWORD, root_on_the_web(), None).await.unwrap();
 
     assert_eq!((wan_port(&mock), dhcp_ports(&mock)), (None, vec![2]));
 }

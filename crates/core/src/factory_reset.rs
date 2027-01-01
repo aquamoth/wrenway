@@ -80,6 +80,14 @@ impl Files {
         self.dir().join(crate::name_lists::DIR)
     }
 
+    /// Where the file `name` of [`crate::backup`] is.
+    pub(crate) fn beside_store(&self, name: &str) -> PathBuf {
+        [self.usage(), self.sites()]
+            .into_iter()
+            .find(|path| path.file_name().is_some_and(|own| own == name))
+            .unwrap_or_else(|| self.dir().join(name))
+    }
+
     fn usage_dir(&self) -> &Path {
         self.usage.as_deref().unwrap_or_else(|| self.dir())
     }
@@ -119,9 +127,13 @@ impl Files {
                 Err(e) => return Err(io::Error::new(e.kind(), format!("{}: {e}", file.display()))),
             }
         }
-        // A restore's snapshot that wasn't put in place yet holds the old owner's setup too, and which
-        // lists are here tells what they had refused.
-        for folder in [self.dir().join(crate::snapshot::DIR), self.name_lists()] {
+        // A restore that wasn't put in place yet holds the old owner's setup too, what a plugin keeps with
+        // it, and which lists are here tells what they had refused.
+        for (_, file) in crate::backup::plugins_in(self.dir()) {
+            std::fs::remove_file(file)?;
+        }
+        let folders = [crate::snapshot::DIR, crate::snapshot::HELD, crate::backup::DIR].map(|dir| self.dir().join(dir));
+        for folder in folders.into_iter().chain([self.name_lists()]) {
             match std::fs::remove_dir_all(folder) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -211,6 +223,10 @@ mod tests {
         let plans = ["floor-plans.sqlite", "floor-plans.sqlite-wal", "floor-plans.sqlite.unreadable"];
         for name in files.into_iter().chain(usage).chain(plans).chain([crate::revert_notice::FILE]) {
             std::fs::write(dir.path().join(name), "of the old owner").unwrap();
+        }
+        std::fs::write(dir.path().join("plugin-data-example.tar"), "the old owner's sign-in").unwrap();
+        for folder in ["snapshot", "restored", "backup"] {
+            std::fs::create_dir_all(dir.path().join(folder).join("0")).unwrap();
         }
         std::fs::create_dir(dir.path().join("name-lists")).unwrap();
         std::fs::write(dir.path().join("name-lists/a"), "of the old owner").unwrap();

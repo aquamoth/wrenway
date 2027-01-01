@@ -1,6 +1,6 @@
 //! The configuration file: the router's whole setup in one file, encrypted with a password, which
 //! the owner downloads and a restore brings back (see "The configuration file" in
-//! `docs/design/first-boot.md`, and `CONTEXT.md`). Pure: bytes in, bytes out.
+//! `docs/design/first-boot.md`, and `CONTEXT.md`).
 //!
 //! **What it holds** is the whole store (the state, History, the wizard's place, the sessions and
 //! everything observed), and a manifest that says the file's format ([`FORMAT`]), the Wrenway version
@@ -8,6 +8,10 @@
 //! `manifest.json`, `store.sqlite`. No certificate and no private key: the certificate belongs to the
 //! box, and a restore keeps the box's own. A file made before that holds them too, as
 //! `certificate.pem` and `private-key.pem`; they are ignored.
+//!
+//! **A file with everything** holds more, each as a file of its own after the store: the traffic history,
+//! the sites, the floor plans, and what each plugin keeps ([`crate::backup`]). It may be large, so it is
+//! written and read as a stream.
 //!
 //! **How it is encrypted:** the tar is an age file (<https://age-encryption.org/v1>), with the
 //! password as its passphrase, which age stretches with scrypt ([`work_factor`]). age is a
@@ -19,16 +23,23 @@
 //! this core doesn't know). A store with an older schema is taken: its migrations bring it up to date
 //! when the core opens it, as after an update.
 
-use std::io::{Read, Write};
+use std::{
+    io::{self, BufRead, BufReader, Read, Seek, Write},
+    path::Path,
+};
 
 use age::secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 
-use crate::store::SCHEMA_VERSION;
+use crate::{backup, store::SCHEMA_VERSION};
 
 /// The format of the files this core makes. A file of a newer format is refused; a new format
-/// raises it, and reads the older ones still.
-pub const FORMAT: u32 = 1;
+/// raises it, and reads the older ones still. A file with everything has it, so that a Wrenway that knows
+/// only the settings refuses it rather than leave the rest out unsaid.
+pub const FORMAT: u32 = 2;
+
+/// The format of a file with the settings alone: it is as it was before there were files with everything.
+const SETTINGS_ALONE: u32 = 1;
 
 /// The most work scrypt does for the password, as age writes it: 2^18 rounds, about a second and 256 MiB
 /// on a small x86 box, in every file made on a box with that much to spare ([`work_factor`]).
@@ -134,115 +145,144 @@ pub enum Refused {
     TooNew,
     #[error("opening it takes more memory than this box has to spare")]
     TooHeavy,
+    #[error("there isn't enough room on this box's disk to unpack it")]
+    NoRoom,
 }
 
 /// The configuration file of the store `store` (a SQLite database image), made on the box `from`,
-/// encrypted with `password`.
+/// encrypted with `password`: the settings alone, in memory.
 pub fn export(store: &[u8], from: Option<&Origin>, password: &str) -> Vec<u8> {
-    export_with_work_factor(store, from, password, work_factor(memory()))
+    let mut file = Vec::new();
+    write(store, None, from, password, None, &mut file).expect("writing to memory");
+    file
 }
 
-/// [`export`] with an explicit scrypt work factor (tests use a lower one so exporting takes
+/// Writes the configuration file of the store `store` to `to`, made on the box `from` and encrypted with
+/// `password`. With the directory `beside` it holds everything: what is in there of [`crate::backup`] too.
+/// `work` is how hard scrypt works, when not as the box's memory has it (tests use less, so that it takes
 /// milliseconds instead of a second).
-pub fn export_with_work_factor(store: &[u8], from: Option<&Origin>, password: &str, work_factor: u8) -> Vec<u8> {
+pub fn write(
+    store: &[u8],
+    beside: Option<&Path>,
+    from: Option<&Origin>,
+    password: &str,
+    work: Option<u8>,
+    to: impl Write,
+) -> io::Result<()> {
     let manifest = Manifest {
-        format: FORMAT,
+        format: if beside.is_some() { FORMAT } else { SETTINGS_ALONE },
         wrenway: env!("CARGO_PKG_VERSION").into(),
         schema: schema(store),
         from: from.cloned(),
     };
     let manifest = serde_json::to_vec_pretty(&manifest).expect("a manifest is JSON");
-    encrypt_with(&tar(&[(MANIFEST, &manifest), (STORE, store)]), password, work_factor)
-}
-
-/// A tar of `files`, by name, in that order.
-fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut tar = tar::Builder::new(Vec::new());
-    for (name, bytes) in files {
-        let mut header = tar::Header::new_ustar();
-        header.set_size(bytes.len() as u64);
-        header.set_mode(0o600);
-        // No time: the core reads none from its OS. The file's name says the day, by the HAL's clock.
-        header.set_mtime(0);
-        header.set_entry_type(tar::EntryType::Regular);
-        tar.append_data(&mut header, name, *bytes).expect("a tar in memory");
-    }
-    tar.into_inner().expect("a tar in memory")
-}
-
-/// `tar`, as an age file with `password` as its passphrase.
-#[cfg(test)]
-fn encrypt(tar: &[u8], password: &str) -> Vec<u8> {
-    encrypt_with(tar, password, work_factor(memory()))
-}
-
-fn encrypt_with(tar: &[u8], password: &str, work_factor: u8) -> Vec<u8> {
     let mut recipient = age::scrypt::Recipient::new(SecretString::from(password.to_owned()));
-    recipient.set_work_factor(work_factor);
+    recipient.set_work_factor(work.unwrap_or_else(|| work_factor(memory())));
     let encryptor = age::Encryptor::with_recipients(std::iter::once(&recipient as &dyn age::Recipient))
         .expect("one passphrase is a valid set of recipients");
-    let mut file = Vec::new();
-    let mut writer = encryptor.wrap_output(&mut file).expect("writing to memory");
-    writer.write_all(tar).and_then(|()| writer.finish()).expect("writing to memory");
-    file
+    let mut tar = tar::Builder::new(encryptor.wrap_output(to)?);
+    append(&mut tar, MANIFEST, manifest.len() as u64, manifest.as_slice())?;
+    append(&mut tar, STORE, store.len() as u64, store)?;
+    if let Some(dir) = beside {
+        for name in backup::all_in(dir) {
+            let file = std::fs::File::open(dir.join(&name))?;
+            append(&mut tar, &name, file.metadata()?.len(), file)?;
+        }
+    }
+    tar.into_inner()?.finish()?.flush()
 }
 
-/// The tar in the age file `file`, opened with `password`, unless that takes more than `most_work`.
-fn opened(file: &[u8], password: &str, most_work: u8) -> Result<Vec<u8>, Refused> {
+fn append(tar: &mut tar::Builder<impl Write>, name: &str, size: u64, bytes: impl Read) -> io::Result<()> {
+    let mut header = tar::Header::new_ustar();
+    header.set_size(size);
+    header.set_mode(0o600);
+    // No time: the core reads none from its OS. The file's name says the day, by the HAL's clock.
+    header.set_mtime(0);
+    header.set_entry_type(tar::EntryType::Regular);
+    tar.append_data(&mut header, name, bytes)
+}
+
+/// What is in the age file `file`, opened with `password`, unless that takes more than `most_work`.
+fn opened<R: BufRead>(file: R, password: &str, most_work: u8) -> Result<age::stream::StreamReader<R>, Refused> {
     let decryptor = age::Decryptor::new_buffered(file).map_err(|_| Refused::NotAConfiguration)?;
     if !decryptor.is_scrypt() {
         return Err(Refused::NotAConfiguration);
     }
     let mut identity = age::scrypt::Identity::new(SecretString::from(password.to_owned()));
     identity.set_max_work_factor(most_work);
-    let mut reader = decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)).map_err(|e| match e {
+    decryptor.decrypt(std::iter::once(&identity as &dyn age::Identity)).map_err(|e| match e {
         age::DecryptError::DecryptionFailed | age::DecryptError::KeyDecryptionFailed => Refused::WrongPassword,
         // More work than any file this Wrenway makes is no file of its own.
         age::DecryptError::ExcessiveWork { required, .. } if required <= MOST_WORK => Refused::TooHeavy,
         _ => Refused::NotAConfiguration,
-    })?;
-    let mut tar = Vec::new();
-    // The payload's MAC fails here when a byte of it was changed.
-    reader.read_to_end(&mut tar).map_err(|_| Refused::NotAConfiguration)?;
-    Ok(tar)
+    })
 }
 
-/// What the configuration file `file` holds, opened with `password`. Anything else in its tar, such
-/// as the certificate and key of a file made before files held none, is ignored.
+/// What the configuration file `file` holds, opened with `password`: the settings alone ([`read`]).
 pub fn import(file: &[u8], password: &str) -> Result<Imported, Refused> {
-    let tar = opened(file, password, work_factor(memory()))?;
+    read(file, password, None)
+}
+
+/// What the configuration file `file` holds, opened with `password`. What it holds beside the store
+/// ([`crate::backup`]) is unpacked into the directory `into`, when that is asked for; whatever happens, the
+/// caller deletes it. Anything else in its tar, such as the certificate and key of a file made before files
+/// held none, is ignored.
+pub fn read(file: impl Read, password: &str, into: Option<&Path>) -> Result<Imported, Refused> {
+    // The payload's MAC fails as it is read when a byte of it was changed.
+    let broken = |_: io::Error| Refused::NotAConfiguration;
+    let plain = opened(BufReader::new(file), password, work_factor(memory()))?;
 
     let mut manifest: Option<Manifest> = None;
     let mut store = None;
-    let mut archive = tar::Archive::new(tar.as_slice());
-    for entry in archive.entries().map_err(|_| Refused::NotAConfiguration)? {
-        let mut entry = entry.map_err(|_| Refused::NotAConfiguration)?;
-        let name = entry.path().map_err(|_| Refused::NotAConfiguration)?.to_string_lossy().into_owned();
+    let mut archive = tar::Archive::new(plain);
+    for entry in archive.entries().map_err(broken)? {
+        let mut entry = entry.map_err(broken)?;
+        let name = entry.path().map_err(broken)?.to_string_lossy().into_owned();
         // Only what it keeps is read: anything else is skipped unread, so it takes no memory.
-        if name != MANIFEST && name != STORE {
-            continue;
-        }
-        let mut bytes = Vec::new();
-        entry.read_to_end(&mut bytes).map_err(|_| Refused::NotAConfiguration)?;
-        match name.as_str() {
-            MANIFEST => manifest = Some(serde_json::from_slice(&bytes).map_err(|_| Refused::NotAConfiguration)?),
-            _ => store = Some(bytes),
+        match (name.as_str(), into) {
+            (MANIFEST | STORE, _) => {
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).map_err(broken)?;
+                if name == STORE {
+                    store = Some(bytes);
+                    continue;
+                }
+                let read: Manifest = serde_json::from_slice(&bytes).map_err(|_| Refused::NotAConfiguration)?;
+                if read.format > FORMAT {
+                    return Err(Refused::TooNew);
+                }
+                manifest = Some(read);
+            }
+            (name, Some(into)) if backup::is_one(name) => unpack(&mut entry, &into.join(name))?,
+            _ => {}
         }
     }
+    // To its end, past the tar's: a file cut short is told only there.
+    io::copy(&mut archive.into_inner(), &mut io::sink()).map_err(broken)?;
     let manifest = manifest.ok_or(Refused::NotAConfiguration)?;
-    if manifest.format > FORMAT {
-        return Err(Refused::TooNew);
-    }
-    let Some(store) = store else {
-        return Err(Refused::NotAConfiguration);
-    };
-    if !store.starts_with(SQLITE_MAGIC) {
-        return Err(Refused::NotAConfiguration);
-    }
+    let store = store.filter(|store| store.starts_with(SQLITE_MAGIC)).ok_or(Refused::NotAConfiguration)?;
     if schema(&store) > SCHEMA_VERSION {
         return Err(Refused::TooNew);
     }
     Ok(Imported { store, from: manifest.from })
+}
+
+/// Unpacks a file of [`crate::backup`] to `to`: a database of a newer Wrenway is refused.
+fn unpack(entry: &mut impl Read, to: &Path) -> Result<(), Refused> {
+    let wrote = |e: io::Error| match e.kind() {
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded => Refused::NoRoom,
+        _ => Refused::NotAConfiguration,
+    };
+    let mut file = std::fs::File::options().write(true).read(true).create_new(true).open(to).map_err(wrote)?;
+    io::copy(entry, &mut file).map_err(wrote)?;
+    let Some(known) = to.file_name().and_then(|name| backup::schema(name.to_str()?)) else { return Ok(()) };
+    let mut head = [0; 64];
+    file.rewind().and_then(|()| file.read_exact(&mut head)).map_err(|_| Refused::NotAConfiguration)?;
+    match head.starts_with(SQLITE_MAGIC) {
+        false => Err(Refused::NotAConfiguration),
+        true if schema(&head) > known => Err(Refused::TooNew),
+        true => Ok(()),
+    }
 }
 
 /// What every SQLite database file starts with.
@@ -255,11 +295,13 @@ fn schema(store: &[u8]) -> usize {
 }
 
 /// The configuration file's name, for the day it is made: `wrenway-configuration-2030-01-07.age`, or
-/// without a day when nobody can tell it (no HAL has said the time since the core started).
-pub fn file_name(day: Option<jiff::civil::Date>) -> String {
+/// `wrenway-everything-2030-01-07.age` with `everything`, and without a day when nobody can tell it (no HAL
+/// has said the time since the core started).
+pub fn file_name(everything: bool, day: Option<jiff::civil::Date>) -> String {
+    let what = if everything { "everything" } else { "configuration" };
     match day {
-        Some(day) => format!("wrenway-configuration-{day}.age"),
-        None => "wrenway-configuration.age".into(),
+        Some(day) => format!("wrenway-{what}-{day}.age"),
+        None => format!("wrenway-{what}.age"),
     }
 }
 
@@ -332,8 +374,8 @@ mod tests {
         heavy.set_work_factor(15);
         let file = age::encrypt(&heavy, b"any").unwrap();
 
-        assert_eq!(opened(&file, PASSWORD, 14), Err(Refused::TooHeavy));
-        assert_eq!(opened(&file, PASSWORD, 15), Ok(b"any".to_vec()));
+        assert_eq!(opened(file.as_slice(), PASSWORD, 14).err(), Some(Refused::TooHeavy));
+        assert!(opened(file.as_slice(), PASSWORD, 15).is_ok());
     }
 
     #[test]
@@ -406,18 +448,62 @@ mod tests {
             "box": { "id": "5133a5f1b7e04c9e8d6f2a0c3b4e5d61", "model": "Simulated box", "ports": [1, 2, 3, 4] }
         });
         let manifest = serde_json::to_vec_pretty(&manifest).unwrap();
-        let older = encrypt(
-            &tar(&[
-                ("manifest.json", &manifest),
-                ("store.sqlite", &store),
-                ("certificate.pem", &read(certificate::CERTIFICATE_FILE)),
-                ("private-key.pem", &read(certificate::PRIVATE_KEY_FILE)),
-            ]),
-            PASSWORD,
-        );
+        let mut identity = age::scrypt::Recipient::new(SecretString::from(PASSWORD.to_owned()));
+        identity.set_work_factor(10);
+        let mut tar = tar::Builder::new(Vec::new());
+        for (name, bytes) in [
+            (MANIFEST, &manifest),
+            (STORE, &store),
+            ("certificate.pem", &read(certificate::CERTIFICATE_FILE)),
+            ("private-key.pem", &read(certificate::PRIVATE_KEY_FILE)),
+        ] {
+            append(&mut tar, name, bytes.len() as u64, bytes.as_slice()).unwrap();
+        }
+        let older = age::encrypt(&identity, &tar.into_inner().unwrap()).unwrap();
         assert_eq!(files_in(&older).len(), 4, "the fixture holds the certificate and key");
 
         assert_eq!(import(&older, PASSWORD), Ok(Imported { store, from: Some(box_a()) }));
+    }
+
+    /// A file with everything of a directory with `files`.
+    fn everything(files: &[(&str, &[u8])]) -> Vec<u8> {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, bytes) in files {
+            std::fs::write(dir.path().join(name), bytes).unwrap();
+        }
+        let mut file = Vec::new();
+        write(&store(), Some(dir.path()), None, PASSWORD, Some(10), &mut file).unwrap();
+        file
+    }
+
+    #[test]
+    fn a_file_with_everything_gives_back_each_file_beside_the_store_when_asked_and_opens_without() {
+        let traffic = store();
+        let file = everything(&[
+            ("traffic.sqlite", &with_schema(traffic.clone(), 1)),
+            ("plugin-data-example.tar", b"its sign-in"),
+            ("private-key.pem", b"never"),
+        ]);
+        let names: Vec<String> = files_in(&file).into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names, [MANIFEST, STORE, "plugin-data-example.tar", "traffic.sqlite"]);
+
+        let into = tempfile::tempdir().unwrap();
+        let read_back = read(file.as_slice(), PASSWORD, Some(into.path())).unwrap();
+
+        assert_eq!(Ok(read_back), import(&file, PASSWORD));
+        assert_eq!(backup::all_in(into.path()), ["plugin-data-example.tar", "traffic.sqlite"]);
+        assert_eq!(std::fs::read(into.path().join("plugin-data-example.tar")).unwrap(), b"its sign-in");
+        assert_eq!(std::fs::read(into.path().join("traffic.sqlite")).unwrap(), with_schema(traffic, 1));
+    }
+
+    #[test]
+    fn a_file_with_everything_is_refused_whole_for_a_database_that_is_newer_or_none() {
+        let refused = |bytes: &[u8]| {
+            let into = tempfile::tempdir().unwrap();
+            read(everything(&[("traffic.sqlite", bytes)]).as_slice(), PASSWORD, Some(into.path())).unwrap_err()
+        };
+        assert_eq!(refused(&with_schema(store(), 99)), Refused::TooNew);
+        assert_eq!(refused(b"no database"), Refused::NotAConfiguration);
     }
 
     #[test]
@@ -448,6 +534,8 @@ mod tests {
 
     #[test]
     fn its_name_says_the_day() {
-        assert_eq!(file_name(Some(jiff::civil::date(2030, 1, 7))), "wrenway-configuration-2030-01-07.age");
+        let day = Some(jiff::civil::date(2030, 1, 7));
+        assert_eq!(file_name(false, day), "wrenway-configuration-2030-01-07.age");
+        assert_eq!(file_name(true, day), "wrenway-everything-2030-01-07.age");
     }
 }

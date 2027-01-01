@@ -23,7 +23,7 @@ fn id() -> PluginId {
     "example".parse().unwrap()
 }
 
-fn up_to(version: &str) -> Listing {
+pub(crate) fn up_to(version: &str) -> Listing {
     Listing::UpTo(version.into())
 }
 
@@ -50,7 +50,7 @@ async fn at(core: &TestCore, stage: &str) -> Value {
 }
 
 /// The example, once `version` runs and says how it is.
-async fn runs(core: &TestCore, version: &str) -> Value {
+pub(crate) async fn runs(core: &TestCore, version: &str) -> Value {
     let running = |p: &Value| p["status"]["stage"] == "running" && p["status"]["version"] == version;
     core.get_until(EXAMPLE, running).await["status"].clone()
 }
@@ -60,7 +60,7 @@ fn code(answer: (u16, Value)) -> (u16, String) {
 }
 
 /// The owner confirms every change pending, which closes the window.
-async fn confirms(core: &TestCore) {
+pub(crate) async fn confirms(core: &TestCore) {
     let (status, window) = core.get("/api/v1/changesets/pending").await;
     assert_eq!(status, 200, "a window is open: {window}");
     let last = &window["status"]["revisions"].as_array().unwrap().last().unwrap()["id"];

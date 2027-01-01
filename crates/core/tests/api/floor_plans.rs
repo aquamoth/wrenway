@@ -25,7 +25,7 @@ async fn upload(client: &Client, bytes: Vec<u8>) -> (u16, Value) {
 }
 
 /// A plan with an image uploaded for it, and the router placed on it.
-async fn arranged(core: &TestCore) -> Value {
+pub(crate) async fn arranged(core: &TestCore) -> Value {
     let (status, image) = upload(&core.client, png(300, 200)).await;
     assert_eq!((status, &image["width"], &image["height"]), (201, &json!(300), &json!(200)));
     json!({

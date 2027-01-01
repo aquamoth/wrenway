@@ -15,7 +15,7 @@ mod tally;
 #[cfg(test)]
 mod tests;
 
-pub use file::{Clock, FILE, Line, UNREADABLE, files};
+pub use file::{Clock, FILE, Line, SCHEMA_VERSION, UNREADABLE, files};
 pub use tally::{Carried, Tally, Whose};
 
 use crate::state::{DeviceId, GroupId, InfrastructureId};

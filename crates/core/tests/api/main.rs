@@ -8,6 +8,7 @@ mod adoption;
 mod anomalies;
 mod anti_forgery;
 mod approval;
+mod backup;
 mod changesets;
 mod configuration;
 mod deadline;

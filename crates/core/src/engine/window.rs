@@ -114,6 +114,10 @@ impl Engine {
         self.ready_for_probe(&conn, window.status.reverts_to)?;
         self.store().close_window()?;
         self.announce(Changed::ConfirmWindow(None));
+        if self.files.get().is_some_and(snapshot::holds) {
+            tracing::warn!("the restore is confirmed: the core starts again on all that it brought");
+            self.restore.send_replace(true);
+        }
         // The alarm no longer needs to wake the core for the deadline.
         hand_over_saved(&mut conn, self.handing()?).await;
         Ok(())
@@ -167,6 +171,13 @@ impl Engine {
     /// revert, its notice, the window gone, and every item it changed. The caller hands the HAL what
     /// follows.
     pub(super) fn revert(&self, at: jiff::Timestamp, why: Unconfirmed) -> Result<Vec<Changed>, Error> {
+        // First: what is held once no window is open was confirmed ([`snapshot::put_held_in_place`]).
+        if self.store().window()?.is_some()
+            && let Some(files) = self.files.get()
+        {
+            snapshot::let_go(files)
+                .map_err(|e| StoreError::new(format!("what the restore brought couldn't be removed: {e}")))?;
+        }
         if let Some(window) = self.confirm_window()?
             && window.status.reverts_to == RevisionId(0)
         {
