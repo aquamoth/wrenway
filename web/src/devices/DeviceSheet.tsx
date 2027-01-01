@@ -192,18 +192,19 @@ const SEPARATION = { strong: 'Strong', weak: 'Weak', unknown: '—' }
 /** Where the device joins the network: its attachment point; in several places at once (#256), each on a line of its own with its separation there. */
 function connectedTo(device: Device, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
   const places = device.status.attachment_points
-  if (places.length < 2) return attachment(device.status.attachment_point, infrastructure, follow)
-  return places.map(({ at, separation }) => (
+  if (places.length < 2) return attachment(device.status.attachment_point, infrastructure, places[0]?.unknown, follow)
+  return places.map(({ at, separation, unknown }) => (
     <span key={`${at.item}:${at.port ?? ''}`} className="block truncate">
-      {attachment(at, infrastructure, follow)} · {SEPARATION[separation]}
+      {attachment(at, infrastructure, unknown, follow)} · {SEPARATION[separation]}
     </span>
   ))
 }
 
-/** One place the device joins the network, in words: an item's port, an access point's Wi-Fi or the router's own, or behind an item whose port can't be told; the item follows the cable to it, arriving on that port. */
-function attachment(point: Schemas['ItemPort'] | null | undefined, infrastructure: Infrastructure[], follow?: Follow): ReactNode {
+/** One place the device joins the network, in words: an item's port, an access point's Wi-Fi or the router's own, or behind an item whose port can't be told; "Unknown" where the appliance only puts it at the item since it can't tell where it is (`unknown`); the item follows the cable to it, arriving on that port. */
+function attachment(point: Schemas['ItemPort'] | null | undefined, infrastructure: Infrastructure[], unknown?: boolean, follow?: Follow): ReactNode {
   if (!point) return '—'
   const item = infrastructure.find((i) => i.id === point.item)
+  if (unknown && !point.port) return 'Unknown'
   const name = (
     <FollowLink to={{ kind: 'item', id: point.item, port: point.port ?? undefined }} follow={follow}>
       {item?.spec.name ?? point.item}

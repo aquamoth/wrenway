@@ -90,8 +90,11 @@ impl Hearing {
     /// Which interface is which port, which are the box's own Wi-Fi, and the box's own hardware
     /// addresses, by the `links` listed now. `radio` names the interfaces of the box's own radio
     /// ([`crate::interfaces::radio`]): one in the LAN bridge serves a Wi-Fi. A frame comes in on the
-    /// link a port is on before it comes in on the port, so that link is the port too.
-    pub fn links(&mut self, ports: &[Port], radio: &BTreeSet<String>, links: &[ip::Link]) {
+    /// link a port is on before it comes in on the port, so that link is the port too. Gives whether
+    /// any of it changed, and with it the filter: it drops someone heard already who comes in on an
+    /// interface that is no place, so a Wi-Fi that started since is heard only once it is listed.
+    pub fn links(&mut self, ports: &[Port], radio: &BTreeSet<String>, links: &[ip::Link]) -> bool {
+        let before = (self.places.clone(), self.own.clone());
         let on_top =
             |l: &ip::Link| links.iter().find(|upper| upper.on.as_ref() == Some(&l.name)).map(|upper| &upper.name);
         let is = |p: &Port, l: &ip::Link| p.interface.as_ref().is_some_and(|i| *i == l.name || Some(i) == on_top(l));
@@ -102,6 +105,7 @@ impl Hearing {
         self.places = links.iter().filter_map(|l| Some((l.index, place(l)?))).collect();
         self.own = links.iter().filter_map(|l| l.hardware_address.as_deref()?.parse().ok()).collect();
         self.box_address(links);
+        before != (self.places.clone(), self.own.clone())
     }
 
     /// The box's own hardware address on the LAN, by the `links` listed now: the LAN bridge's, which
@@ -540,6 +544,29 @@ mod tests {
 
         assert_eq!(hearing.frame(index("wp3"), hw("02:00:00:00:01:21")), Frame::Moved, "and onto a cable");
         assert_eq!(hearing.report().addresses, [HeardAddress::on_port("02:00:00:00:01:21", 3)]);
+    }
+
+    #[test]
+    fn someone_heard_on_a_port_is_heard_on_the_boxs_wifi_that_started_since_once_the_links_are_listed_again() {
+        // The box starts, and hears a phone through an access point on port 2; then its own Wi-Fi starts,
+        // and the phone joins that one.
+        let (_, links) = with_a_radio();
+        let wlan0 = links.iter().find(|l| l.name == "wlan0").unwrap().index;
+        let mut hearing = listed();
+        hearing.frame(index("wp2"), hw("02:00:00:00:01:21"));
+        let on_the_wifi = || {
+            let (pkttype, _, bytes) = frame("02:00:00:00:01:21", false);
+            (pkttype, wlan0, bytes)
+        };
+        assert_eq!(run(&hearing.filter(), on_the_wifi()), 0, "no place the HAL knows of");
+
+        let radios: BTreeSet<String> = ["wlan0".to_string()].into();
+        assert!(hearing.links(&ports(), &radios, &links), "the filter changes");
+        assert!(!hearing.links(&ports(), &radios, &links), "and only then");
+
+        assert_eq!(run(&hearing.filter(), on_the_wifi()), 14);
+        assert_eq!(hearing.frame(wlan0, hw("02:00:00:00:01:21")), Frame::Moved);
+        assert_eq!(hearing.report().addresses, [HeardAddress::on_wifi("02:00:00:00:01:21")]);
     }
 
     #[test]

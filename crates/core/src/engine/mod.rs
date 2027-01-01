@@ -954,7 +954,11 @@ impl Shown {
         };
         let firmware = readings.items.iter().filter_map(firmware).collect();
         crate::device_firmware::annotate(&mut items, state, adoptions, catalog, &firmware);
-        let mut devices = derive::devices(state, seen, online, &wiring, handed, now);
+        // The plan, the adoption and the firmware go by the wiring; what clients see of who is where also has
+        // the switches gone silent where they were.
+        let drawn = derive::drawn_wiring(state, seen, infrastructure, ports, readings, catalog);
+        derive::redraw(&mut items, state, infrastructure, &reachable, &drawn);
+        let mut devices = derive::devices(state, seen, online, &drawn, handed, now);
         // Another DHCP server on the LAN (#318), or on a VLAN the appliance uses (#319), before
         // Activate carries the warning itself.
         let on_vlans = derive::servers_on_vlans(state, ports).into_iter().map(|s| s.hardware_address);
@@ -982,7 +986,7 @@ impl Shown {
             device.status.old_ip = on_an_old_ip(device);
         }
         let speed_tests = derive::speed_tests(state, ports, &items, &wiring, catalog, speed);
-        let (links, anomalies) = (derive::links(&wiring), derive::anomalies(&plan));
+        let (links, anomalies) = (derive::links(&drawn), derive::anomalies(&plan));
         let reserved_addresses = derive::reserved_addresses(state, seen);
         Shown { devices, infrastructure: items, links, anomalies, speed_tests, reserved_addresses }
     }

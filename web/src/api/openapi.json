@@ -5893,7 +5893,8 @@
         "description": "One place a device is on the network now (#256), and how it is there.",
         "required": [
           "at",
-          "separation"
+          "separation",
+          "unknown"
         ],
         "properties": {
           "at": {
@@ -5921,6 +5922,10 @@
             "format": "int32",
             "description": "Its Wi-Fi signal there, in dBm, while it is online, where the access point tells.",
             "example": -62
+          },
+          "unknown": {
+            "type": "boolean",
+            "description": "Whether the appliance can't tell where it is: `at` is then only the switch or access point its port\nof the appliance leads to first, and the device isn't on that one's Wi-Fi as far as anyone knows."
           }
         }
       },
