@@ -902,6 +902,31 @@ test('the router’s port panel shows each of its own ports’ traffic while it 
   await expect(ports.getByRole('button', { name: 'Port 3' }).locator('[data-traffic]')).toHaveAttribute('data-traffic', 'idle')
 })
 
+test('the router’s port panel has a port’s link lamp dark with its cable out, the Internet’s too, and says so', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await testbed.sim('speed', '1', '1000', '--can', '1000')
+  await testbed.activate()
+  await testbed.sim('lease', DESKTOP, '--hostname', 'desktop', '--port', '2')
+  await testbed.sim('speed', '2', '1000', '--can', '1000')
+  const page = await networkTab(testbed)
+  await item(page, 'Router').getByRole('button', { name: 'Router', exact: true }).click()
+  const ports = page.getByRole('dialog', { name: 'Router' }).getByRole('region', { name: 'Ports' })
+  const lamp = (port: number) => ports.getByRole('button', { name: `Port ${port}` }).locator('[data-link]')
+  await expect(lamp(1)).toHaveAttribute('data-link', 'up')
+  await expect(lamp(2)).toHaveAttribute('data-link', 'up')
+
+  // Both cables are pulled: the NIC tells that no link is left, and the desktop is only missed later.
+  await testbed.sim('unplug', '1')
+  await testbed.sim('speed', '1', '--can', '1000')
+  await testbed.sim('speed', '2', '--can', '1000')
+  await expect(lamp(1)).toHaveAttribute('data-link', 'down')
+  await expect(lamp(2)).toHaveAttribute('data-link', 'down')
+  await expect(ports.getByText('Port 1 · Internet · Not connected')).toBeVisible()
+  await ports.getByRole('button', { name: 'Port 2' }).click()
+  await expect(ports.getByText('Port 2 · desktop · Not connected')).toBeVisible()
+})
+
 test('a device on the box’s own Wi-Fi hangs off the router on a Wi-Fi line, its sheet says so, and moved to another group it is made to join again (#275)', async ({ testbed }) => {
   // A bare board: one port with the modem in it, and a radio of its own, with the phone and the
   // tablet on its Wi-Fi.

@@ -49,6 +49,17 @@ export function adoptedCheckFailed(item: Infrastructure): boolean {
 
 export type SetupLine = { tone: 'plain' | 'good' | 'busy' | 'bad'; text: string }
 
+/** Where it stands, in a list: what it waits for or what went wrong, else whether it is there. */
+export function rowLine(item: Infrastructure): SetupLine {
+  const stage = item.spec.kind === 'appliance' ? undefined : stageOf(item)
+  if (stage === 'black_hole') return { tone: 'plain', text: 'Black hole' }
+  if (stage === 'untrusted') return { tone: 'plain', text: 'Not trusted yet' }
+  if (!item.status.online) return { tone: 'plain', text: 'Offline' }
+  const setup = stage && setupLine(item)
+  if (setup && (setup.tone === 'busy' || setup.tone === 'bad' || stage === 'offered' || stage === 'waiting')) return setup
+  return { tone: 'good', text: 'Online' }
+}
+
 /** How it is set up, in a word or two: the one row of its details that says so, always there. */
 export function setupLine(item: Infrastructure): SetupLine {
   switch (stageOf(item)) {
