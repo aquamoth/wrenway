@@ -84,7 +84,7 @@ test('a phone measures the Wi-Fi place by place, and each access point it heard 
   await page.mouse.click(middle.x - 70, middle.y)
   const measuring = screenOf(page)
   await expect(measuring.getByRole('status')).toHaveText('Hold still.')
-  await expect(measuring.getByRole('timer')).toHaveText(/^(4[0-5]|3\d)$/)
+  await expect(measuring.getByRole('timer')).toHaveText(/^(30|2\d)$/)
   await finish(page)
   const row = (name: string) => card.getByRole('listitem').filter({ hasText: name })
   await expect(row('Router 00:42')).toContainText('5 GHz · −48 dBm')

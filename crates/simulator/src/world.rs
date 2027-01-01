@@ -2492,7 +2492,6 @@ fn phones_of(inner: &Inner, item: &str) -> BTreeMap<String, wrenway_fakes::openw
                 radio: usize::from(best.is_none_or(|(_, five)| five)),
                 signal_dbm: signal_dbm.unwrap_or(SIGNAL_DBM),
                 hears: hears.map(|hears| hears.iter().map(|(radio, dbm)| (bssid(radio), *dbm)).collect()),
-                scans_to_join: false,
             };
             (address.clone(), phone)
         })

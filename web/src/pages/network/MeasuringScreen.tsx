@@ -8,7 +8,7 @@ import { createPortal } from 'react-dom'
 import { useBackCloses } from '../../ui/back'
 
 /** The longest a place takes, in seconds, as the appliance has it (`TELLS_LATE` in crates/core/src/measuring.rs). */
-const LONGEST = 45
+const LONGEST = 30
 const RADIUS = 52
 const LENGTH = 2 * Math.PI * RADIUS
 

@@ -91,11 +91,9 @@ pub struct Phone {
     pub radio: usize,
     /// The signal it is heard at there.
     pub signal_dbm: i32,
-    /// What it answers when it is asked which radios it hears: each by its BSSID, with its signal, as
-    /// heard just now. `None` when it doesn't answer, as a dozing phone.
+    /// What it hears when it is asked to look on their channel: each radio by its BSSID, with its signal.
+    /// It never scans by itself. `None` when it doesn't answer, as a dozing phone.
     pub hears: Option<Vec<(String, i32)>>,
-    /// Whether it heard them when it last joined instead, as a phone that hardly ever scans.
-    pub scans_to_join: bool,
 }
 
 /// Its UCI configs: each config's sections, by name, in order.
@@ -153,8 +151,6 @@ struct Inner {
     /// The hardware address its radios' BSSIDs are made from, and who is on its Wi-Fi.
     radio_address: String,
     phones: BTreeMap<String, Phone>,
-    /// When a device was sent off its Wi-Fi last, to scan: it joined again at once.
-    sent_off: BTreeMap<String, tokio::time::Instant>,
     /// Its release and revision, as its board tells them.
     version: (String, String),
     /// The image put on it, until it is installed or it starts again.
@@ -177,7 +173,7 @@ impl std::fmt::Debug for OpenWrt {
 }
 
 /// When the first of them was asked what a device hears: their clocks start there.
-static STARTED: std::sync::LazyLock<tokio::time::Instant> = std::sync::LazyLock::new(tokio::time::Instant::now);
+static STARTED: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
 
 /// The BSSID of the radio on 5 GHz (`five`), or on 2.4 GHz, of the one whose radios are made from
 /// `hardware_address` ([`OpenWrt::radios_from`]).
@@ -252,7 +248,6 @@ impl OpenWrt {
                 learned: BTreeMap::new(),
                 radio_address: "02:00:00:00:00:31".into(),
                 phones: BTreeMap::new(),
-                sent_off: BTreeMap::new(),
                 version: (VERSION.into(), REVISION.into()),
                 uploaded: None,
                 restart_takes: Duration::from_millis(300),
@@ -1125,29 +1120,33 @@ impl Inner {
 
     /// What the router's Wi-Fi measurement tells of the device `address`: nothing where radio
     /// measurement is off, or it isn't on its Wi-Fi.
-    fn hears(&mut self, asked: &str) -> String {
-        let (address, send_off) = asked.split_once(' ').map_or((asked, false), |(address, _)| (address, true));
-        let since_start = |at: tokio::time::Instant| at.duration_since(*STARTED).as_secs_f64() + 1.0;
-        let up = since_start(tokio::time::Instant::now());
+    fn hears(&self, asked: &str) -> String {
+        let (address, questions) = asked.split_once(' ').unwrap_or((asked, ""));
+        let up = Instant::now().duration_since(*STARTED).as_secs_f64() + 1.0;
         let done = format!("done {up:.2}\n");
         let network = format!("default_radio{}", self.phones.get(address).map_or(0, |phone| phone.radio));
         let wireless = self.running.get("wireless").into_iter().flatten();
         let measures = wireless.clone().any(|(n, s)| *n == network && s.options.get("ieee80211k") == Some(&json!("1")));
         let Some(phone) = self.phones.get(address).filter(|_| measures) else { return done };
         let on = bssid(&self.radio_address, phone.radio == 1);
-        if send_off {
-            let sent_off = format!("on {on} {} 1\noff\n{done}", phone.signal_dbm);
-            self.log.push(format!("hostapd.radio{}-ap0 del_client {address} ban 0", phone.radio));
-            self.sent_off.insert(address.into(), tokio::time::Instant::now());
-            return sent_off;
-        }
-        let scanned =
-            if phone.scans_to_join { self.sent_off.get(address).copied().map_or(1.0, since_start) } else { up };
-        let mut told = format!("on {on} {0} 1\non {on} {0} 2\n", phone.signal_dbm);
-        for (bssid, signal_dbm) in phone.hears.iter().flatten() {
-            let report = json!({ "beacon-report": { "address": address, "bssid": bssid, "rep-mode": 0,
-                "rcpi": (signal_dbm + 110) * 2, "start-time": (scanned * 1e6) as u64, "report": "" } });
-            told += &format!("told {up:.2} {report}\n");
+        let times = 1..=questions.split(' ').count();
+        let mut told: String = times.map(|n| format!("on {on} {} {n}\n", phone.signal_dbm)).collect();
+        let Some(hears) = &phone.hears else { return told + &done };
+        for question in questions.split(' ') {
+            // As the phone tried does, whatever it is asked.
+            let refused = json!({ "beacon-report": { "address": address, "rep-mode": 4, "rcpi": 0 } });
+            told += &format!("told {up:.2} {refused}\n");
+            // The channels its radios are on ([`Inner::radios`]), and those of every other one.
+            let radios = match question {
+                "1:81:6:50" => "06:",
+                "1:115:36:50" => "0a:",
+                _ => continue,
+            };
+            for (bssid, signal_dbm) in hears.iter().filter(|(bssid, _)| bssid.starts_with(radios)) {
+                let report = json!({ "beacon-report": { "address": address, "bssid": bssid, "rep-mode": 0,
+                    "rcpi": (signal_dbm + 110) * 2, "start-time": (up * 1e6) as u64, "report": "" } });
+                told += &format!("told {up:.2} {report}\n");
+            }
         }
         told + &done
     }

@@ -1,24 +1,24 @@
 //! What an adopted OpenWrt access point and a device on its Wi-Fi hear of each other (#421), over
 //! 802.11k: hostapd asks the device for a beacon report, and tells the answers to those who subscribe to
 //! it on ubus. Root's session over HTTPS may do neither, so both are done as the forwarding table is
-//! read, by a command kept in `luci` ([`crate::table`]), with the device's hardware address as its
-//! argument.
+//! read, by a command kept in `luci` ([`crate::table`]), with the device's hardware address and the
+//! questions as its arguments.
 //!
-//! - **What is asked for** is the device's beacon table (mode 2): what it heard at its own last scan, on
-//!   every band. The phone tried refused to look or to listen when asked to. So an answer may be old,
-//!   and carries the start of the beacon as it was heard, whose timestamp tells an old one from a new.
-//! - **It is asked twice,** a second apart. A phone that dozes doesn't answer, and the first question
-//!   may go out before the subscription is in place.
-//! - **Sent off, it scans** (#522): a phone scans by itself every half minute at best, and in many homes far
-//!   less often, but it has to before it joins again. The reason it is given is 3, "leaving": for 4, 6 and 7
-//!   `wpa_supplicant` goes straight back unscanned.
+//! - **Asked about a channel** (mode 1), the device goes there, looks for this Wi-Fi, and tells what it heard
+//!   within a fraction of a second. On a channel radar may be on it may only listen (mode 0), which takes as
+//!   long as from one beacon to the next.
+//! - **Asked for its last scan** (mode 2) it tells its beacon table, which may be old. Every answer carries the
+//!   start of the beacon as it was heard, whose timestamp tells an old one from a new.
+//! - **One question a second.** The phone tried refuses those that come while it is at one.
+//! - **A phone that dozes** misses the question, and those after it wait some 20 seconds: who asks keeps it
+//!   awake.
 //! - **Radio measurement** is on in the radios' settings ([`crate::wifi`]), and OpenWrt's own
 //!   `wpad-basic-mbedtls` has it.
 
 use std::net::Ipv4Addr;
 
 use serde_json::{Value, json};
-use wrenway_adoption::{Band, Failure, Heard, Hearing, Radio, Reach, Told};
+use wrenway_adoption::{Band, Failure, Heard, Hearing, Question, Radio, Reach, Told};
 
 use crate::{
     OpenWrt,
@@ -26,27 +26,26 @@ use crate::{
     ubus::Ubus,
 };
 
-/// The question. For each radio the device (`$1`) is on, it tells `on <bssid> <signal> <packets>` twice,
-/// the packets those received from it so far, `told <uptime> <notification>` for each answer, and last
-/// `done <uptime>`. With a second argument the device is sent off each of them instead, and `off` told once
-/// each. LuCI's own rules leave what is between single quotes as it is.
+/// Asks the device `$1` the questions after it ([`asked`]). For each radio it is on, it tells
+/// `on <bssid> <signal> <packets>` with each question, the packets those received from it so far,
+/// `told <uptime> <notification>` for each answer, and last `done <uptime>`. LuCI's own rules leave what is
+/// between single quotes as it is.
 pub const ASK: Command = Command {
     section: "wrenway_hearing",
     name: "Wi-Fi measurement (Wrenway)",
     line: concat!(
         "sh -c '. /usr/share/libubox/jshn.sh; ",
-        r#"look() { ubus call $o get_clients | jsonfilter -e "@.clients[\"$1\"].signal" -e "@.clients[\"$1\"].packets.rx"; }; "#,
-        r#"for o in $(ubus list "hostapd.*"); do [ "$(look $1)" ] || continue; "#,
-        "s=$(ubus call $o get_status); json_init; json_add_string addr $1; ",
-        r#"if [ "$2" ]; then echo on $(echo "$s" | jsonfilter -e @.bssid) $(look $1); "#,
-        "json_add_int reason 3; json_add_boolean deauth 1; json_add_int ban_time 0; ",
-        r#"ubus call $o del_client "$(json_dump)" >&2; echo off; continue; fi; "#,
-        r#"json_add_string ssid "$(echo "$s" | jsonfilter -e @.ssid)"; "#,
-        "json_add_int mode 2; json_add_int op_class 81; json_add_int channel 1; json_add_int duration 0; ",
-        "ubus -S -t 2 subscribe $o | while read -r l; do case $l in *beacon-report*$1*) ",
+        "a=$1; shift; ",
+        r#"look() { ubus call $o get_clients | jsonfilter -e "@.clients[\"$a\"].signal" -e "@.clients[\"$a\"].packets.rx"; }; "#,
+        r#"for o in $(ubus list "hostapd.*"); do [ "$(look)" ] || continue; "#,
+        "s=$(ubus call $o get_status); ",
+        "ubus -S -t $(($# + 1)) subscribe $o | while read -r l; do case $l in *beacon-report*$a*) ",
         r#"read -r u _ </proc/uptime; echo "told $u $l";; esac; done & "#,
-        r#"for i in 1 2; do echo on $(echo "$s" | jsonfilter -e @.bssid) $(look $1); "#,
-        r#"ubus call $o rrm_beacon_req "$(json_dump)" >&2; sleep 1; done; wait; done; "#,
+        r#"for q; do echo on $(echo "$s" | jsonfilter -e @.bssid) $(look); "#,
+        "echo $q | { IFS=: read -r m c n d; json_init; json_add_string addr $a; ",
+        r#"json_add_string ssid "$(echo "$s" | jsonfilter -e @.ssid)"; "#,
+        "json_add_int mode $m; json_add_int op_class $c; json_add_int channel $n; json_add_int duration $d; ",
+        r#"ubus call $o rrm_beacon_req "$(json_dump)" >&2; }; sleep 1; done; wait; done; "#,
         "read -r u _ </proc/uptime; echo done $u' sh"
     ),
     what: "its Wi-Fi measurement",
@@ -73,12 +72,13 @@ impl Hearing for Asking {
         &self.radios
     }
 
-    async fn hears(&mut self, hardware_address: &str, scan: bool) -> Result<Option<Heard>, Failure> {
+    async fn hears(&mut self, hardware_address: &str, questions: &[Question]) -> Result<Option<Heard>, Failure> {
         let address = hardware_address.to_ascii_lowercase();
         if address.split(':').count() != 6 || !address.bytes().all(|b| b.is_ascii_hexdigit() || b == b':') {
             return Err(Failure::new(format!("{address:?} is no hardware address")));
         }
-        let told = self.luci.run(&ASK, &if scan { format!("{address} off") } else { address }).await?;
+        let arguments: Vec<String> = [address].into_iter().chain(questions.iter().map(asked)).collect();
+        let told = self.luci.run(&ASK, &arguments.join(" ")).await?;
         if !told.lines().any(|line| line.starts_with("done ")) {
             return Err(Failure::new("its Wi-Fi measurement didn't finish"));
         }
@@ -86,7 +86,24 @@ impl Hearing for Asking {
     }
 }
 
-/// Its radios that serve a network, with the band each is set to.
+/// A question as [`ASK`] takes it: `mode:operating class:channel:duration`, the duration in units of 1024 µs.
+fn asked(question: &Question) -> String {
+    let Question::Channel(band, channel) = question else { return "2:81:1:0".into() };
+    let radar = *band == Band::Five && (52..=144).contains(channel);
+    let class = match (band, channel) {
+        (Band::Two, 14) => 82,
+        (Band::Two, _) => 81,
+        (Band::Five, ..=48) => 115,
+        (Band::Five, ..=64) => 118,
+        (Band::Five, ..=144) => 121,
+        (Band::Five, ..=161) => 124,
+        (Band::Five, _) => 125,
+        (Band::Six, _) => 131,
+    };
+    if radar { format!("0:{class}:{channel}:100") } else { format!("1:{class}:{channel}:50") }
+}
+
+/// Its radios that serve a network, with the band and the channel each is on.
 async fn radios(ubus: &mut Ubus, at: Ipv4Addr) -> Result<Vec<Radio>, Failure> {
     let status = ubus
         .call(at, "luci-rpc", "getWirelessDevices", json!({}))
@@ -103,7 +120,8 @@ fn serving(status: &Value) -> Vec<Radio> {
         .filter_map(|interface| {
             let bssid = interface["iwinfo"]["bssid"].as_str()?.to_ascii_lowercase();
             let band = Band::of_mhz(interface["iwinfo"]["frequency"].as_u64()?)?;
-            (interface["config"]["mode"] == "ap").then_some(Radio { bssid, band })
+            let channel = u8::try_from(interface["iwinfo"]["channel"].as_u64()?).ok()?;
+            (interface["config"]["mode"] == "ap").then_some(Radio { bssid, band, channel })
         })
         .collect()
 }
@@ -126,8 +144,8 @@ fn heard(told: &str) -> Option<Heard> {
                         on: bssid,
                         signal_dbm: Vec::new(),
                         active: false,
+                        answered: false,
                         told: Vec::new(),
-                        sent_off: false,
                     });
                 }
                 let radio = radios.last_mut()?;
@@ -137,10 +155,9 @@ fn heard(told: &str) -> Option<Heard> {
                 radio.active |= now.zip(packets).is_some_and(|(now, before)| now > before);
                 packets = now;
             }
-            Some("off") => radios.last_mut()?.sent_off = true,
             Some("told") => {
                 let Some(radio) = radios.last_mut() else { continue };
-                radio.active = true;
+                (radio.active, radio.answered) = (true, true);
                 let Some((uptime, report)) = line.strip_prefix("told ").and_then(|told| told.split_once(' ')) else {
                     continue;
                 };
@@ -152,9 +169,7 @@ fn heard(told: &str) -> Option<Heard> {
             _ => {}
         }
     }
-    radios.into_iter().max_by_key(|radio| {
-        (!radio.told.is_empty(), radio.sent_off, radio.active, radio.signal_dbm.iter().max().copied())
-    })
+    radios.into_iter().max_by_key(|radio| (radio.answered, radio.active, radio.signal_dbm.iter().max().copied()))
 }
 
 /// One beacon report as hostapd notifies it: `None` for a refusal, one with no signal, and the later
@@ -242,16 +257,30 @@ mod tests {
 
         let heard = heard(&told).unwrap();
 
-        assert_eq!((heard.on.as_str(), heard.signal_dbm, heard.active), (ON, vec![-45, -47], true));
+        assert_eq!(
+            (heard.on.as_str(), heard.signal_dbm, heard.active, heard.answered),
+            (ON, vec![-45, -47], true, true)
+        );
         let phone = Told { bssid: ON.into(), signal_dbm: -37, heard_at_us: Some(1_035_622_308), answered_ago_ms: 2000 };
         assert_eq!(heard.told, [phone]);
+    }
+
+    #[test]
+    fn a_channel_is_asked_for_in_its_operating_class() {
+        let channels = [(Band::Two, 1), (Band::Five, 48), (Band::Five, 52), (Band::Five, 100), (Band::Five, 149)];
+        let told = channels.map(|(band, channel)| asked(&Question::Channel(band, channel)));
+        assert_eq!(told, ["1:81:1:50", "1:115:48:50", "0:118:52:100", "0:121:100:100", "1:124:149:50"]);
+        assert_eq!(asked(&Question::Channel(Band::Six, 37)), "1:131:37:50");
+        assert_eq!(asked(&Question::LastScan), "2:81:1:0");
     }
 
     #[test]
     fn a_device_elsewhere_is_heard_nowhere_and_one_that_dozes_tells_nothing() {
         assert_eq!(heard("done 102.02\n"), None);
         let dozing = heard(&format!("on {ON} -45 90\non {ON}\ndone 102.02\n")).unwrap();
-        assert_eq!((dozing.signal_dbm, dozing.active, dozing.told), (vec![-45], false, vec![]));
+        assert_eq!((dozing.signal_dbm, dozing.active, dozing.answered, dozing.told), (vec![-45], false, false, vec![]));
+        let refuses = heard(&format!("on {ON} -45 90\ntold 100.02 {REFUSED}\ndone 102.02\n")).unwrap();
+        assert_eq!((refuses.answered, refuses.told), (true, vec![]));
         assert_eq!(heard(""), None, "cut short");
     }
 
@@ -262,12 +291,6 @@ mod tests {
         let told = format!("{listed}on {ON} -60 5\ntold 5.00 {FIRST}\non {ON} -60 5\ndone 6.00\n");
         assert_eq!(heard(&told).unwrap().on, ON);
         assert_eq!(heard(&format!("{listed}on {ON} -60 5\non {ON} -60 6\ndone 6.00\n")).unwrap().on, ON);
-    }
-
-    #[test]
-    fn one_that_is_sent_off_says_so() {
-        let heard = heard(&format!("on {ON} -45 90\noff\ndone 102.02\n")).unwrap();
-        assert_eq!((heard.on.as_str(), heard.signal_dbm, heard.told, heard.sent_off), (ON, vec![-45], vec![], true));
     }
 
     #[test]

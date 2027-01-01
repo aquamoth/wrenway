@@ -35,6 +35,17 @@ pub struct Radio {
     /// The address its beacons carry (its BSSID), lowercase.
     pub bssid: String,
     pub band: Band,
+    /// The channel its beacons are on.
+    pub channel: u8,
+}
+
+/// What a device is asked to tell.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Question {
+    /// What it hears on a channel now: it goes there to look.
+    Channel(Band, u8),
+    /// What it heard at its own last scan, whenever that was.
+    LastScan,
 }
 
 /// A radio as a device told it hears it.
@@ -61,11 +72,10 @@ pub struct Heard {
     /// Whether anything came from the device meanwhile. An access point goes on listing one that left it
     /// for another, for minutes.
     pub active: bool,
-    /// What the device told, none when it didn't answer or refused.
+    /// Whether the device answered anything, if only that it hears nothing or won't look.
+    pub answered: bool,
+    /// What the device told.
     pub told: Vec<Told>,
-    /// Whether it was sent off the Wi-Fi just now, to scan: it told nothing then, and is back in some
-    /// seconds.
-    pub sent_off: bool,
 }
 
 /// An access point signed in to, asked again and again ([`crate::Driver::hearing`]).
@@ -74,8 +84,7 @@ pub trait Hearing: Send {
     /// Its own radios that serve the household Wi-Fi.
     fn radios(&self) -> &[Radio];
 
-    /// Asks the device at `hardware_address` what it hears, which takes a second or two: `None`
-    /// when it isn't on this access point. With `scan` it is sent off the Wi-Fi instead
-    /// ([`Heard::sent_off`]), since it scans to join again.
-    async fn hears(&mut self, hardware_address: &str, scan: bool) -> Result<Option<Heard>, Failure>;
+    /// Asks the device at `hardware_address` the `questions`, which takes a second each and a second more:
+    /// `None` when it isn't on this access point.
+    async fn hears(&mut self, hardware_address: &str, questions: &[Question]) -> Result<Option<Heard>, Failure>;
 }

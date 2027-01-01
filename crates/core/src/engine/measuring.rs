@@ -1,24 +1,24 @@
 //! A phone measures the Wi-Fi for the heatmaps (#421). While its page says so, about once a second, the
 //! router asks every access point that can ([`crate::adoption::Registry::hearing_driver`]) what it and
-//! the phone hear of each other. What that makes of the place the phone stands at is
-//! [`crate::measuring`]'s, and what is done is kept with the floor plans.
+//! the phone hear of each other, and keeps the phone awake to answer ([`Engine::keep_awake`]). What that
+//! makes of the place the phone stands at is [`crate::measuring`]'s, and what is done is kept with the
+//! floor plans.
 
 use std::time::Duration;
 
 use futures_util::future::join_all;
-use tokio::{task::JoinSet, time::Instant};
+use tokio::{net::TcpStream, task::JoinSet, time::Instant};
 
 use super::*;
 use crate::{
-    adoption::{Hearing, Reach},
+    adoption::{Hearing, Question, Reach},
     engine::firmware::the_root,
     measuring::{Measured, Radios, Walk},
     resources::{HeardBy, MeasuredSignal, Measuring, MeasuringTrouble, Spot},
 };
 
-/// How long after the page last asked the phone is asked no more: longer than a phone sent off takes to come
-/// back.
-const GONE_AFTER: Duration = Duration::from_secs(30);
+/// How long after the page last asked the phone is asked no more.
+const GONE_AFTER: Duration = Duration::from_secs(12);
 /// How often the phone is asked at most.
 const ASKED_EVERY: Duration = Duration::from_secs(1);
 /// How long an access point has to answer.
@@ -27,6 +27,12 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 const READY_WITHIN: Duration = Duration::from_secs(180);
 /// How long after one failed it is tried again.
 const TRIED_AGAIN_AFTER: Duration = Duration::from_secs(10);
+/// How long the phone is left alone between two things sent to keep it awake, and how long it has to answer
+/// one.
+const LEFT_ALONE: Duration = Duration::from_millis(40);
+const WAKES_WITHIN: Duration = Duration::from_millis(500);
+/// A port nobody listens on.
+const DISCARD: u16 = 9;
 /// How many times in a row the phone is found nowhere before that is said: it may be changing access
 /// points.
 const LOST_AFTER: u32 = 3;
@@ -36,6 +42,8 @@ pub(super) struct Asked {
     walk: Walk,
     /// When its page last asked.
     last: Instant,
+    /// Where it is on the network.
+    address: IpAddr,
     /// The access points that can measure, as the last look found them.
     access_points: Vec<InfrastructureId>,
     on: Option<MeasuredSignal>,
@@ -61,16 +69,17 @@ impl Engine {
         if let Some(spot) = &spot {
             lock(&self.floor_plans).can_measure(spot)?;
         }
-        let Some(phone) = address.map(|address| self.phone_at(address)).transpose()?.flatten() else {
+        let phone = address.map(|address| Ok::<_, Error>(self.phone_at(address)?.zip(Some(address)))).transpose()?;
+        let Some((phone, address)) = phone.flatten() else {
             return Ok(Measuring { trouble: Some(MeasuringTrouble::UnknownDevice), ..Measuring::default() });
         };
         let now = Instant::now();
         let mut asked = lock(&self.measuring);
         let asked = asked.entry(phone.clone()).or_insert_with(|| {
             tokio::spawn(self.clone().ask_phone(phone.clone()));
-            Asked { walk: Walk::new(now), last: now, access_points: Vec::new(), on: None, trouble: None }
+            Asked { walk: Walk::new(now), last: now, address, access_points: Vec::new(), on: None, trouble: None }
         });
-        asked.last = now;
+        (asked.last, asked.address) = (now, address);
         asked.walk.stand(spot, now);
         Ok(Measuring {
             trouble: asked.trouble,
@@ -122,6 +131,9 @@ impl Engine {
         let mut signing_in = JoinSet::new();
         let mut tried: BTreeMap<InfrastructureId, Instant> = BTreeMap::new();
         let (mut last_on, mut lost) = (None, 0);
+        // Dropped with this, so it ends with this.
+        let mut awake = JoinSet::new();
+        awake.spawn(self.clone().keep_awake(phone.clone()));
         loop {
             let began = Instant::now();
             let can = self.can_measure();
@@ -145,31 +157,33 @@ impl Engine {
                 took(id, hearing, &mut ready, &mut tried);
             }
 
-            // Whether it is to scan where it stands now.
-            let scan = lock(&self.measuring).get(&phone).is_some_and(|asked| asked.walk.wants_scan(began));
-            let heard = ask_all(&mut ready, &phone, scan, last_on.as_ref()).await;
+            let asks = lock(&self.measuring).get(&phone).map(|asked| asked.walk.asks());
+            let questions = asks.unwrap_or_default();
+            let heard = ask_all(&mut ready, &phone, &questions, last_on.as_ref()).await;
             let now = Instant::now();
             lost = if heard.is_some() { 0 } else { lost + 1 };
             let radios: Radios = ready
                 .iter()
                 .flat_map(|ready| {
-                    ready.hearing.radios().iter().map(|r| (r.bssid.clone(), (ready.id.clone(), r.band.into())))
+                    ready.hearing.radios().iter().map(|r| {
+                        let question = Question::Channel(r.band, r.channel);
+                        (r.bssid.clone(), ((ready.id.clone(), r.band.into()), question))
+                    })
                 })
                 .collect();
             let measured = {
                 let mut measuring = lock(&self.measuring);
                 let Some(asked) = measuring.get_mut(&phone) else { return };
                 asked.access_points = can.into_keys().collect();
-                let lost = lost >= LOST_AFTER && !asked.walk.is_coming_back(now);
                 asked.trouble = match () {
                     () if heard.is_some() => None,
                     () if ready.is_empty() && signing_in.is_empty() => Some(MeasuringTrouble::NoAccessPoint),
-                    () if !ready.is_empty() && lost => Some(MeasuringTrouble::NotOnWifi),
+                    () if !ready.is_empty() && lost >= LOST_AFTER => Some(MeasuringTrouble::NotOnWifi),
                     () => asked.trouble,
                 };
-                if heard.is_some() || lost {
+                if heard.is_some() || lost >= LOST_AFTER {
                     asked.on = heard.as_ref().and_then(|(_, heard)| {
-                        let (access_point, band) = radios.get(&heard.on)?.clone();
+                        let ((access_point, band), _) = radios.get(&heard.on)?.clone();
                         let signal_dbm = *heard.signal_dbm.last()?;
                         Some(MeasuredSignal { access_point, band, signal_dbm, heard_by: HeardBy::AccessPoint })
                     });
@@ -179,13 +193,24 @@ impl Engine {
                     return tracing::info!("done measuring the Wi-Fi with {phone}");
                 }
                 let more = !signing_in.is_empty();
-                heard.as_ref().and_then(|(_, heard)| asked.walk.heard(heard, &radios, more, began, now))
+                heard.as_ref().and_then(|(_, heard)| asked.walk.heard(heard, &questions, &radios, more, began, now))
             };
             last_on = heard.map(|(id, _)| id).or(last_on);
             if let Some(measured) = measured {
                 self.keep_measured(&measured).await;
             }
             tokio::time::sleep_until(began + ASKED_EVERY).await;
+        }
+    }
+
+    /// Sends the phone something many times a second while it is measured with. One that dozes misses the
+    /// question, and an OpenWrt then holds the next ones back for some 20 seconds, though everything else gets
+    /// through. A connection it refuses is the least that it answers.
+    async fn keep_awake(self: Arc<Self>, phone: String) {
+        let at = || lock(&self.measuring).get(&phone).map(|asked| asked.address);
+        while let Some(address) = at() {
+            let _ = tokio::time::timeout(WAKES_WITHIN, TcpStream::connect((address, DISCARD))).await;
+            tokio::time::sleep(LEFT_ALONE).await;
         }
     }
 
@@ -243,11 +268,11 @@ fn took(
 async fn ask_all(
     ready: &mut Vec<Ready>,
     phone: &str,
-    scan: bool,
+    questions: &[Question],
     last_on: Option<&InfrastructureId>,
 ) -> Option<(InfrastructureId, crate::adoption::Heard)> {
     let asked = join_all(ready.iter_mut().map(async |ready| {
-        let heard = tokio::time::timeout(ANSWERS_WITHIN, ready.hearing.hears(phone, scan)).await;
+        let heard = tokio::time::timeout(ANSWERS_WITHIN, ready.hearing.hears(phone, questions)).await;
         heard.unwrap_or_else(|_| Err(crate::adoption::Failure::new("it took too long to answer")))
     }))
     .await;
@@ -263,7 +288,5 @@ async fn ask_all(
             false
         }
     });
-    heard
-        .into_iter()
-        .max_by_key(|(id, heard)| (!heard.told.is_empty(), heard.sent_off, heard.active, Some(id) == last_on))
+    heard.into_iter().max_by_key(|(id, heard)| (heard.answered, heard.active, Some(id) == last_on))
 }
