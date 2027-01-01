@@ -356,6 +356,31 @@ pub fn wiring(
     readings: &Readings,
     catalog: &Catalog,
 ) -> Wiring {
+    wiring_by(wiring::wire, state, devices, infrastructure, ports, readings, catalog)
+}
+
+/// The wiring as clients see it ([`wiring::drawn`]): [`wiring`]'s, with each switch gone silent where it
+/// was. Nothing the appliance sets goes by it.
+pub fn drawn_wiring(
+    state: &State,
+    devices: &[SeenDevice],
+    infrastructure: &[SeenInfrastructure],
+    ports: Option<&Ports>,
+    readings: &Readings,
+    catalog: &Catalog,
+) -> Wiring {
+    wiring_by(wiring::drawn, state, devices, infrastructure, ports, readings, catalog)
+}
+
+fn wiring_by(
+    wire: fn(Facts) -> Wiring,
+    state: &State,
+    devices: &[SeenDevice],
+    infrastructure: &[SeenInfrastructure],
+    ports: Option<&Ports>,
+    readings: &Readings,
+    catalog: &Catalog,
+) -> Wiring {
     let (devices, infrastructure) =
         (super::known_devices(state, devices), super::known_infrastructure(state, infrastructure));
     let (devices, infrastructure) = (devices.as_ref(), infrastructure.as_ref());
@@ -401,7 +426,10 @@ pub fn wiring(
         readings,
         asked_radius: &asked_radius,
     };
-    let mut wiring = wiring::wire(facts);
+    let mut wiring = wire(facts);
+    let access_point =
+        |id: &InfrastructureId| infrastructure.iter().any(|i| i.id == *id && i.kind == InfrastructureKind::AccessPoint);
+    wiring.on_the_only_access_point(&facts, access_point);
     if !untrusted.is_empty() {
         wiring.without_untrusted = Some(Box::new(wiring::wire(Facts { untrusted: &[], ..facts })));
     }
@@ -460,6 +488,30 @@ pub fn waits_behind<'a>(
         at = up;
     }
     blocker
+}
+
+/// Has `items` show what is on each port, and the inferred switches, as `drawn` has them, where the plan
+/// and the adoption went by the wiring without the switches gone silent ([`drawn_wiring`]).
+pub fn redraw(
+    items: &mut Vec<Infrastructure>,
+    state: &State,
+    seen: &[SeenInfrastructure],
+    online: &Online,
+    drawn: &Wiring,
+) {
+    for item in items.iter_mut() {
+        let ports = match item.id == wiring::appliance() {
+            true => Some(&drawn.ports),
+            false => drawn.items.get(&item.id),
+        };
+        for port in &mut item.status.ports {
+            if let Some(wired) = ports.and_then(|ports| ports.iter().find(|p| p.port == port.port)) {
+                (port.link, port.device) = (wired.link.clone(), wired.device.clone());
+            }
+        }
+    }
+    items.retain(|item| item.spec.kind != InfrastructureKind::InferredSwitch);
+    items.extend(drawn.inferred.iter().map(|i| inferred(i, online, |id| name_of(state, seen, id))));
 }
 
 /// Every link, as clients see it.

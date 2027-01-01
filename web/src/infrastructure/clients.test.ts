@@ -15,7 +15,7 @@ const device = (id: string, name: string, online: boolean, at: [string, number |
     hardware_addresses: [`02:00:00:00:00:0${id}`],
     this_device: false,
     attachment_point: at ? { item: at[0], port: at[1] } : null,
-    attachment_points: at ? [{ at: { item: at[0], port: at[1] }, separation: 'weak', signal_dbm: signal }] : [],
+    attachment_points: at ? [{ at: { item: at[0], port: at[1] }, separation: 'weak', unknown: false, signal_dbm: signal }] : [],
     signal_dbm: signal,
   },
 })
@@ -40,9 +40,15 @@ describe('an access point’s Wi-Fi clients', () => {
     expect(wifiClients('ap', [device('1', 'desktop', true, ['ap', 1])])).toEqual([])
   })
 
+  it('leave out one the appliance only puts there since it can’t tell where it is', () => {
+    const lost = device('1', 'laptop', true, ['ap', null])
+    lost.status.attachment_points[0].unknown = true
+    expect(wifiClients('ap', [lost])).toEqual([])
+  })
+
   it('include one on its cable elsewhere too, with the signal it has here (#256)', () => {
     const laptop = device('1', 'laptop', true, ['office', 2])
-    laptop.status.attachment_points.push({ at: { item: 'ap', port: null }, separation: 'weak', signal_dbm: -58 })
+    laptop.status.attachment_points.push({ at: { item: 'ap', port: null }, separation: 'weak', unknown: false, signal_dbm: -58 })
     expect(wifiClients('ap', [laptop])).toEqual([laptop])
     expect(wifiSignal(laptop, 'ap')).toBe(-58)
     expect(wifiSignal(laptop, 'office')).toBeUndefined()

@@ -7,8 +7,9 @@
 //   (source `wifi_client`, #174) hangs an extender off it on Wi-Fi, with the signal the access point
 //   hears it at, and no port at either end.
 // - **Devices** hang off their attachment point: the item, at its port. One on an access point with no
-//   port is on its Wi-Fi, with its signal where the access point tells it; one on the router with no
-//   port is on the router's own Wi-Fi (#275). A device on the network in several places at once
+//   port is on its Wi-Fi, with its signal where the access point tells it, unless the appliance can't
+//   tell where the device is (`unknown`), and only puts it there; one on the router with no port is on
+//   the router's own Wi-Fi (#275). A device on the network in several places at once
 //   (`attachment_points`, #256), as a laptop with its cable and its Wi-Fi both up, hangs off the
 //   first and has a line from each other place too (`elsewhere`): drawn once.
 // - **What the appliance can't place yet** (a switch or an access point the owner trusted that no
@@ -214,12 +215,13 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
     const point = device.status.attachment_point
     const parent = (point && nodes.get(point.item)) || root
     const port = parent === root && point?.item !== ROUTER ? undefined : (point?.port ?? undefined)
-    const wifi = port === undefined && (parent.kind === 'access_point' || point?.item === ROUTER)
+    const unplaced = device.status.attachment_points.some(({ at, unknown }) => unknown && at.item === point?.item && at.port === point?.port)
+    const wifi = port === undefined && !unplaced && (parent.kind === 'access_point' || point?.item === ROUTER)
     const item: Node = { key: keyOf('device', device.id), id: device.id, kind: 'device', name: device.spec.name, icon: device.spec.icon, likely: device.status, online: device.status.online, group: device.spec.group, moving: device.status.moving ?? undefined, oldIp: device.status.old_ip || undefined, ports: [], children: [] }
     parent.children.push({
       port,
       wifi,
-      // The core puts a device nobody learned under the nearest switch.
+      // The core puts a device nobody learned under the nearest switch or access point.
       // An inferred switch has no numbered ports even when its branch is known.
       unknown: !wifi && port === undefined && parent.kind !== 'inferred_switch',
       speed: device.status.link_speed_mbps ?? undefined,
@@ -230,12 +232,12 @@ export function tree(infrastructure: Infrastructure[], links: Link[], devices: D
       item,
     })
     // Each other place it is on, where its item is drawn.
-    for (const { at, link_speed_mbps, signal_dbm } of device.status.attachment_points) {
+    for (const { at, link_speed_mbps, signal_dbm, unknown } of device.status.attachment_points) {
       const there = nodes.get(at.item)
       if (!there || (at.item === point?.item && at.port === point?.port)) continue
       const p = at.port ?? undefined
-      const onWifi = p === undefined && (there.kind === 'access_point' || at.item === ROUTER)
-      const attach: Attach = { port: p, wifi: onWifi, speed: link_speed_mbps ?? undefined, slow: slow(there.id, p), signal: onWifi ? (signal_dbm ?? undefined) : undefined, attention: onPort(there.id, p), item }
+      const onWifi = p === undefined && !unknown && (there.kind === 'access_point' || at.item === ROUTER)
+      const attach: Attach = { port: p, wifi: onWifi, unknown: unknown && p === undefined && there.kind !== 'inferred_switch', speed: link_speed_mbps ?? undefined, slow: slow(there.id, p), signal: onWifi ? (signal_dbm ?? undefined) : undefined, attention: onPort(there.id, p), item }
       item.elsewhere = [...(item.elsewhere ?? []), { parent: there, attach }]
       there.alsoHere = (there.alsoHere ?? 0) + 1
     }

@@ -84,6 +84,12 @@
 //! table, and its own Wi-Fi clients are there too: they are placed by the clients it lists. What it
 //! learned there is never placed on it.
 //!
+//! **A switch gone silent** is heard nowhere, though what it passes on still is: nothing would join what
+//! is behind it, and the map would forget how the home is cabled. [`drawn`] has it where the links held
+//! to those behind it say, when two or more of them on one box port hang together no other way
+//! ([`gone_silent`]). That is for clients to see alone: nothing the appliance sets goes by it, so
+//! everything else goes by [`wire`].
+//!
 //! Links are only what the appliance works out: nobody sets or confirms one (#160). Where it can't
 //! tell a link's port, the end has none, and clients draw the cable to the item, not to a port.
 //!
@@ -269,6 +275,28 @@ impl Wiring {
         self.attachments.get(device).into_iter().chain(self.elsewhere.get(device).into_iter().flatten())
     }
 
+    /// Has the devices nothing tells the place of on an access point's Wi-Fi, where it is all there is
+    /// behind a box port (`access_point` says which items are one), but for those online that it would
+    /// have told of: with nothing else there, they can only be on its Wi-Fi, unless it says they aren't.
+    pub fn on_the_only_access_point(&mut self, facts: &Facts, access_point: impl Fn(&InfrastructureId) -> bool) {
+        let alone = |id: &InfrastructureId| {
+            self.links.iter().all(|l| l.ends[0].item != *id)
+                && self.links.iter().filter(|l| l.ends[1].item == *id).all(|l| {
+                    l.ends[0].item == appliance() && !self.unplaced.iter().any(|(_, on)| Some(*on) == l.ends[0].port)
+                })
+        };
+        let only: BTreeSet<&InfrastructureId> =
+            self.links.iter().map(|l| &l.ends[1].item).filter(|id| access_point(id) && alone(id)).collect();
+        for place in self.attachments.values_mut().chain(self.elsewhere.values_mut().flatten()) {
+            let tells =
+                facts.readings.get(&place.point.item).is_some_and(|r| r.forwarding_table || !r.stations.is_empty());
+            let online = place.hardware_addresses.iter().any(|a| facts.online.contains(a));
+            if only.contains(&place.point.item) && !(tells && online) {
+                place.unknown = false;
+            }
+        }
+    }
+
     /// Puts `device` at `attachment`, as well as wherever else it is; settled by [`settle`].
     fn attach(&mut self, device: DeviceId, attachment: Attachment) {
         self.elsewhere.entry(device).or_default().push(attachment);
@@ -409,6 +437,8 @@ pub struct Attachment {
     pub signal_dbm: Option<i32>,
     /// Its hardware addresses that put it here, lowercase, newest first.
     pub hardware_addresses: Vec<String>,
+    /// Whether nothing tells where it is: `point` is only what its box port leads to first.
+    pub unknown: bool,
 }
 
 /// The id of the inferred switch behind `port` of `item`.
@@ -424,8 +454,19 @@ enum Someone {
     Address(String),
 }
 
-/// The wiring the facts say.
+/// The wiring the facts say: what everything the appliance sets goes by.
 pub fn wire(facts: Facts) -> Wiring {
+    wired(facts, false)
+}
+
+/// The wiring as clients see it: [`wire`]'s, with each switch gone silent where it was
+/// ([`gone_silent`]). Nothing the appliance sets goes by it: a cable may have moved since.
+pub fn drawn(facts: Facts) -> Wiring {
+    wired(facts, true)
+}
+
+/// The wiring the facts say, with the switches gone silent where they were (`recall`), or without them.
+fn wired(facts: Facts, recall: bool) -> Wiring {
     // Where each was last heard: a port of the box, or none, the box's own Wi-Fi.
     let heard: BTreeMap<&str, Option<u32>> =
         facts.heard.iter().map(|h| (h.hardware_address.as_str(), h.port)).collect();
@@ -465,6 +506,8 @@ pub fn wire(facts: Facts) -> Wiring {
     }
 
     let mut wiring = Wiring::default();
+    // The switches gone silent placed so far: each is on one port.
+    let mut recalled = BTreeSet::new();
     for &port in facts.ports {
         let speed = facts.speeds.get(&port);
         let speed_mbps = speed.and_then(|s| s.speed_mbps);
@@ -488,7 +531,7 @@ pub fn wire(facts: Facts) -> Wiring {
         let heard_here = heard_at(&facts, Some(port));
         // The switches and access points here, reported, not trusted yet or in the Black hole: the
         // reported ones first, each in the order they were found.
-        let members: Vec<&(InfrastructureId, String)> = facts
+        let mut members: Vec<&(InfrastructureId, String)> = facts
             .known
             .iter()
             .chain(facts.untrusted)
@@ -501,7 +544,18 @@ pub fn wire(facts: Facts) -> Wiring {
             if members.iter().any(|m| facts.known.contains(m)) {
                 wiring.trunks.push(port);
             }
-            let tree = Tree::grow(&facts, &members, &heard_here);
+            let mut tree = Tree::grow(&facts, &members, &heard_here);
+            while let Some(silent) =
+                gone_silent(&facts, &tree, &members).filter(|(id, _)| recall && !recalled.contains(id))
+            {
+                recalled.insert(silent.0.clone());
+                // First, so that it is the root where nothing leads to it.
+                members.insert(0, silent);
+                tree = Tree::grow(&facts, &members, &heard_here);
+                if let Some(up) = facts.readings.held.get(&silent.0).and_then(|link| link.ends[1].port) {
+                    tree.uplinks.entry(silent.0.clone()).or_insert(up);
+                }
+            }
             for (id, _) in &members {
                 if !tree.reached.iter().any(|(r, _)| r == id) {
                     wiring.unplaced.push((id.clone(), port));
@@ -523,7 +577,7 @@ pub fn wire(facts: Facts) -> Wiring {
             for (device, addresses) in
                 tree.wire(&facts, &everyone, &|id| counted_on(&counted, id, Some(port)), &mut wiring)
             {
-                wiring.attach(device, weakly(behind_root.clone(), None, addresses));
+                wiring.attach(device, Attachment { unknown: true, ..weakly(behind_root.clone(), None, addresses) });
             }
         } else if everyone.len() > 1 {
             let id = inferred_id(&appliance(), port);
@@ -552,6 +606,7 @@ pub fn wire(facts: Facts) -> Wiring {
                 link_speed_mbps: speed_mbps,
                 signal_dbm: None,
                 hardware_addresses: counted_on(&counted, &device, Some(port)),
+                unknown: false,
             };
             wiring.attach(device.clone(), attachment);
             box_port.device = Some(device);
@@ -740,7 +795,32 @@ fn devices(everyone: &BTreeSet<Someone>) -> impl Iterator<Item = DeviceId> + '_ 
 
 /// An attachment behind a switch, by `hardware_addresses`: on the LAN untagged, so weakly separated.
 fn weakly(point: ItemPort, link_speed_mbps: Option<u32>, hardware_addresses: Vec<String>) -> Attachment {
-    Attachment { point, separation: Separation::Weak, link_speed_mbps, signal_dbm: None, hardware_addresses }
+    Attachment {
+        point,
+        separation: Separation::Weak,
+        link_speed_mbps,
+        signal_dbm: None,
+        hardware_addresses,
+        unknown: false,
+    }
+}
+
+/// The reported switch that joined `members`, heard on one box port, and is heard nowhere itself: two or
+/// more of them that `tree` leads to from no other were last linked to it by cable ([`Readings::held`]).
+/// Something still joins them. One of them alone may have been plugged in where the switch was.
+fn gone_silent<'a>(
+    facts: &Facts<'a>,
+    tree: &Tree,
+    members: &[&(InfrastructureId, String)],
+) -> Option<&'a (InfrastructureId, String)> {
+    let heard = |address: &str| facts.heard.iter().any(|h| h.hardware_address.eq_ignore_ascii_case(address));
+    let mut behind: BTreeMap<&InfrastructureId, usize> = BTreeMap::new();
+    for (id, _) in members.iter().filter(|(id, _)| !tree.links.iter().any(|l| l.ends[1].0 == *id)) {
+        if let Some(link) = facts.readings.held.get(id).filter(|l| l.source != LinkSource::WifiClient) {
+            *behind.entry(&link.ends[0].item).or_default() += 1;
+        }
+    }
+    facts.known.iter().find(|(id, address)| behind.get(id).is_some_and(|n| *n > 1) && !heard(address))
 }
 
 /// A link worked out between two reported items behind one box port, before it is known which end is
@@ -1170,6 +1250,7 @@ impl Tree {
                         link_speed_mbps: None,
                         signal_dbm: None,
                         hardware_addresses,
+                        unknown: false,
                     };
                     wiring.attach(device, attachment);
                 }
@@ -1202,8 +1283,14 @@ impl Tree {
                 for (device, hardware_addresses) in devices {
                     let point = ItemPort { item: id.clone(), port: Some(on) };
                     let link_speed_mbps = speed(&id, Some(on));
-                    let attachment =
-                        Attachment { point, separation, link_speed_mbps, signal_dbm: None, hardware_addresses };
+                    let attachment = Attachment {
+                        point,
+                        separation,
+                        link_speed_mbps,
+                        signal_dbm: None,
+                        hardware_addresses,
+                        unknown: false,
+                    };
                     wiring.attach(device.clone(), attachment);
                     if let Some(port) = items.get_mut(&id).and_then(|ports| ports.iter_mut().find(|p| p.port == on)) {
                         port.device = Some(device);
@@ -1426,6 +1513,7 @@ mod tests {
                 link_speed_mbps: Some(1000),
                 signal_dbm: None,
                 hardware_addresses: vec![TABLET.into()],
+                unknown: false,
             }
         );
         assert_eq!(
@@ -1522,6 +1610,7 @@ mod tests {
                 link_speed_mbps: None,
                 signal_dbm: None,
                 hardware_addresses: vec![TABLET.into()],
+                unknown: false,
             }
         );
     }
@@ -1727,6 +1816,141 @@ mod tests {
         wiring.items[item].iter().find(|p| p.port == number).unwrap()
     }
 
+    // ---- a switch gone silent: drawn where it was, and nothing set by it ----
+
+    /// The home with the hall switch on the box's port 3, and behind it the desk switch (port 6, its own
+    /// port 2), the attic access point (port 2) and the landing's (port 1), each with its link held. Only
+    /// `heard` are heard on port 3; the access points answer and tell who they learned.
+    fn behind_a_silent_hall(heard: &[(&str, u32)], wire: fn(Facts) -> Wiring) -> Wiring {
+        let held = |near: u32, far: InfrastructureId, far_port: u32| {
+            let link = Link {
+                ends: [at(&hall(), Some(near)), at(&far, Some(far_port))],
+                source: LinkSource::ForwardingTable,
+                speed_mbps: Some(1000),
+                both_can_mbps: None,
+                signal_dbm: None,
+            };
+            (far, link)
+        };
+        let mut readings: Readings = [
+            (attic(), reading(1, &[(THE_APPLIANCE, 1), (TABLET, 1)], &[])),
+            (silent_landing(), reading(1, &[(THE_APPLIANCE, 1), (TABLET, 1)], &[])),
+        ]
+        .into_iter()
+        .collect();
+        readings.held.extend([held(6, desk(), 2), held(2, attic(), 1), held(1, silent_landing(), 1)]);
+        readings.held.insert(
+            hall(),
+            Link {
+                ends: [on_the_box(1), at(&hall(), Some(10))],
+                source: LinkSource::BoxPort,
+                speed_mbps: Some(1000),
+                both_can_mbps: None,
+                signal_dbm: None,
+            },
+        );
+        let heard: Vec<HeardAddress> = heard.iter().map(|(a, p)| HeardAddress::on_port(a.to_string(), *p)).collect();
+        let known = [
+            (attic(), ATTIC_AP.to_string()),
+            (hall(), HALL_SWITCH.to_string()),
+            (desk(), DESK_SWITCH.to_string()),
+            (silent_landing(), SILENT_LANDING.to_string()),
+        ];
+        wire(Facts {
+            box_address: Some(THE_APPLIANCE),
+            ports: &[1, 2, 3, 4],
+            wan: Some(1),
+            heard: &heard,
+            online: &[TABLET.to_string()].into(),
+            speeds: &BTreeMap::new(),
+            devices: &[device("1", &[TABLET])],
+            known: &known,
+            untrusted: &[],
+            black_holed: &[],
+            readings: &readings,
+            asked_radius: &BTreeMap::new(),
+        })
+    }
+
+    const SILENT_LANDING: &str = "02:00:00:00:00:25";
+
+    fn silent_landing() -> InfrastructureId {
+        InfrastructureId("7".into())
+    }
+
+    fn up_of(wiring: &Wiring, id: &InfrastructureId) -> Option<[ItemPort; 2]> {
+        wiring.links.iter().find(|l| l.ends[1].item == *id).map(|l| l.ends.clone())
+    }
+
+    #[test]
+    fn a_switch_gone_silent_is_drawn_where_it_joined_what_is_still_heard_on_the_port_it_is_heard_on_now() {
+        // Restored onto a box whose port 3 the switch is on now, not port 1.
+        let all = [(DESK_SWITCH, 3), (ATTIC_AP, 3), (SILENT_LANDING, 3), (TABLET, 3)];
+        let wiring = behind_a_silent_hall(&all, drawn);
+
+        assert_eq!(up_of(&wiring, &hall()), Some([on_the_box(3), at(&hall(), Some(10))]));
+        assert_eq!(up_of(&wiring, &desk()), Some([at(&hall(), Some(6)), at(&desk(), Some(2))]));
+        assert_eq!(up_of(&wiring, &attic()), Some([at(&hall(), Some(2)), at(&attic(), Some(1))]));
+        assert_eq!(up_of(&wiring, &silent_landing()), Some([at(&hall(), Some(1)), at(&silent_landing(), Some(1))]));
+        assert!(wiring.unplaced.is_empty(), "{:?}", wiring.unplaced);
+        let tablet = &wiring.attachments[&DeviceId("1".into())];
+        assert_eq!((&tablet.point, tablet.unknown), (&at(&hall(), None), true), "behind it, nobody tells where");
+    }
+
+    #[test]
+    fn what_the_appliance_sets_never_goes_by_a_switch_gone_silent() {
+        let all = [(DESK_SWITCH, 3), (ATTIC_AP, 3), (SILENT_LANDING, 3), (TABLET, 3)];
+        let wiring = behind_a_silent_hall(&all, wire);
+
+        assert_eq!(up_of(&wiring, &hall()), None);
+        assert_eq!(up_of(&wiring, &desk()), None, "its uplink may be another port by now");
+        assert_eq!(wiring.trunks, [3], "as it is without it");
+        let tablet = &wiring.attachments[&DeviceId("1".into())];
+        assert_eq!((&tablet.point, tablet.unknown), (&at(&attic(), None), true), "not on the attic's Wi-Fi");
+    }
+
+    #[test]
+    fn a_silent_switch_with_one_left_of_those_behind_it_or_heard_itself_is_not_recalled() {
+        // The attic's alone: it may have been plugged in where the switch was.
+        let one = behind_a_silent_hall(&[(ATTIC_AP, 3)], drawn);
+        assert_eq!(up_of(&one, &hall()), None);
+        assert_eq!(up_of(&one, &attic()), Some([on_the_box(3), at(&attic(), Some(1))]));
+        // The switch itself is on port 4 now, and two of those it joined still on port 3.
+        let moved = behind_a_silent_hall(&[(HALL_SWITCH, 4), (DESK_SWITCH, 3), (ATTIC_AP, 3)], drawn);
+        assert_eq!(up_of(&moved, &hall()).map(|ends| ends[0].clone()), Some(on_the_box(4)));
+    }
+
+    #[test]
+    fn a_device_the_only_access_point_there_says_it_hasnt_is_nowhere_known_and_one_it_cant_tell_of_is_on_its_wifi() {
+        let place = |tells: bool, online: bool| {
+            let mut told = reading(1, &[(THE_APPLIANCE, 1)], &[]);
+            told.forwarding_table = tells;
+            let readings: Readings = [(attic(), told)].into_iter().collect();
+            let heard = [ATTIC_AP, TABLET].map(|a| HeardAddress::on_port(a.to_string(), 3));
+            let facts = Facts {
+                box_address: Some(THE_APPLIANCE),
+                ports: &[1, 2, 3, 4],
+                wan: Some(1),
+                heard: &heard,
+                online: &if online { [TABLET.to_string()].into() } else { BTreeSet::new() },
+                speeds: &BTreeMap::new(),
+                devices: &[device("1", &[TABLET])],
+                known: &[(attic(), ATTIC_AP.to_string())],
+                untrusted: &[],
+                black_holed: &[],
+                readings: &readings,
+                asked_radius: &BTreeMap::new(),
+            };
+            let mut wiring = wire(facts);
+            wiring.on_the_only_access_point(&facts, |id| *id == attic());
+            wiring.attachments[&DeviceId("1".into())].unknown
+        };
+
+        assert!(place(true, true), "it would have told of it");
+        assert!(!place(false, true), "it tells of nobody");
+        assert!(!place(true, false), "it left, and was on its Wi-Fi as far as anyone knows");
+    }
+
     // ---- switches and access points nobody trusted yet: placed, relied on for nothing (#175) ----
 
     #[test]
@@ -1818,6 +2042,7 @@ mod tests {
                 link_speed_mbps: Some(1000),
                 signal_dbm: None,
                 hardware_addresses: vec![TABLET.into()],
+                unknown: false,
             },
             "on the port of the switch nearest it, on the LAN untagged"
         );
@@ -2036,6 +2261,7 @@ mod tests {
                 link_speed_mbps: None,
                 signal_dbm: None,
                 hardware_addresses: vec![PHONE.into()],
+                unknown: false,
             }
         );
         assert!(wiring.inferred.is_empty(), "a reported access point is no inferred switch");
@@ -2094,6 +2320,7 @@ mod tests {
                 link_speed_mbps: None,
                 signal_dbm: Some(-71),
                 hardware_addresses: vec![PHONE.into()],
+                unknown: false,
             }
         );
         assert_eq!(wiring.attachments[&DeviceId("1".into())].signal_dbm, Some(-45));
@@ -2273,6 +2500,7 @@ mod tests {
                     link_speed_mbps: None,
                     signal_dbm: None,
                     hardware_addresses: vec![if id == "1" { TABLET } else { LAPTOP }.into()],
+                    unknown: false,
                 }
             );
         }
@@ -2296,6 +2524,7 @@ mod tests {
                 link_speed_mbps: Some(1000),
                 signal_dbm: None,
                 hardware_addresses: vec![LAPTOP.into()],
+                unknown: false,
             },
             "weak: on the LAN untagged, until the plan puts it on its group VLAN"
         );
@@ -3034,6 +3263,7 @@ mod tests {
             link_speed_mbps: None,
             signal_dbm,
             hardware_addresses: addresses.iter().map(|a| a.to_string()).collect(),
+            unknown: false,
         }
     }
 

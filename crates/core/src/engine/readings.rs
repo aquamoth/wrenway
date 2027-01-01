@@ -456,10 +456,30 @@ impl Engine {
             before
         };
         let wiring = self.wiring_in(&state, &devices, &infrastructure);
+        // Beside others nothing places, the root on a box port may only look like it: the switch that joins
+        // them has gone silent. The link held to it there is what tells where the switch was.
+        let heard: BTreeSet<String> = self
+            .ports()
+            .as_ref()
+            .map(Ports::heard)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|h| h.hardware_address)
+            .collect();
+        let silent = |id: &InfrastructureId| {
+            known.iter().any(|seen| seen.id == *id && !heard.contains(&seen.hardware_address.to_ascii_lowercase()))
+        };
+        let only_looks_it = |held: Option<&crate::wiring::Link>, link: &crate::wiring::Link| {
+            link.ends[0].item == crate::wiring::appliance()
+                && wiring.unplaced.iter().any(|(_, port)| Some(*port) == link.ends[0].port)
+                && held.is_some_and(|held| silent(&held.ends[0].item))
+        };
         let held = {
             let mut readings = self.readings();
             for id in holed.into_iter().chain(adopted.into_iter().map(|seen| seen.id.clone())) {
-                if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id) {
+                if let Some(link) = wiring.links.iter().find(|l| l.ends[1].item == id)
+                    && !only_looks_it(readings.held.get(&id), link)
+                {
                     readings.held.insert(id, link.clone());
                 }
             }

@@ -934,3 +934,73 @@ test('a device on the box’s own Wi-Fi hangs off the router on a Wi-Fi line, it
   await expect.poll(async () => JSON.parse(await testbed.sim('show')).dropped_from_wifi).toEqual([PHONE])
   await expect(item(page, 'phone Home')).toBeVisible()
 })
+
+test('an adopted switch that no longer answers once the router has started again stays where it was, offline, with everything behind it, while what is there still answers', async ({ testbed }) => {
+  test.setTimeout(180_000)
+  const [GS1900, GS108T, NWA] = ['02:00:00:00:00:41', '02:00:00:00:00:48', '02:00:00:00:00:61']
+  type Item = { id: string; status: { hardware_address: string | null; adoptable: boolean; adoption: { state: string } | null } }
+  const adopt = async (hardwareAddress: string, body: object) => {
+    const found = async () => ((await testbed.get('/api/v1/infrastructure')).body as { items: Item[] }).items.find((i) => i.status.hardware_address === hardwareAddress)
+    await expect.poll(async () => (await found())?.status.adoptable, { timeout: 60_000 }).toBe(true)
+    const { id } = (await found())!
+    await testbed.request('POST', `/api/v1/infrastructure/${id}/adopt`, body)
+    await expect.poll(async () => (await found())?.status.adoption?.state, { timeout: 60_000 }).toBe('adopted')
+    return id
+  }
+  await testbed.start()
+  await testbed.sim('upstream', '2', '--internet')
+  await testbed.sim('gs1900', '127.0.3.41', GS1900, '--port', '1')
+  await testbed.savePassword()
+  await testbed.request('PATCH', '/api/v1/setup', { spec: { step: 'scan' } })
+  const names = { [await adopt(GS1900, {})]: 'hall-switch' }
+  await testbed.sim('gs108t', '127.0.3.48', GS108T, '--on', GS1900, '--port', '6')
+  names[await adopt(GS108T, {})] = 'desk-switch'
+  await testbed.sim('zyxel-nwa', NWA, '--on', GS1900, '--port', '3', '--label', 'label-password')
+  names[await adopt(NWA, { label_password: 'label-password' })] = 'hall-ap'
+  for (const [id, name] of Object.entries(names)) await testbed.request('PATCH', `/api/v1/infrastructure/${id}`, { spec: { name } })
+  await testbed.activate()
+  await testbed.device(DESKTOP, 'desktop', 'home')
+  await testbed.sim('lease', DESKTOP, '--on', GS108T, '--port', '2')
+  const page = await networkTab(testbed)
+  const unknown = map(page).getByRole('img', { name: 'Connection unknown' })
+  await expect(device(page, 'desktop')).toBeVisible()
+  await expect(unknown).toHaveCount(0, { timeout: 30_000 })
+
+  // As after a power cut that one switch didn't come back from: the router hasn't heard it since it booted.
+  await testbed.sim('leave', GS1900)
+  expect((await testbed.request('POST', '/api/v1/system/restart')).status).toBe(202)
+  await testbed.stopCore()
+  // The box has booted once it holds nothing the core handed it.
+  await expect.poll(async () => (JSON.parse(await testbed.sim('show')) as { networks?: object | null }).networks ?? null).toBeNull()
+  await testbed.startCore()
+  await page.reload()
+  await expect(unreachable(item(page, 'hall-switch'))).toBeVisible()
+  await expect(reachable(item(page, 'desk-switch'))).toBeVisible()
+  await expect(reachable(item(page, 'hall-ap'))).toBeVisible()
+  await expect(unknown).toHaveCount(0)
+  await expectInterfaces(item(page, 'hall-switch'), ['10', '3', '6'])
+  await device(page, 'desktop').click()
+  await expect(page.getByRole('dialog', { name: 'desktop' })).toContainText('Connected todesk-switch, port 2')
+  await page.keyboard.press('Escape')
+  await select(page, 'hall-ap')
+  await hub(page, 'hall-ap').click()
+  await expect(page.getByRole('dialog', { name: 'hall-ap' })).toContainText('Connected tohall-switch, port 3')
+})
+
+test('a device the router can’t place is not on the Wi-Fi of the access point on its port: a question mark is on its line, and its sheet says Unknown', async ({ testbed }) => {
+  await testbed.start()
+  await testbed.sim('upstream', '1', '--internet')
+  await plugged(testbed, 'access-point', '127.0.3.12', '02:00:00:00:00:22', 'hall-ap', 'Example AP', 3)
+  await testbed.activate()
+  await testbed.device(DESKTOP, 'desktop', 'home')
+  await trustFound(testbed, ['hall-ap'])
+  await testbed.sim('lease', DESKTOP, '--port', '3')
+  const page = await networkTab(testbed)
+  await expect(map(page).getByRole('img', { name: 'Connection unknown' })).toHaveCount(1)
+  await device(page, 'desktop').click()
+  await expect(page.getByRole('dialog', { name: 'desktop' })).toContainText('Connected toUnknown')
+  await page.keyboard.press('Escape')
+  await select(page, 'hall-ap')
+  await hub(page, 'hall-ap').click()
+  await expect(page.getByRole('dialog', { name: 'hall-ap' }).getByRole('region', { name: 'Wi-Fi clients' })).toHaveCount(0)
+})

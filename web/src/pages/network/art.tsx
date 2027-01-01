@@ -21,7 +21,7 @@ import { Icon } from '../../icons/Icon'
 import { USB_ICON, type Marked } from '../../wan/internet'
 import { discOf } from './models'
 import { DEVICE_LABEL, dotted, HUB_LABEL, hubLabel, labelDrop, MARK, markWidth, textWidth, type Iface, type Mark } from './scene'
-import { ATTENTION, cablePorts, connectionColour, GREEN, ICON, IFACE, RED, shapeOf, WIFI, type Shape } from './shapes'
+import { ATTENTION, cablePorts, connectionColour, GREEN, ICON, IFACE, isNumbered, RED, shapeOf, WIFI, type Shape } from './shapes'
 import { speedSaid, speedText } from './speed'
 import type { Node } from './tree'
 import { WREN } from './wren'
@@ -111,7 +111,7 @@ export function HubArt({ node, shape, selected, ifaces }: { node: Node; shape: S
   const r = shape.round
   const d = discOf(node)
   // With one port for a cable only, its number says nothing.
-  const numbered = cablePorts(node) > 1
+  const numbered = isNumbered(node)
   return (
     <>
       {selected && <circle r={r + IFACE + 4} fill="none" stroke={SELECTED} strokeWidth={2.5} />}
