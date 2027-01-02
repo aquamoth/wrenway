@@ -1,5 +1,5 @@
 // Where the phone is on the floor plans while someone walks (#523), from what its browser tells of its own
-// position (WebXR, useFollowing.ts): plain logic, no browser. Two walks through a real home with an Android
+// position (WebXR, useFollowing.ts): plain logic, no browser. Walks through a real home with an Android
 // phone are behind the numbers (docs/development/features.md, "Wi-Fi coverage").
 //
 // The phone tells how far it moved, in metres, on a map it makes up as it goes. Whoever walks says twice where
@@ -11,8 +11,10 @@
 //   between them from one frame to the next. Such a flip is undone here, as the phone didn't move. Where that
 //   brings it back to a map that was placed, those places count again, so that flips don't add up. A small
 //   jump is the phone putting itself right, and is taken as it is.
-// - **After losing track for more than a moment nothing is sure**, as the phone may be on a new map, and after
-//   less where it comes back somewhere else or turned: they are asked twice again. How long a metre is on the plans is known by then.
+// - **After losing track the phone may be on another map.** Its motion sensor goes on without the camera and tells
+//   how far it turned meanwhile, so that a turned map is undone too, for a few seconds of walking on. After
+//   longer, or without that sensor after more than a moment, nothing is sure: they are asked twice again. How
+//   long a metre is on the plans is known by then.
 // - **The height tells the level.**
 //
 // Seen from above, the phone's x is to the right and its z is down, as on the plans.
@@ -44,6 +46,13 @@ const LAST = 4
 const MOMENT = 1
 /** How long it may until that is said. */
 const BLINK = 0.5
+/** How long it may where its motion sensor tells how it turned meanwhile. */
+const SENSED = 5
+/** Further than someone walks who has lost track, in metres and metres a second, or turned otherwise than the motion sensor says, in radians: it came back on another map. */
+const OTHER = { by: 0.3, speed: 0.6, turn: 0.2 }
+/** What is gone by of the time before it lost track, in seconds: how fast they walked, for as long as `WALKS_ON`, and how the sensor lies to the map. */
+const BEFORE = 0.8
+const WALKS_ON = 1
 /** How long the page may hear nothing at all, in seconds: a busy phone keeps track meanwhile, one that was put away doesn't. */
 const SILENT = 5
 /** A jump: faster than anyone walks (m/s), or turns (radians/s), and by more than the phone wavers. */
@@ -99,6 +108,8 @@ type Undo = { turn: number; by: Pt; up: number }
 export function follower(level: number) {
   /** The phone's last position as it told it, and as it is without the flips. */
   let last: { now: number; told: Pose; pose: Pose } | undefined
+  /** The last moments before that, the oldest first, and which way the motion sensor said the phone pointed. */
+  let before: { now: number; pose: Pose; facing: number | undefined }[] = []
   /** Since when it has lost track. */
   let lost: number | undefined
   /** What undoes the flips so far. */
@@ -136,6 +147,20 @@ export function follower(level: number) {
     if (back) ({ undo, fit, said } = back)
   }
 
+  /** What the phone's position would be on the map it was on, if it is on another after losing track; nothing if it is still on that one. Undefined where that can't be told. */
+  const meanwhile = (now: number, told: Pose, facing: number | undefined): { other?: Pose } | undefined => {
+    const [from, { pose }] = [before[0], last!]
+    if (facing === undefined || from?.facing === undefined) return undefined
+    const heading = from.pose.heading + short(facing - from.facing)
+    const moved = length(minus(flat(told), flat(last!.told)))
+    const gone = now - lost!
+    if (Math.abs(short(told.heading + undo.turn - heading)) < OTHER.turn && moved < OTHER.by + OTHER.speed * gone) return {}
+    const on = last!.now > from.now ? Math.min(gone, WALKS_ON) / (last!.now - from.now) : 0
+    // The height is the same on both, but for how the phone was raised or lowered.
+    const up = told.y + undo.up
+    return { other: { x: pose.x + (pose.x - from.pose.x) * on, y: Math.abs(up - pose.y) < CLIMBS ? up : pose.y, z: pose.z + (pose.z - from.pose.z) * on, heading } }
+  }
+
   const climb = (y: number, seconds: number) => {
     if (height === undefined) return
     const up = y - height
@@ -146,8 +171,8 @@ export function follower(level: number) {
   }
 
   return {
-    /** The phone told where it is at `now`, or that it has lost track. */
-    tells(now: number, told: Pose | undefined) {
+    /** The phone told where it is at `now`, or that it has lost track; and which way its motion sensor says it points, from any beginning. */
+    tells(now: number, told: Pose | undefined, facing?: number) {
       if (!told) {
         lost ??= now
         return
@@ -157,7 +182,10 @@ export function follower(level: number) {
         const shift = length(minus(flat(told), flat(last.told)))
         const turn = Math.abs(short(told.heading - last.told.heading))
         const astray = lost !== undefined && now - lost > ASTRAY.after && (shift > ASTRAY.by || turn > ASTRAY.turn)
-        if (seconds > SILENT || astray || (lost !== undefined && now - lost > MOMENT)) {
+        const known = lost !== undefined && now - lost > ASTRAY.after && now - lost < SENSED ? meanwhile(now, told, facing) : undefined
+        if (known) {
+          if (known.other) flip(told, { pose: known.other })
+        } else if (seconds > SILENT || astray || (lost !== undefined && now - lost > MOMENT)) {
           said = []
           fit = undefined
           first = !metre
@@ -171,6 +199,8 @@ export function follower(level: number) {
       }
       const pose = undone(told, undo)
       climb(pose.y, last ? now - last.now : 0)
+      if (lost !== undefined) before = []
+      before = [...before.filter((b) => now - b.now < BEFORE), { now, pose, facing }]
       last = { now, told, pose }
       lost = undefined
       if (fit) sure = onPlans(pose, fit).at

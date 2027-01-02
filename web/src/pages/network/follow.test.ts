@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { follower, type Pose } from './follow'
-import { poseOf } from './useFollowing'
+import { facingOf, poseOf } from './useFollowing'
 
 const pose = (x: number, z: number, more: Partial<Pose> = {}): Pose => ({ x, y: 0, z, heading: 0, ...more })
 /** A plan where a metre is 40 long, and up is the way the phone's x goes. */
@@ -11,7 +11,7 @@ const near = (at: { x: number; y: number } | undefined, x: number, z: number) =>
 }
 
 /** Someone who walks with a phone, which tells ten times a second. `map` is what its own map makes of where it really is. */
-function walker() {
+function walker({ sensor = false } = {}) {
   const phone = follower(0)
   let now = 0
   let at = pose(0, 0)
@@ -27,7 +27,8 @@ function walker() {
         const part = (a: number, b: number) => a + ((b - a) * i) / steps
         at = { x: part(from.x, x), z: part(from.z, z), y: part(from.y, y), heading: part(from.heading, heading) }
         now += 0.1
-        phone.tells(now, map(at))
+        // The motion sensor begins elsewhere, and knows nothing of maps.
+        phone.tells(now, map(at), sensor ? at.heading + 2 : undefined)
       }
     },
     /** From here on the phone is on a map that is turned a quarter and lies elsewhere, or on its first again. */
@@ -40,6 +41,10 @@ function walker() {
     loses: (seconds: number) => {
       phone.tells(now, undefined)
       now += seconds
+    },
+    /** Walks and turns meanwhile, unseen. */
+    unseen: (x: number, z: number, heading: number) => {
+      at = { ...at, x, z, heading }
     },
     /** The page is too busy to hear of anything. */
     stalls: (seconds: number) => {
@@ -56,8 +61,8 @@ function walker() {
 }
 
 /** The same, placed by saying twice where they are. */
-function placed() {
-  const who = walker()
+function placed(more: { sensor?: boolean } = {}) {
+  const who = walker(more)
   who.here()
   who.to(4, 0)
   who.here()
@@ -145,6 +150,36 @@ test('a phone that comes back turned after half a second is placed again', () =>
   near(who.now.at, 1, 2)
 })
 
+test('with a motion sensor, one that comes back on a turned map goes on, whoever turned meanwhile', () => {
+  const who = placed({ sensor: true })
+  who.to(4, 2)
+  who.loses(2.9)
+  // They walked on for a second, and turned as the map did the other way: by its heading alone it never moved.
+  who.unseen(4, 3, -Math.PI / 2)
+  who.turned(true)
+  who.to(4, 3)
+  expect(who.now.asks).toBeUndefined()
+  who.to(1, 3)
+  expect(off(who, 1, 3)).toBeLessThan(0.3)
+  expect(who.now.heading).toBeCloseTo(-Math.PI)
+  // Back on the first map, its places count again.
+  who.turned(false)
+  who.to(0, 1)
+  near(who.now.at, 0, 1)
+})
+
+test('with a motion sensor, one that turned and kept its map is taken at its word, and after long is placed again', () => {
+  const who = placed({ sensor: true })
+  who.loses(3)
+  who.unseen(4.5, 1, 1.5)
+  who.to(4.5, 1)
+  expect(who.now.asks).toBeUndefined()
+  near(who.now.at, 4.5, 1)
+  who.loses(8)
+  who.to(4.5, 1)
+  expect(who.now.asks).toEqual({ to: 'place' })
+})
+
 test('a page that is busy for a while loses nothing, and one that was away for long is placed again', () => {
   const who = placed()
   who.stalls(3)
@@ -227,4 +262,15 @@ test('which way a phone points is told upright, tilted as it is held, and flat',
   }
   for (const tilt of [-0.3, 0, 0.8, Math.PI / 2 - 0.01]) for (const right of [0, 1, -2]) expect(held(right, tilt).heading).toBeCloseTo(right)
   expect(held(0, 0)).toMatchObject({ x: 1, y: 2, z: 3 })
+})
+
+test('the motion sensor tells the same turns, however the phone is held', () => {
+  // Upright, its back to the north: no turn about z, a quarter about x.
+  const upright = facingOf({ alpha: 0, beta: 90, gamma: 0 })!
+  expect(facingOf({ alpha: 330, beta: 90, gamma: 0 })! - upright).toBeCloseTo(Math.PI / 6)
+  expect(facingOf({ alpha: 330, beta: 20, gamma: 0 })! - upright).toBeCloseTo(Math.PI / 6)
+  // Past upright, as when it looks at the ceiling, the angles are told from the other side.
+  expect(facingOf({ alpha: 330, beta: 130, gamma: 0 })! - upright).toBeCloseTo(Math.PI / 6)
+  expect(facingOf({ alpha: 150, beta: 50, gamma: -180 })! - upright).toBeCloseTo(Math.PI / 6)
+  expect(facingOf({ alpha: null, beta: null, gamma: null })).toBeUndefined()
 })

@@ -11,6 +11,8 @@ import { setLevel } from './level'
 
 /** How often the page shows where the phone is, in milliseconds. */
 const SHOWN_EVERY = 100
+/** How old what the motion sensor said may be, in seconds. */
+const HEARD = 0.5
 
 /** A phone being followed: where it is just now, for `useSyncExternalStore`, and what whoever walks tells. */
 export type Following = {
@@ -49,6 +51,13 @@ async function follow(level: number, onEnd: () => void): Promise<Following> {
   const session = await navigator.xr!.requestSession('immersive-ar', { requiredFeatures: ['local', 'dom-overlay'], domOverlay: { root: document.body } })
   const phone = follower(level)
   let over = false
+  /** Which way the phone points by its motion sensor, and when it said so. Chrome goes on telling while the camera is open. */
+  let turned: { facing: number; at: number } | undefined
+  const onTurn = (e: DeviceOrientationEvent) => {
+    const facing = facingOf(e)
+    turned = facing === undefined ? undefined : { facing, at: seconds() }
+  }
+  session.addEventListener('end', () => window.removeEventListener('deviceorientation', onTurn))
   const end = () => {
     if (!over) void session.end().catch(() => {})
   }
@@ -57,13 +66,14 @@ async function follow(level: number, onEnd: () => void): Promise<Following> {
     const gl = document.createElement('canvas').getContext('webgl2', { xrCompatible: true })
     if (!gl) throw new Error('no WebGL')
     await session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) })
+    window.addEventListener('deviceorientation', onTurn)
     const space = await session.requestReferenceSpace('local')
     const onFrame = (_: number, frame: XRFrame) => {
       if (over) return
       session.requestAnimationFrame(onFrame)
       const pose = frame.getViewerPose(space)
       // None while it has lost track, or one it only guesses.
-      phone.tells(seconds(), pose && !pose.emulatedPosition ? poseOf(pose.transform) : undefined)
+      phone.tells(seconds(), pose && !pose.emulatedPosition ? poseOf(pose.transform) : undefined, turned && seconds() - turned.at < HEARD ? turned.facing : undefined)
     }
     session.requestAnimationFrame(onFrame)
   } catch (e) {
@@ -112,4 +122,16 @@ export function poseOf({ position, orientation }: Pick<XRRigidTransform, 'positi
   const edge = { x: 2 * (x * y - w * z), z: 2 * (y * z + w * x) }
   const down = ahead.y < 0 ? 1 : -1
   return { x: position.x, y: position.y, z: position.z, heading: Math.atan2(ahead.x + down * edge.x, -(ahead.z + down * edge.z)) }
+}
+
+/** Which way the phone points by its motion sensor, as `poseOf` has it but from any beginning; nothing on one without. */
+export function facingOf({ alpha, beta, gamma }: Pick<DeviceOrientationEvent, 'alpha' | 'beta' | 'gamma'>): number | undefined {
+  if (alpha === null || beta === null || gamma === null) return undefined
+  const half = (degrees: number) => [Math.sin((degrees * Math.PI) / 360), Math.cos((degrees * Math.PI) / 360)]
+  const [[a, A], [b, B], [c, C]] = [half(alpha), half(beta), half(gamma)]
+  // The turns about z, x and y, one after the other.
+  const [x, y, z, w] = [A * b * C - a * B * c, A * B * c + a * b * C, A * b * c + a * B * C, A * B * C - a * b * c]
+  // Its z is up, where WebXR's y is: a quarter back about x.
+  const k = Math.SQRT1_2
+  return poseOf({ position: { x: 0, y: 0, z: 0, w: 1 } as DOMPointReadOnly, orientation: { x: k * (x - w), y: k * (y + z), z: k * (z - y), w: k * (w + x) } as DOMPointReadOnly }).heading
 }
