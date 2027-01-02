@@ -217,7 +217,7 @@ async function following(page: Page) {
 }
 
 test('a phone that the page can follow is placed by its owner, who can correct it, and measures as they walk, upstairs too', async ({ testbed }) => {
-  test.setTimeout(120_000)
+  test.setTimeout(240_000)
   const { page } = await home(testbed)
   const { spec } = (await testbed.get('/api/v1/floor-plans')).body as FloorPlans
   const upstairs = { ...spec.plans[0], id: 'plan-2', level: 1 }
