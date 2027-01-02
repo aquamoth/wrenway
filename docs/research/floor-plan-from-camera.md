@@ -60,6 +60,6 @@ node serve.mjs <folder outside the repository> 8443
 node try.mjs https://localhost:8443/ <node_modules/@playwright/test> <folder for pictures>
 ```
 
-The made-up home passes: every wall within 0.06 m, by the floor and by the ceiling, corners put right once the ceiling is found, and the second room and its door in place although the phone's map turned on the way. It proves the page's sums, nothing about ARCore.
+The made-up home passes: every wall within 0.06 m, corners put right once the ceiling is found, and the second room and its door in place although the phone's map turned on the way. It proves the page's sums, nothing about ARCore.
 
 A recording shows the inside of a home: it stays out of the repository.
