@@ -2,15 +2,17 @@
 // position (WebXR, useFollowing.ts): plain logic, no browser. Two walks through a real home with an Android
 // phone are behind the numbers (docs/development/features.md, "Wi-Fi coverage").
 //
-// The phone tells how far it moved, in metres, on a map it makes up as it goes. Two taps on the floor plan,
-// some way apart, tell how that map lies on the plans. Then:
+// The phone tells how far it moved, in metres, on a map it makes up as it goes. Whoever walks says twice where
+// they are on the floor plan, some way apart, and that tells how this map lies on the plans. Then:
 //
+// - **They may correct it at any time.** A small correction is one more place to go by, which makes the whole more
+//   exact. A large one says that those before it are wrong: the phone goes there, and the next one turns it.
 // - **Its map may turn.** A phone that lost track may make a new map, turned against the old one, and later flip
 //   between them from one frame to the next. Such a flip is undone here, as the phone didn't move. Where that
-//   brings it back to a map that was placed by taps, those count again, so that flips don't add up. A small
+//   brings it back to a map that was placed, those places count again, so that flips don't add up. A small
 //   jump is the phone putting itself right, and is taken as it is.
-// - **After losing track for more than a moment nothing is sure**, as the phone may be on a new map: two new
-//   taps are asked for. How long a metre is on the plans is known by then.
+// - **After losing track for more than a moment nothing is sure**, as the phone may be on a new map: they
+//   are asked twice again. How long a metre is on the plans is known by then.
 // - **The height tells the level.**
 //
 // Seen from above, the phone's x is to the right and its z is down, as on the plans.
@@ -19,8 +21,8 @@ import type { Pt } from './layout'
 /** Where the phone is on its own map, in metres, and which way it points, in radians clockwise from -z. */
 export type Pose = { x: number; y: number; z: number; heading: number }
 
-/** What is asked of whoever walks: to raise the phone so that it sees the room, to tap where they stand, or to walk on first. */
-export type Asks = { to: 'look' } | { to: 'tap' } | { to: 'walk'; metres: number }
+/** What is asked of whoever walks: to raise the phone so that it sees the room, to say where they stand, or to walk on first, of which they walked a `part`. */
+export type Asks = { to: 'look' } | { to: 'place' } | { to: 'walk'; metres: number; part: number }
 
 export type Followed = {
   /** What to do now; nothing while the position is sure. */
@@ -32,8 +34,12 @@ export type Followed = {
   level: number
 }
 
-/** How far apart the two taps are at least, in metres; later ones needn't tell how long a metre is. */
+/** How far apart the two places are at least, in metres; later ones needn't tell how long a metre is. */
 const APART = { first: 3, again: 2 }
+/** A correction by more than this, in metres, is a large one. The phone wandered by about half a metre. */
+const LARGE = 1.5
+/** How many places are gone by: the last ones, as the phone's map wanders. */
+const LAST = 4
 /** How long the phone may lose track before it may be on a new map, in seconds. Single frames did no harm, 11 seconds did. */
 const MOMENT = 1
 /** How long it may until that is said. */
@@ -44,7 +50,7 @@ const SILENT = 5
 const JUMPS = { speed: 5, by: 0.2, spin: 10, turn: 0.35 }
 /** A jump that is this long, or turns (`JUMPS.turn`), is between two maps. The phone put itself right by 1.1 m at most. */
 const FLIPS = 2
-/** How near a map's own taps and an undone flip agree on where the phone is when it is on that map again: in metres, and radians. */
+/** How near a map's own places and an undone flip agree on where the phone is when it is on that map again: in metres, and radians. */
 const SAME = { by: 2, turn: 0.35 }
 /** How far up or down is another level, in metres, and how far one is from the next until the phone has been there. */
 const CLIMBS = 1.5
@@ -61,14 +67,29 @@ const minus = (a: Pt, b: Pt): Pt => ({ x: a.x - b.x, y: a.y - b.y })
 const along = (angle: number, length = 1): Complex => ({ x: Math.cos(angle) * length, y: Math.sin(angle) * length })
 const length = (a: Pt) => Math.hypot(a.x, a.y)
 const angle = (a: Complex) => Math.atan2(a.y, a.x)
-const middle = (a: Pt, b: Pt): Pt => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 })
 /** An angle the short way round. */
 const short = (a: number) => Math.atan2(Math.sin(a), Math.cos(a))
 
-/** A tap: where on the plans, and where the phone was on its own map. */
-type Tap = { at: Pt; phone: Pt }
+/** They said where they are: where on the plans, and where the phone was on its own map. */
+type Said = { at: Pt; phone: Pt }
 /** How the phone's map lies on the plans: `at = by * phone + from`. */
 type Fit = { by: Complex; from: Pt }
+
+/** What lies best on all that was said: how far to turn and, where a `metre` isn't known, how long one is. */
+function fitted(said: Said[], metre: number | undefined): Fit {
+  const middle = (of: (s: Said) => Pt): Pt => ({ x: said.reduce((sum, s) => sum + of(s).x, 0) / said.length, y: said.reduce((sum, s) => sum + of(s).y, 0) / said.length })
+  const [at, phone] = [middle((s) => s.at), middle((s) => s.phone)]
+  let by: Complex = { x: 0, y: 0 }
+  let spread = 0
+  for (const s of said) {
+    const [p, q] = [minus(s.phone, phone), minus(s.at, at)]
+    by = plus(by, times({ x: p.x, y: -p.y }, q))
+    spread += length(p) ** 2
+  }
+  by = along(angle(by), metre ?? length(by) / spread)
+  return { by, from: minus(at, times(by, phone)) }
+}
+
 /** What undoes the flips: a turn, then a step, and one up. */
 type Undo = { turn: number; by: Pt; up: number }
 
@@ -80,12 +101,13 @@ export function follower(level: number) {
   let lost: number | undefined
   /** What undoes the flips so far. */
   let undo: Undo = { turn: 0, by: { x: 0, y: 0 }, up: 0 }
-  let taps: Tap[] = []
+  let said: Said[] = []
   let fit: Fit | undefined
-  /** The maps of the phone's that were placed by taps, the first one first. */
-  let placed: { undo: Undo; fit: Fit }[] = []
-  /** How long a metre is on the plans. */
+  /** The maps of the phone's that were placed, the first one first. */
+  let placed: { undo: Undo; fit: Fit; said: Said[] }[] = []
+  /** How long a metre is on the plans, once the first map tells, and whether that is still the map it is on. */
   let metre: number | undefined
+  let first = true
   /** The height the phone is carried at on this level. */
   let height: number | undefined
   /** Where it was when that was last sure. */
@@ -109,7 +131,7 @@ export function follower(level: number) {
       const there = onPlans(undone(told, map.undo), map.fit)
       return length(minus(there.at, here.at)) < SAME.by * metre! && Math.abs(short(there.heading - here.heading)) < SAME.turn
     })
-    if (back) ({ undo, fit } = back)
+    if (back) ({ undo, fit, said } = back)
   }
 
   const climb = (y: number, seconds: number) => {
@@ -133,8 +155,11 @@ export function follower(level: number) {
         const shift = length(minus(flat(told), flat(last.told)))
         const turn = Math.abs(short(told.heading - last.told.heading))
         if (seconds > SILENT || (lost !== undefined && now - lost > MOMENT)) {
-          taps = []
+          said = []
           fit = undefined
+          first = !metre
+          // Perhaps another map, which is then placed beside those before.
+          undo = { ...undo }
         } else {
           const jumped = shift > JUMPS.by && shift / seconds > JUMPS.speed
           const spun = turn > JUMPS.turn && turn / seconds > JUMPS.spin
@@ -148,31 +173,26 @@ export function follower(level: number) {
       if (fit) sure = onPlans(pose, fit).at
     },
 
-    /** They tapped where they stand, on `on`. Whether that was asked for now. */
-    taps(now: number, at: Pt, on: number): boolean {
-      if (this.followed(now).asks?.to !== 'tap') return false
+    /** They say that they stand at `at`, on the level `on`. Whether that can be used now. */
+    here(now: number, at: Pt, on: number): boolean {
+      const { asks } = this.followed(now)
+      if (asks && asks.to !== 'place') return false
       const phone = flat(last!.pose)
-      const [first] = taps
-      if (first) {
-        const [walked, tapped] = [minus(phone, first.phone), minus(at, first.at)]
-        if (length(tapped) < 1) return false
-        metre ??= length(tapped) / length(walked)
-        const by = along(angle(tapped) - angle(walked), metre)
-        fit = { by, from: minus(middle(at, first.at), times(by, middle(phone, first.phone))) }
-        placed.push({ undo, fit })
-      }
-      taps = [...taps, { at, phone }]
+      if (!fit && said.length && length(minus(at, said[0].at)) < 1) return false
+      // One near by says the same again, and better.
+      const apart = first ? APART.first : APART.again
+      const wrong = fit && said.length > 1 && length(minus(onPlans(last!.pose, fit).at, at)) > LARGE * metre!
+      const before = wrong ? [] : said.filter((s) => !fit || length(minus(s.phone, phone)) >= apart)
+      said = [...before, { at, phone }].slice(-LAST)
+      if (said.length > 1) {
+        fit = fitted(said, first ? undefined : metre)
+        metre = length(fit.by)
+      } else if (fit) fit = { by: fit.by, from: minus(at, times(fit.by, phone)) }
+      if (fit) placed = [...placed.filter((map) => map.undo !== undo), { undo, fit, said }]
       level = on
       height = last!.pose.y
       sure = at
       return true
-    },
-
-    /** The dot is wrong: they place it from the start again. */
-    again() {
-      taps = []
-      placed = []
-      fit = metre = sure = undefined
     },
 
     followed(now: number): Followed {
@@ -180,8 +200,9 @@ export function follower(level: number) {
       const asks = (): Asks | undefined => {
         if (unsure) return { to: 'look' }
         if (fit) return undefined
-        const left = taps.length ? (metre ? APART.again : APART.first) - length(minus(flat(last!.pose), taps[0].phone)) : 0
-        return left > 0 ? { to: 'walk', metres: Math.ceil(left) } : { to: 'tap' }
+        const of = metre ? APART.again : APART.first
+        const left = said.length ? of - length(minus(flat(last!.pose), said[0].phone)) : 0
+        return left > 0 ? { to: 'walk', metres: Math.ceil(left), part: 1 - left / of } : { to: 'place' }
       }
       const asked = asks()
       return { asks: asked, at: sure, heading: asked || !fit ? undefined : short(onPlans(last!.pose, fit).heading), level }

@@ -45,7 +45,8 @@ function walker() {
     stalls: (seconds: number) => {
       now += seconds
     },
-    tap: (level = 0) => phone.taps(now, onPlan(at.x, at.z), level),
+    /** Says where they are, `off` by so much, in metres. */
+    here: (level = 0, off = { x: 0, z: 0 }) => phone.here(now, onPlan(at.x + off.x, at.z + off.z), level),
     get now() {
       return phone.followed(now)
     },
@@ -54,42 +55,41 @@ function walker() {
   return self
 }
 
-/** The same, placed by two taps. */
+/** The same, placed by saying twice where they are. */
 function placed() {
   const who = walker()
-  who.tap()
+  who.here()
   who.to(4, 0)
-  who.tap()
+  who.here()
   return who
 }
 
-test('two taps three metres apart tell where the phone is from then on, and which way it points', () => {
+test('two places three metres apart tell where the phone is from then on, and which way it points', () => {
   const who = walker()
   expect(follower(0).followed(0).asks).toEqual({ to: 'look' })
-  expect(who.now.asks).toEqual({ to: 'tap' })
-  expect(who.tap()).toBe(true)
-  expect(who.now.asks).toEqual({ to: 'walk', metres: 3 })
+  expect(who.now.asks).toEqual({ to: 'place' })
+  expect(who.here()).toBe(true)
+  expect(who.now.asks).toEqual({ to: 'walk', metres: 3, part: 0 })
   who.to(1.5, 0)
-  expect(who.now.asks).toEqual({ to: 'walk', metres: 2 })
-  expect(who.tap()).toBe(false)
+  expect(who.now.asks).toEqual({ to: 'walk', metres: 2, part: 0.5 })
+  expect(who.here()).toBe(false)
   who.to(4, 0)
-  expect(who.now.asks).toEqual({ to: 'tap' })
-  who.tap()
+  expect(who.now.asks).toEqual({ to: 'place' })
+  who.here()
   who.to(4, 3, { heading: Math.PI / 2 })
   expect(who.now.asks).toBeUndefined()
   near(who.now.at, 4, 3)
   // The phone's x is up on the plan.
   expect(who.now.heading).toBeCloseTo(0)
-  expect(who.tap()).toBe(false)
 })
 
-test('a map that turns from one frame to the next moves nobody, before the second tap as after it', () => {
+test('a map that turns from one frame to the next moves nobody, before the second place as after it', () => {
   const who = walker()
-  who.tap()
+  who.here()
   who.to(2, 0)
   who.turned(true)
   who.to(4, 0)
-  who.tap()
+  who.here()
   near(who.now.at, 4, 0)
   who.to(4, 2)
   who.turned(false)
@@ -106,7 +106,7 @@ test('a small jump is the phone putting itself right', () => {
   near(who.now.at, 5, 1)
 })
 
-test('a phone that lost track for a moment goes on, and for longer is placed again by two taps', () => {
+test('a phone that lost track for a moment goes on, and for longer is placed again', () => {
   const who = placed()
   who.loses(0.7)
   expect(who.now.asks).toEqual({ to: 'look' })
@@ -118,15 +118,15 @@ test('a phone that lost track for a moment goes on, and for longer is placed aga
   near(who.now.at, 4, 1)
   who.turned(true)
   who.to(4, 1)
-  expect(who.now.asks).toEqual({ to: 'tap' })
-  who.tap()
-  expect(who.now.asks).toEqual({ to: 'walk', metres: 2 })
+  expect(who.now.asks).toEqual({ to: 'place' })
+  who.here()
+  expect(who.now.asks).toMatchObject({ to: 'walk', metres: 2 })
   who.to(4, 3.1)
-  who.tap()
+  who.here()
   who.to(0, 3)
   near(who.now.at, 0, 3)
 
-  // Back on its first map, those taps count again.
+  // Back on its first map, those places count again.
   who.turned(false)
   who.to(0, 1)
   near(who.now.at, 0, 1)
@@ -141,7 +141,7 @@ test('a page that is busy for a while loses nothing, and one that was away for l
   who.stalls(20)
   expect(who.now.asks).toEqual({ to: 'look' })
   who.to(4, 1)
-  expect(who.now.asks).toEqual({ to: 'tap' })
+  expect(who.now.asks).toEqual({ to: 'place' })
 })
 
 test('the stairs lead to another level, and a phone held low to none', () => {
@@ -160,16 +160,50 @@ test('the stairs lead to another level, and a phone held low to none', () => {
   expect(who.now.level).toBe(1)
 })
 
-test('whoever sees that the dot is wrong places it from the start again', () => {
-  const who = placed()
-  who.phone.again()
-  expect(who.now).toMatchObject({ asks: { to: 'tap' }, at: undefined })
-  who.tap(1)
+/** How far off the dot is, in metres. */
+const off = (who: ReturnType<typeof walker>, x: number, z: number) => Math.hypot(who.now.at!.x - onPlan(x, z).x, who.now.at!.y - onPlan(x, z).y) / 40
+
+test('each small correction makes it more exact, and the dot needn\'t be quite there', () => {
+  const who = walker()
+  who.here()
+  who.to(3, 0)
+  // Half a metre off to the side turns it by some ten degrees.
+  who.here(0, { x: 0, z: 0.5 })
+  who.to(9, 0)
+  expect(off(who, 9, 0)).toBeGreaterThan(1)
+  who.here()
+  expect(off(who, 9, 0)).toBeLessThan(0.3)
+  who.to(3, 6)
+  who.here()
   who.to(0, 0)
-  who.tap(1)
-  who.to(2, 2)
-  near(who.now.at, 2, 2)
+  expect(off(who, 0, 0)).toBeLessThan(0.3)
+})
+
+test('corrected again at much the same spot, the last time counts', () => {
+  const who = placed()
+  for (const z of [0.6, -0.5, 0.4]) who.here(0, { x: 0, z })
+  who.to(4, 0.5)
+  who.here()
+  who.to(0, 4)
+  expect(off(who, 0, 4)).toBeLessThan(0.1)
+})
+
+test('a large correction moves the dot there at once, and the next one turns it', () => {
+  const who = walker()
+  who.here()
+  who.to(4, 0)
+  // They took another room for theirs: the dot goes the wrong way from then on.
+  who.here(0, { x: -4, z: 4 })
+  who.to(4, 4)
+  expect(off(who, 4, 4)).toBeGreaterThan(3)
+  who.here(1)
+  near(who.now.at, 4, 4)
   expect(who.now.level).toBe(1)
+  who.to(0, 4)
+  expect(off(who, 0, 4)).toBeGreaterThan(3)
+  who.here(1)
+  who.to(1, 1)
+  near(who.now.at, 1, 1)
 })
 
 test('which way a phone points is told upright, tilted as it is held, and flat', () => {

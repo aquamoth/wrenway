@@ -16,9 +16,8 @@ const SHOWN_EVERY = 100
 export type Following = {
   now: () => Followed
   subscribe: (listener: () => void) => () => void
-  /** They tapped where they stand, on a plan of `level`. */
-  tap: (at: Pt, level: number) => void
-  again: () => void
+  /** They say that they stand at `at`, on `level`. Whether that could be used. */
+  here: (at: Pt, level: number) => boolean
   end: () => void
 }
 
@@ -92,12 +91,10 @@ async function follow(level: number, onEnd: () => void): Promise<Following> {
       listeners.add(listener)
       return () => void listeners.delete(listener)
     },
-    tap: (at, level) => {
-      if (phone.taps(seconds(), at, level)) look()
-    },
-    again: () => {
-      phone.again()
+    here: (at, level) => {
+      const used = phone.here(seconds(), at, level)
       look()
+      return used
     },
     end,
   }

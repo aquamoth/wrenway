@@ -9,13 +9,12 @@
 // done. The card is green then, with what was measured there, and the next tap is the next place. Every place measured has its colour then, whichever access point or band was looked at before, so
 // that it shows where they have been.
 //
-// A browser that can follow the phone (#523, useFollowing.ts) offers to: two taps tell where the phone is, and
-// then a blue dot goes along, and places are measured on the way. What to do is said by the dot too while
-// something is asked, as that is where whoever walks looks.
+// A browser that can follow the phone (#523, useFollowing.ts) offers to: whoever walks says twice where they are,
+// and then a blue dot goes along, and places are measured on the way (FollowingPhone.tsx).
 //
 // A dot is filled where the phone heard the access point, a ring where only the access point heard the
 // phone, and a grey one where the access point wasn't measured, which is no weak signal.
-import { useCallback, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { useCallback, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api } from '../../api/client'
 import { useLive } from '../../api/live'
 import { write } from '../../api/write'
@@ -25,10 +24,11 @@ import { ConfirmDialog } from '../../ui/ConfirmDialog'
 import { cx } from '../../ui/cx'
 import { Segmented } from '../../ui/Segmented'
 import { useOpenSheet, type SheetProps } from '../../ui/sheets'
-import { bandsOf, colourOf, heatOf, knownOf, listed, RAMP, rowsOf, says, saysWalking, signalAt, signalOnAny, unmeasured, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
+import { bandsOf, colourOf, heatOf, knownOf, listed, RAMP, rowsOf, says, signalAt, signalOnAny, unmeasured, type Band, type Heat, type Measurement, type Row, type Signal } from './coverage'
+import { FollowingCard, Pin, usePlacing, You } from './FollowingPhone'
 import type { Pt } from './layout'
 import { MeasuringScreen } from './MeasuringScreen'
-import { NetworkMap, type NetworkMapProps } from './NetworkMap'
+import { NetworkMap, type Eye, type NetworkMapProps } from './NetworkMap'
 import { laid, planAt, toMap, type FloorPlans, type Laid } from './plans'
 import { apartIn, keyOf } from './tree'
 import { useFollowing, type Following } from './useFollowing'
@@ -38,8 +38,6 @@ const WHEN = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle
 /** What the map keeps free at the bottom as it opens, for the card at its highest: with a full list of signals. */
 const CARD = 260
 const INK = '#1e293b'
-/** The room what is said by the dot takes above it. */
-const BUBBLE = 120
 
 type AccessPoint = { id: string; name: string; measurable: boolean }
 
@@ -51,9 +49,10 @@ export function Coverage({ floorPlans, level, measuring: isMeasuring, ...map }: 
   const [wanted, setBand] = useState<Band>('5')
   const all = useMemo(() => laid(floorPlans), [floorPlans])
   const { can, following, start } = useFollowing(isMeasuring)
-  const here = useCallback(() => following && placeOf(following, all), [following, all])
+  const eye = useRef<Eye>(null)
+  const placing = usePlacing(following, eye, level)
+  const here = useCallback(() => (following && !placing.pin ? placeOf(following, all) : undefined), [following, placing.pin, all])
   const { spot, measuring, refused, stand } = useMeasuring(isMeasuring, following && here)
-  const walking = useWalking(following, here, !!measuring?.on)
   const done = isMeasuring && !!spot && !!measuring?.place?.done && !measuring.trouble && !refused
   const [startingOver, setStartingOver] = useState(false)
 
@@ -78,7 +77,7 @@ export function Coverage({ floorPlans, level, measuring: isMeasuring, ...map }: 
   }, [all, plans, measurements, shown, floorPlans])
 
   const onTap = (at: Pt) => {
-    if (following) return planAt(plans, at) && following.tap(at, level)
+    if (following) return placing.tap(at)
     // Not before the phone is found: there is nobody to ask until then.
     if (refused || measuring?.trouble || !measuring?.on) return
     const on = planAt(plans, at)
@@ -106,7 +105,8 @@ export function Coverage({ floorPlans, level, measuring: isMeasuring, ...map }: 
           foot: CARD,
           onHub: (node) => accessPoints.some((a) => a.id === node.id) && setAccessPoint(node.id === chosen ? undefined : node.id),
           onTap: isMeasuring ? onTap : undefined,
-          over: (screen) => (
+          eye,
+          over: (screen, middle) => (
             <>
               <svg className="pointer-events-none absolute inset-0 size-full">
                 <g role="list" aria-label="Measured places">
@@ -121,67 +121,62 @@ export function Coverage({ floorPlans, level, measuring: isMeasuring, ...map }: 
                   ))}
                 </g>
               </svg>
-              {following && <You following={following} level={level} screen={screen} says={walking} />}
+              {following && <You following={following} level={level} screen={screen} />}
+              {placing.pin && <Pin at={middle} />}
             </>
           ),
         }}
       />
       <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center px-3">
-        <section aria-label="Coverage" className={cx('pointer-events-auto flex w-full max-w-md flex-col gap-3 rounded-2xl p-4 shadow-lg', done ? 'bg-emerald-700' : 'bg-white')}>
-          {isMeasuring ? (
-            <>
-              <p role="status" className={cx('text-lg font-semibold', done && 'text-white')}>
-                {refused ?? (walking && !measuring?.trouble ? walking : says(measuring, done, wifi, nameOf))}
-              </p>
-              {can && !spot && !refused && !measuring?.trouble && (
-                <button type="button" onClick={() => start(level)} className="min-h-12 rounded-full bg-blue-600 px-4 font-semibold text-white active:bg-blue-700">
-                  Follow me as I walk
-                </button>
-              )}
-              {following && (
-                <div className="flex justify-between gap-4 font-semibold text-blue-600">
-                  <button type="button" onClick={following.again} className="min-h-11">
-                    Place me again
+        {following ? (
+          <FollowingCard following={following} placing={placing} on={() => !!here()} found={!!measuring?.on} trouble={refused ?? (measuring?.trouble ? says(measuring, false, wifi, nameOf) : undefined)} />
+        ) : (
+          <section aria-label="Coverage" className={cx('pointer-events-auto flex w-full max-w-md flex-col gap-3 rounded-2xl p-4 shadow-lg', done ? 'bg-emerald-700' : 'bg-white')}>
+            {isMeasuring ? (
+              <>
+                <p role="status" className={cx('text-lg font-semibold', done && 'text-white')}>
+                  {refused ?? says(measuring, done, wifi, nameOf)}
+                </p>
+                {can && !spot && !refused && !measuring?.trouble && (
+                  <button type="button" onClick={() => start(level)} className="min-h-12 rounded-full bg-blue-600 px-4 font-semibold text-white active:bg-blue-700">
+                    Follow me as I walk
                   </button>
-                  <button type="button" onClick={following.end} className="min-h-11">
-                    Stop following
+                )}
+                {done && (
+                  <div className="rounded-xl bg-white px-4 py-1">
+                    <Signals rows={rowsOf(measuring.place!, accessPoints)} done />
+                  </div>
+                )}
+                {!spot && measurements.length > 0 && (
+                  <button type="button" onClick={() => setStartingOver(true)} className="min-h-11 self-start font-semibold text-blue-600">
+                    Start over
                   </button>
-                </div>
-              )}
-              {done && (
-                <div className="rounded-xl bg-white px-4 py-1">
-                  <Signals rows={rowsOf(measuring.place!, accessPoints)} done />
-                </div>
-              )}
-              {!spot && !following && measurements.length > 0 && (
-                <button type="button" onClick={() => setStartingOver(true)} className="min-h-11 self-start font-semibold text-blue-600">
-                  Start over
-                </button>
-              )}
-            </>
-          ) : measurements.length === 0 ? (
-            <p role="status">Tap Measure on a phone that is on {wifi}.</p>
-          ) : (
-            <>
-              <div role="group" aria-label="Access point" className="-mx-4 flex gap-2 overflow-x-auto px-4">
-                <Chip on={!chosen} onClick={() => setAccessPoint(undefined)}>
-                  Best
-                </Chip>
-                {accessPoints.map(({ id, name }) => (
-                  <Chip key={id} on={chosen === id} onClick={() => setAccessPoint(id)}>
-                    {name}
+                )}
+              </>
+            ) : measurements.length === 0 ? (
+              <p role="status">Tap Measure on a phone that is on {wifi}.</p>
+            ) : (
+              <>
+                <div role="group" aria-label="Access point" className="-mx-4 flex gap-2 overflow-x-auto px-4">
+                  <Chip on={!chosen} onClick={() => setAccessPoint(undefined)}>
+                    Best
                   </Chip>
-                ))}
-              </div>
-              <div className="flex items-center justify-between gap-4">
-                <Scale />
-                {bands.length > 1 && <Segmented small aria-label="Band" options={bands.map(bandText)} value={bandText(band)} onChange={(text) => setBand(bands.find((b) => bandText(b) === text)!)} />}
-              </div>
-              <Key signals={dots.map((d) => d.signal)} />
-              {missing.length > 0 && <p role="status">Measure near {listed(missing, 'and')}.</p>}
-            </>
-          )}
-        </section>
+                  {accessPoints.map(({ id, name }) => (
+                    <Chip key={id} on={chosen === id} onClick={() => setAccessPoint(id)}>
+                      {name}
+                    </Chip>
+                  ))}
+                </div>
+                <div className="flex items-center justify-between gap-4">
+                  <Scale />
+                  {bands.length > 1 && <Segmented small aria-label="Band" options={bands.map(bandText)} value={bandText(band)} onChange={(text) => setBand(bands.find((b) => bandText(b) === text)!)} />}
+                </div>
+                <Key signals={dots.map((d) => d.signal)} />
+                {missing.length > 0 && <p role="status">Measure near {listed(missing, 'and')}.</p>}
+              </>
+            )}
+          </section>
+        )}
       </div>
       {isMeasuring && spot && !measuring?.place?.done && (
         <MeasuringScreen
@@ -228,37 +223,6 @@ function placeOf(following: Following, all: Laid[]) {
   if (asks || !at) return undefined
   const on = planAt(all.filter((p) => p.level === level), at)
   return on && { plan: on.id, ...on.part }
-}
-
-const NEVER = () => () => {}
-
-/** What to do now while the phone is followed, live. */
-function useWalking(following: Following | undefined, here: () => object | undefined, found: boolean): string | undefined {
-  return useSyncExternalStore(following?.subscribe ?? NEVER, () => following && saysWalking(following.now(), !!here(), found))
-}
-
-/** Where the phone is, as a blue dot that points where it does. Grey while that isn't sure, with what to do. */
-function You({ following, level, screen, says }: { following: Following; level: number; screen: (at: Pt) => Pt; says: string | undefined }) {
-  const now = useSyncExternalStore(following.subscribe, following.now)
-  if (!now.at || now.level !== level) return null
-  const { x, y } = screen(now.at)
-  return (
-    <>
-      <svg role="img" aria-label="You" className="pointer-events-none absolute size-12 -translate-1/2" style={{ left: x, top: y }} viewBox="-24 -24 48 48">
-        {now.heading !== undefined && <path d="M-9-9 0-22 9-9z" transform={`rotate(${(now.heading * 180) / Math.PI})`} className="fill-blue-600" />}
-        <circle r={10} strokeWidth={3} className={cx('stroke-white', now.asks ? 'fill-slate-500' : 'fill-blue-600')} />
-      </svg>
-      {now.asks && (
-        <p
-          aria-hidden="true"
-          className={cx('pointer-events-none absolute w-max max-w-56 -translate-x-1/2 rounded-xl bg-slate-900 px-3 py-2 text-center font-semibold text-white shadow-lg', y > BUBBLE && '-translate-y-full')}
-          style={{ left: `clamp(7.25rem, ${x}px, calc(100% - 7.25rem))`, top: y > BUBBLE ? y - 18 : y + 18 }}
-        >
-          {says}
-        </p>
-      )}
-    </>
-  )
 }
 
 /** A place that was measured: a tap, Enter or Space opens it. */

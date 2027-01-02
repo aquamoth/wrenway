@@ -169,21 +169,27 @@ test('an access point placed elsewhere keeps its measurements when only the map 
   expect(spec.places.find((p) => p.item.id === id)!.x).toBeLessThan(0.5)
 })
 
-/** Where a phone is, in metres, and whether it has lost track of that. */
-type Phone = { x: number; y: number; z: number; lost: boolean }
+/** Where a phone is, in metres. */
+type Phone = { x: number; y: number; z: number }
 type Walker = { walker: { to: (goal: Partial<Phone>) => Promise<void>; loses: (lost: boolean) => void } }
 
 /** Stands in for a phone's augmented reality (WebXR), which no desktop browser has, and walks with it. */
 async function following(page: Page) {
   await page.addInitScript(() => {
-    const phone: Phone = { x: 0, y: 0, z: 0, lost: false }
+    let lost = false
+    // Where it goes from and to, and when. It is asked just as the page is told, so that a slow machine sees it walk too.
+    let leg = { from: { x: 0, y: 0, z: 0 }, goal: { x: 0, y: 0, z: 0 }, began: 0, takes: 0 }
+    const now = () => {
+      const part = leg.takes && Math.min(1, (performance.now() - leg.began) / leg.takes)
+      const along = (key: 'x' | 'y' | 'z') => leg.from[key] + (leg.goal[key] - leg.from[key]) * part
+      return { x: along('x'), y: along('y'), z: along('z') }
+    }
     const session = Object.assign(new EventTarget(), {
       updateRenderState: async () => {},
       requestReferenceSpace: async () => ({}),
       requestAnimationFrame: (then: (now: number, frame: unknown) => void) =>
-        requestAnimationFrame((now) => {
-          const transform = { position: { ...phone }, orientation: { x: 0, y: 0, z: 0, w: 1 } }
-          then(now, { getViewerPose: () => (phone.lost ? null : { transform, emulatedPosition: false }) })
+        requestAnimationFrame((time) => {
+          then(time, { getViewerPose: () => (lost ? null : { transform: { position: now(), orientation: { x: 0, y: 0, z: 0, w: 1 } }, emulatedPosition: false }) })
         }),
       end: async () => session.dispatchEvent(new Event('end')),
     })
@@ -192,17 +198,12 @@ async function following(page: Page) {
     const walker: Walker['walker'] = {
       /** Two metres a second. */
       to: async (to) => {
-        const from = { ...phone }
+        const from = now()
         const goal = { ...from, ...to }
-        const began = performance.now()
-        const takes = 500 * Math.hypot(goal.x - from.x, goal.y - from.y, goal.z - from.z)
-        for (let part = 0; part < 1; ) {
-          await new Promise(requestAnimationFrame)
-          part = Math.min(1, (performance.now() - began) / takes)
-          for (const key of ['x', 'y', 'z'] as const) phone[key] = from[key] + (goal[key] - from[key]) * part
-        }
+        leg = { from, goal, began: performance.now(), takes: 500 * Math.hypot(goal.x - from.x, goal.y - from.y, goal.z - from.z) }
+        await new Promise((then) => setTimeout(then, leg.takes))
       },
-      loses: (lost) => void (phone.lost = lost),
+      loses: (to) => void (lost = to),
     }
     Object.assign(window, { walker, XRWebGLLayer: class {} })
   })
@@ -213,7 +214,7 @@ async function following(page: Page) {
   }
 }
 
-test('a phone that the page can follow is placed by two taps, and measures as its owner walks, upstairs too', async ({ testbed }) => {
+test('a phone that the page can follow is placed by its owner, who can correct it, and measures as they walk, upstairs too', async ({ testbed }) => {
   test.setTimeout(120_000)
   const { page } = await home(testbed)
   const { spec } = (await testbed.get('/api/v1/floor-plans')).body as FloorPlans
@@ -228,15 +229,47 @@ test('a phone that the page can follow is placed by two taps, and measures as it
   await expect(says).toHaveText('Tap where you stand.', { timeout: 60_000 })
   const canvas = (await page.locator('canvas').boundingBox())!
   const middle = { x: canvas.x + canvas.width / 2, y: canvas.y + canvas.height / 2 - 130 }
-  /** Where the plan shows a point of the phone's: 20 pixels to the metre, the start left of the middle. */
-  const at = (x: number, z: number) => ({ x: middle.x - 80 + 20 * x, y: middle.y + 20 * z })
-  const tap = (x: number, z: number) => page.mouse.click(at(x, z).x, at(x, z).y)
+  /** Where two things on the map are drawn, which tells how it was moved and zoomed since. */
+  const marks = () =>
+    page.getByRole('list', { name: 'Network' }).evaluate((list) =>
+      [...list.querySelectorAll('[role=button]')].slice(0, 2).map((el) => {
+        const m = (el as SVGGElement).getScreenCTM()!
+        return { x: m.e, y: m.f }
+      }),
+    )
+  const first = await marks()
+  /** Where the plan shows a point of the phone's: 20 pixels to the metre as it opens, the start left of the middle. */
+  const at = async (x: number, z: number) => {
+    const [a, b] = await marks()
+    const zoom = Math.hypot(a.x - b.x, a.y - b.y) / Math.hypot(first[0].x - first[1].x, first[0].y - first[1].y)
+    return { x: a.x + zoom * (middle.x - 80 + 20 * x - first[0].x), y: a.y + zoom * (middle.y + 20 * z - first[0].y), zoom }
+  }
+  const tap = async (x: number, z: number) => {
+    const p = await at(x, z)
+    await page.mouse.click(p.x, p.y)
+  }
+  const pin = page.getByRole('img', { name: 'Pin' })
+  const pinned = async (x: number, z: number) => {
+    const p = await at(x, z)
+    return Math.hypot(middle.x - p.x, middle.y - p.y)
+  }
+  /** Says that the phone is there: the map slides under the pin. A click is of a whole pixel, which is three from near by. */
+  const place = async (x: number, z: number) => {
+    await tap(x, z)
+    await expect(pin).toBeVisible()
+    await expect.poll(() => pinned(x, z)).toBeLessThan(5)
+    await button(page, 'I’m here').click()
+  }
+  const PIN = 'Drag the map so the pin is where you stand.'
   const you = page.getByRole('img', { name: 'You' })
   const isAt = async (x: number, z: number) => {
     await expect
       .poll(async () => {
         const box = (await you.boundingBox())!
-        return Math.hypot(box.x + box.width / 2 - at(x, z).x, box.y + box.height / 2 - at(x, z).y)
+        const p = await at(x, z)
+        // Somewhere in the middle, as the map goes along.
+        if (Math.hypot(p.x - middle.x, p.y - middle.y) > canvas.width / 3) return Infinity
+        return Math.hypot(box.x + box.width / 2 - p.x, box.y + box.height / 2 - p.y) / p.zoom
       })
       .toBeLessThan(3)
   }
@@ -245,14 +278,35 @@ test('a phone that the page can follow is placed by two taps, and measures as it
   await button(page, 'Follow me as I walk').click()
   await expect(button(page, 'Follow me as I walk')).toHaveCount(0)
   await expect(says).toHaveText('Tap where you stand.')
-  await tap(0, 0)
+  await expect(pin).toHaveCount(0)
+  await place(0, 0)
   await expect(says).toHaveText('Walk 3 m.')
   await walker.to({ x: 4 })
-  await expect(says).toHaveText('Tap where you stand.')
-  await tap(4, 0)
+  await expect(says).toHaveText(PIN)
+  // From near by, and by dragging too.
+  const from = await at(4, 0)
+  expect(from.zoom).toBeGreaterThan(2)
+  await page.mouse.move(middle.x + 60, middle.y + 150)
+  await page.mouse.down()
+  await page.mouse.move(middle.x + 60 + middle.x - from.x, middle.y + 150 + middle.y - from.y, { steps: 8 })
+  await page.mouse.up()
+  expect(await pinned(4, 0)).toBeLessThan(2)
+  await button(page, 'I’m here').click()
+  await expect(pin).toHaveCount(0)
   await expect(says).toHaveText('Walk slowly through every room.')
   await isAt(4, 0)
   await walker.to({ x: 8 })
+  await isAt(8, 0)
+
+  // They can say at any time that it is off, and change their mind.
+  await button(page, 'Correct my place').click()
+  await expect(says).toHaveText(PIN)
+  await expect.poll(() => pinned(8, 0)).toBeLessThan(5)
+  await button(page, 'Cancel').click()
+  await expect(says).toHaveText('Walk slowly through every room.')
+  await place(8, 2)
+  await isAt(8, 2)
+  await place(8, 0)
   await isAt(8, 0)
   await expect.poll(async () => (await places()).length, MEASURED).toBeGreaterThan(0)
   await walker.to({ z: 3 })
@@ -274,14 +328,15 @@ test('a phone that the page can follow is placed by two taps, and measures as it
 
   // Having lost track, it is placed anew.
   await walker.loses(true)
-  await expect(says).toHaveText('Hold the phone up and point it at the room.')
+  await expect(says).toHaveText('Point the phone at a lit part of the room.')
   await page.waitForTimeout(1200)
   await walker.loses(false)
-  await expect(says).toHaveText('Tap where you stand.')
-  await tap(7, 3)
+  await expect(says).toHaveText(PIN)
+  await place(7, 3)
   await expect(says).toHaveText('Walk 2 m.')
   await walker.to({ x: 4 })
-  await tap(4, 3)
+  await expect(says).toHaveText(PIN)
+  await place(4, 3)
   await expect(says).toHaveText('Walk slowly through every room.')
   await walker.to({ x: 30 })
   await expect(says).toHaveText('Walk back onto the floor plan.')
@@ -290,6 +345,7 @@ test('a phone that the page can follow is placed by two taps, and measures as it
   await expect(you).toHaveCount(0)
   await expect(button(page, 'Follow me as I walk')).toBeVisible()
   await expect(says).toHaveText('Tap where you stand.')
+  await expect.poll(async () => (await at(0, 0)).zoom).toBeCloseTo(1, 2)
   await tap(0, 0)
   await expect(screenOf(page).getByRole('status')).toHaveText('Hold still.')
 })

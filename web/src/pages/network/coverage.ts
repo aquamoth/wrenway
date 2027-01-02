@@ -227,16 +227,17 @@ export function says(measuring: Measuring | undefined, spot: boolean, wifi: stri
   return measuring?.on ? 'Tap where you stand.' : 'Finding this phone…'
 }
 
-/** What to do now, in a line, for whoever walks while the page follows the phone (#523): `on` while it is on a plan of the level it is on, `found` once the appliance found it on the Wi-Fi. */
-export function saysWalking({ asks }: Followed, on: boolean, found: boolean): string {
+/** What to do now, in a line, for whoever walks while the page follows the phone (#523): `pin` while there is one to put where they stand, `on` while the phone is on a plan of the level it is on, `found` once the appliance found it on the Wi-Fi. */
+export function saysWalking({ asks }: Followed, pin: boolean, on: boolean, found: boolean): string {
   switch (asks?.to) {
     case 'look':
-      return 'Hold the phone up and point it at the room.'
-    case 'tap':
-      return 'Tap where you stand.'
+      return 'Point the phone at a lit part of the room.'
     case 'walk':
       return `Walk ${asks.metres} m.`
+    case 'place':
+      if (!pin) return 'Tap where you stand.'
   }
+  if (pin) return 'Drag the map so the pin is where you stand.'
   if (!found) return 'Finding this phone…'
   return on ? 'Walk slowly through every room.' : 'Walk back onto the floor plan.'
 }
