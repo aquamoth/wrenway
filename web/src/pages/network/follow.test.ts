@@ -132,6 +132,19 @@ test('a phone that lost track for a moment goes on, and for longer is placed aga
   near(who.now.at, 0, 1)
 })
 
+test('a phone that comes back turned after half a second is placed again', () => {
+  const who = placed()
+  who.loses(0.5)
+  who.turned(true)
+  who.to(4, 0.5)
+  expect(who.now.asks).toEqual({ to: 'place' })
+  who.here()
+  who.to(4, 2.7)
+  who.here()
+  who.to(1, 2)
+  near(who.now.at, 1, 2)
+})
+
 test('a page that is busy for a while loses nothing, and one that was away for long is placed again', () => {
   const who = placed()
   who.stalls(3)

@@ -11,8 +11,8 @@
 //   between them from one frame to the next. Such a flip is undone here, as the phone didn't move. Where that
 //   brings it back to a map that was placed, those places count again, so that flips don't add up. A small
 //   jump is the phone putting itself right, and is taken as it is.
-// - **After losing track for more than a moment nothing is sure**, as the phone may be on a new map: they
-//   are asked twice again. How long a metre is on the plans is known by then.
+// - **After losing track for more than a moment nothing is sure**, as the phone may be on a new map, and after
+//   less where it comes back somewhere else or turned: they are asked twice again. How long a metre is on the plans is known by then.
 // - **The height tells the level.**
 //
 // Seen from above, the phone's x is to the right and its z is down, as on the plans.
@@ -48,6 +48,8 @@ const BLINK = 0.5
 const SILENT = 5
 /** A jump: faster than anyone walks (m/s), or turns (radians/s), and by more than the phone wavers. */
 const JUMPS = { speed: 5, by: 0.2, spin: 10, turn: 0.35 }
+/** Further, or more turned, than whoever walks gets while the phone has lost track for a part of a moment, in seconds: it came back on another map. */
+const ASTRAY = { after: 0.15, by: 0.8, turn: 0.8 }
 /** A jump that is this long, or turns (`JUMPS.turn`), is between two maps. The phone put itself right by 1.1 m at most. */
 const FLIPS = 2
 /** How near a map's own places and an undone flip agree on where the phone is when it is on that map again: in metres, and radians. */
@@ -154,7 +156,8 @@ export function follower(level: number) {
         const seconds = Math.max(now - last.now, 1 / 60)
         const shift = length(minus(flat(told), flat(last.told)))
         const turn = Math.abs(short(told.heading - last.told.heading))
-        if (seconds > SILENT || (lost !== undefined && now - lost > MOMENT)) {
+        const astray = lost !== undefined && now - lost > ASTRAY.after && (shift > ASTRAY.by || turn > ASTRAY.turn)
+        if (seconds > SILENT || astray || (lost !== undefined && now - lost > MOMENT)) {
           said = []
           fit = undefined
           first = !metre
