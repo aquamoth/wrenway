@@ -38,6 +38,8 @@ async function home(testbed: Testbed) {
   await page.getByLabel('Add floor plan').setInputFiles({ name: 'ground.png', mimeType: 'image/png', buffer: png(800, 600, () => [235, 235, 235]) })
   await expect(page.getByRole('button', { name: 'Floor plan 1' })).toBeVisible()
   await button(page, 'Done').click()
+  // The router has it a moment later.
+  await expect.poll(async () => ((await testbed.get('/api/v1/floor-plans')).body as FloorPlans).spec.plans.length).toBe(1)
   return { page, id }
 }
 
@@ -264,13 +266,14 @@ test('a phone that the page can follow is placed by its owner, who can correct i
   const you = page.getByRole('img', { name: 'You' })
   const isAt = async (x: number, z: number) => {
     await expect
+      // The map is left alone for 5 seconds after it was moved, and a busy machine draws it once a second.
       .poll(async () => {
         const box = (await you.boundingBox())!
         const p = await at(x, z)
         // Somewhere in the middle, as the map goes along.
         if (Math.hypot(p.x - middle.x, p.y - middle.y) > canvas.width / 3) return Infinity
         return Math.hypot(box.x + box.width / 2 - p.x, box.y + box.height / 2 - p.y) / p.zoom
-      })
+      }, { timeout: 20_000 })
       .toBeLessThan(3)
   }
   const places = async () => ((await testbed.get('/api/v1/floor-plans')).body as FloorPlans).status.measurements
