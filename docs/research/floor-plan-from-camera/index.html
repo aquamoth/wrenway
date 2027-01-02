@@ -1,0 +1,325 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Floor plan test</title>
+<!-- Throwaway research page (docs/research/floor-plan-from-camera.md). Not part of Wrenway. -->
+<style>
+  * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { margin:0; height:100%; }
+  body { background:#f1f5f9; color:#0f172a; font:17px/1.4 system-ui, sans-serif; }
+  [hidden] { display:none !important; }
+  button { font:600 17px/1.2 system-ui, sans-serif; min-height:52px; padding:10px 16px; border:0; border-radius:26px; background:#e2e8f0; color:#0f172a; }
+  button.main { background:#2563eb; color:#fff; } button:disabled { opacity:.4; }
+  :focus-visible { outline:3px solid #93c5fd; outline-offset:2px; }
+  #setup { max-width:560px; margin:0 auto; padding:24px 16px 40px; display:grid; gap:16px; }
+  h1 { font-size:26px; margin:0; } h2 { font-size:18px; margin:8px 0 0; } p, ol { margin:0; } ol { padding-left:22px; display:grid; gap:6px; }
+  .bad { color:#b91c1c; } .dim { color:#475569; font-size:15px; }
+  #results { display:grid; gap:12px; } #results canvas { width:100%; border-radius:16px; background:#fff; }
+  .row { display:flex; gap:10px; } .row > * { flex:1; }
+  #ar { position:fixed; inset:0; color:#fff; }
+  #view { position:absolute; inset:0; width:100%; height:100%; }
+  #aim { position:absolute; left:50%; top:50%; width:44px; height:44px; margin:-22px; border:3px solid #fff; border-radius:50%; box-shadow:0 0 0 1.5px #0008, inset 0 0 0 1.5px #0008; }
+  #aim::after { content:''; position:absolute; left:50%; top:50%; width:6px; height:6px; margin:-3px; border-radius:50%; background:#fff; box-shadow:0 0 0 1.5px #0008; }
+  #aim.off { border-color:#f87171; }
+  #far { position:absolute; left:50%; top:calc(50% + 30px); transform:translateX(-50%); font-weight:700; text-shadow:0 0 4px #000, 0 0 4px #000; white-space:nowrap; }
+  #mini { position:absolute; right:12px; top:max(12px, env(safe-area-inset-top)); width:132px; height:132px; border-radius:16px; background:#fffe; }
+  #card { position:absolute; left:12px; right:12px; bottom:max(12px, env(safe-area-inset-bottom)); max-width:460px; margin:0 auto; padding:18px; border-radius:24px; background:#fff; color:#0f172a; display:grid; gap:14px; }
+  #say { font-size:20px; font-weight:600; text-align:center; text-wrap:balance; }
+  #card.lost { background:#0f172a; color:#fff; } #card.lost .row { display:none; }
+</style>
+</head>
+<body>
+<main id="setup">
+  <h1>Floor plan from the camera</h1>
+  <p id="verdict">Checking…</p>
+  <ol>
+    <li>Aim at a corner of the room, where two walls meet the floor. Tap Corner.</li>
+    <li>Go round the room, a corner at a time. Then close the room.</li>
+    <li>Do two or three rooms in a row, with the lights on.</li>
+  </ol>
+  <button id="start" class="main" disabled>Start</button>
+  <section id="results" hidden>
+    <h2>Your corners</h2>
+    <canvas id="mine"></canvas>
+    <h2>Walls it found by itself</h2>
+    <canvas id="its"></canvas>
+    <div class="row"><button id="save">Save as image</button><button id="send" class="main">Send to the computer</button></div>
+    <p class="dim" id="sent">The corners and your path, never the camera's picture.</p>
+  </section>
+</main>
+
+<div id="ar" hidden>
+  <canvas id="view"></canvas>
+  <div id="aim"></div><div id="far"></div>
+  <canvas id="mini"></canvas>
+  <div id="card">
+    <div id="say" role="status"></div>
+    <div class="row"><button id="undo">Undo</button><button id="corner" class="main">Corner</button></div>
+    <div class="row"><button id="up">Use the ceiling</button><button id="close">Close room</button><button id="finish">Finish</button></div>
+  </div>
+</div>
+
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const KEEP = 'floor-plan-1', WALL = 2.4;
+const r3 = v => v == null ? null : +v.toFixed(3);
+const xz = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+const short = a => Math.atan2(Math.sin(a), Math.cos(a));
+let log = null;
+
+// ---------- sums ----------
+// Seen from above, x is right and z is down. A turn is clockwise.
+const spin = (p, a) => ({ x: p.x * Math.cos(a) - p.z * Math.sin(a), y: p.y, z: p.x * Math.sin(a) + p.z * Math.cos(a) });
+/** `v` turned by the quaternion `q`. */
+function rotate(q, v) {
+  const tx = 2 * (q.y * v.z - q.z * v.y), ty = 2 * (q.z * v.x - q.x * v.z), tz = 2 * (q.x * v.y - q.y * v.x);
+  return { x: v.x + q.w * tx + q.y * tz - q.z * ty, y: v.y + q.w * ty + q.z * tx - q.x * tz, z: v.z + q.w * tz + q.x * ty - q.y * tx };
+}
+const back = q => ({ x: -q.x, y: -q.y, z: -q.z, w: q.w });
+/** Which way the phone points, seen from above, from upright to lying flat. */
+function heading(q) { const f = rotate(q, { x: 0, y: 0, z: -1 }), u = rotate(q, { x: 0, y: 1, z: 0 }), k = f.y < 0 ? 1 : -1; return Math.atan2(f.x + k * u.x, -(f.z + k * u.z)); }
+
+/** The rooms turned to lie straight, and each corner that is nearly square made so. */
+function squared(rooms) {
+  let s = 0, c = 0;
+  for (const room of rooms) room.forEach((a, i) => { const b = room[(i + 1) % room.length], l = xz(a, b), t = 4 * Math.atan2(b.z - a.z, b.x - a.x); s += l * Math.sin(t); c += l * Math.cos(t); });
+  const turn = Math.atan2(s, c) / 4;
+  return { turn, rooms: rooms.map(room => {
+    const pts = room.map(p => spin({ x: p.x, y: 0, z: p.z }, -turn)), n = pts.length;
+    const of = { x: pts.map((_, i) => i), z: pts.map((_, i) => i) };
+    const root = (k, i) => of[k][i] === i ? i : (of[k][i] = root(k, of[k][i]));
+    pts.forEach((a, i) => { const j = (i + 1) % n, b = pts[j], dx = Math.abs(a.x - b.x), dz = Math.abs(a.z - b.z); if (dz < dx * .27) of.z[root('z', i)] = root('z', j); else if (dx < dz * .27) of.x[root('x', i)] = root('x', j); });
+    const mean = (k, i) => { const same = pts.filter((_, j) => root(k, j) === root(k, i)); return same.reduce((t, p) => t + p[k], 0) / same.length; };
+    return pts.map((_, i) => ({ x: mean('x', i), z: mean('z', i) }));
+  }) };
+}
+/** Walls that are one and the same, as one. */
+function merged(walls) {
+  const out = [];
+  for (const w of [...walls].filter(w => xz(w.a, w.b) > .5).sort((p, q) => xz(q.a, q.b) - xz(p.a, p.b))) {
+    const same = out.find(o => {
+      const l = xz(o.a, o.b), dx = (o.b.x - o.a.x) / l, dz = (o.b.z - o.a.z) / l, at = p => ({ on: (p.x - o.a.x) * dx + (p.z - o.a.z) * dz, off: (p.x - o.a.x) * dz - (p.z - o.a.z) * dx }), a = at(w.a), b = at(w.b);
+      if (Math.abs(a.off) > .2 || Math.abs(b.off) > .2 || Math.max(a.on, b.on) < -.4 || Math.min(a.on, b.on) > l + .4) return false;
+      const lo = Math.min(0, a.on, b.on), hi = Math.max(l, a.on, b.on), p = o.a;
+      o.b = { x: p.x + dx * hi, z: p.z + dz * hi }; o.a = { x: p.x + dx * lo, z: p.z + dz * lo }; return true;
+    });
+    if (!same) out.push({ a: w.a, b: w.b });
+  }
+  return out;
+}
+
+// ---------- the phone ----------
+async function check() {
+  const no = why => { $('verdict').textContent = why; $('verdict').className = 'bad'; };
+  if (!navigator.xr) return no('This browser has no AR. It takes Chrome on an Android phone.');
+  if (!await navigator.xr.isSessionSupported('immersive-ar').catch(() => false)) return no('This phone or browser has no AR.');
+  $('verdict').hidden = true; $('start').disabled = false;
+}
+
+let session, ref, gl, hits, now, cam, lost, undo, floor, ceiling, high, rooms, open, walls, aimed, last, drawn, kept, began;
+const t = () => r3((performance.now() - began) / 1000);
+const event = (what, more = {}) => log.events.push({ t: t(), what, ...more });
+
+async function begin() {
+  $('start').disabled = true; $('ar').hidden = false;
+  try {
+    session = await navigator.xr.requestSession('immersive-ar', { requiredFeatures: ['local', 'dom-overlay'], optionalFeatures: ['plane-detection', 'hit-test'], domOverlay: { root: $('ar') } });
+    gl = document.createElement('canvas').getContext('webgl2', { xrCompatible: true });
+    await session.updateRenderState({ baseLayer: new XRWebGLLayer(session, gl) });
+    ref = await session.requestReferenceSpace('local');
+  } catch (e) {
+    session?.end().catch(() => {}); session = null;
+    $('ar').hidden = true; $('start').disabled = false; $('verdict').hidden = false; $('verdict').className = 'bad';
+    $('verdict').textContent = e.name === 'NotAllowedError' ? 'The camera was not allowed.' : `AR did not start: ${e.name}: ${e.message}`; return;
+  }
+  hits = null;
+  try { hits = await session.requestHitTestSource?.({ space: await session.requestReferenceSpace('viewer') }); } catch { /* the planes tell the floor too */ }
+  began = performance.now(); cam = null; lost = began; undo = { turn: 0, x: 0, y: 0, z: 0 }; floor = null; ceiling = null; high = false; rooms = []; open = []; walls = new Map(); aimed = null; last = 0; drawn = 0; kept = 0;
+  log = { date: new Date().toISOString(), agent: navigator.userAgent, features: session.enabledFeatures ? [...session.enabledFeatures] : null, rooms: [], walls: [], events: [], samples: [], floor: null, ceiling: null };
+  session.addEventListener('end', finish, { once: true });
+  // A tap on a button is no tap in the room.
+  $('ar').addEventListener('beforexrselect', e => e.preventDefault());
+  session.requestAnimationFrame(frame);
+}
+
+/** A point as the phone tells it, on the map that holds: what flips did is undone (follow.ts). */
+const undone = p => { const s = spin(p, undo.turn); return { x: s.x + undo.x, y: s.y + undo.y, z: s.z + undo.z }; };
+const told = p => spin({ x: p.x - undo.x, y: p.y - undo.y, z: p.z - undo.z }, -undo.turn);
+
+function frame(_, f) {
+  if (!session) return;
+  session.requestAnimationFrame(frame);
+  now = performance.now();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer?.framebuffer ?? null); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
+  const pose = f.getViewerPose(ref);
+  if (!pose || pose.emulatedPosition) { if (!lost) { lost = now; event('lost'); } aimed = null; if (now - drawn > 66) { drawn = now; paint(); } return; }
+  const { position: p, orientation: q } = pose.transform, raw = { p: { x: p.x, y: p.y, z: p.z }, h: heading(q) };
+  if (cam && (!lost || now - lost < 1000)) {
+    const shift = xz(raw.p, cam.raw.p), turn = Math.abs(short(raw.h - cam.raw.h)), s = Math.max((now - cam.at) / 1000, 1 / 60);
+    if ((turn > .35 && turn / s > 10) || (shift > 2 && shift / s > 5)) {
+      const by = short(cam.h - raw.h), at = spin(raw.p, by);
+      undo = { turn: by, x: cam.p.x - at.x, y: cam.p.y - at.y, z: cam.p.z - at.z }; event('flip', { shift: r3(shift), turn: Math.round(turn * 180 / Math.PI) });
+    }
+  }
+  if (lost && cam) event('found', { after: r3((now - lost) / 1000), shift: r3(xz(raw.p, cam.raw.p)) });
+  lost = null;
+  cam = { at: now, raw, q: { x: q.x, y: q.y, z: q.z, w: q.w }, p: undone(raw.p), h: raw.h + undo.turn, lens: pose.views[0].projectionMatrix };
+  if (now - last > 250) { last = now; log.samples.push([t(), r3(cam.p.x), r3(cam.p.y), r3(cam.p.z), Math.round(cam.h * 180 / Math.PI)]); planes(f); ground(f); }
+  aimed = aim();
+  if (now - drawn > 30) { drawn = now; paint(); }
+  if (now - kept > 5000) { kept = now; keep(); }
+}
+
+/** What it found by itself. */
+function planes(f) {
+  for (const plane of f.detectedPlanes ?? []) {
+    const at = f.getPose(plane.planeSpace, ref); if (!at) continue;
+    const q = at.transform.orientation, o = at.transform.position, n = rotate(q, { x: 0, y: 1, z: 0 });
+    const pts = [...plane.polygon].map(v => { const w = rotate(q, v); return undone({ x: w.x + o.x, y: w.y + o.y, z: w.z + o.z }); });
+    if (pts.length < 3) continue;
+    const ys = pts.map(v => v.y), low = Math.min(...ys), top = Math.max(...ys);
+    let area = 0; pts.forEach((v, i) => { const w = pts[(i + 1) % pts.length]; area += (v.x * w.z - w.x * v.z) / 2; }); area = Math.abs(area);
+    if (Math.abs(n.y) < .3) {
+      const side = spin(n, undo.turn), l = Math.hypot(side.x, side.z), dx = -side.z / l, dz = side.x / l, c = pts[0], on = pts.map(v => (v.x - c.x) * dx + (v.z - c.z) * dz), lo = Math.min(...on), hi = Math.max(...on);
+      walls.set(plane, { a: { x: c.x + dx * lo, z: c.z + dz * lo }, b: { x: c.x + dx * hi, z: c.z + dz * hi }, low, top, t: t(), kind: plane.semanticLabel });
+    } else if (n.y > .9) level(ys[0], area);
+    else if (n.y < -.9) log.over = { y: r3(ys[0]), area: r3(area) };
+  }
+}
+/** The floor is the lowest thing that lies flat and is as far down as a phone is carried. */
+function level(y, area) {
+  const down = cam.p.y - y;
+  if (area < .2 || down < .7 || down > 2.3) return;
+  if (floor == null || y < floor - .15) { floor = y; event('floor', { y: r3(y) }); } else if (Math.abs(y - floor) < .15) floor += (y - floor) * .1;
+}
+function ground(f) {
+  if (floor != null || !hits) return;
+  for (const hit of f.getHitTestResults(hits)) { const at = hit.getPose(ref); if (at && rotate(at.transform.orientation, { x: 0, y: 1, z: 0 }).y > .95) level(undone(at.transform.position).y, 1); }
+}
+
+/** The line of sight through the middle of the screen. */
+function sight() {
+  const l = cam.lens, d = spin(rotate(cam.q, { x: l[8] / l[0], y: l[9] / l[5], z: -1 }), undo.turn), n = Math.hypot(d.x, d.y, d.z);
+  return { x: d.x / n, y: d.y / n, z: d.z / n };
+}
+/** Where that meets the floor, or the ceiling; or how high the ceiling is over the last corner. */
+function aim() {
+  if (floor == null) return null;
+  const d = sight(), o = cam.p;
+  if (high && ceiling == null) {
+    const c = open.at(-1) ?? rooms.at(-1)?.at(-1), run = Math.hypot(d.x, d.z); if (!c || d.y <= 0 || run < .05) return null;
+    const y = o.y + d.y * xz(c, o) / run; return y > floor + 1.9 && y < floor + 6 ? { x: c.x, z: c.z, far: xz(c, o), height: y } : null;
+  }
+  const s = ((high ? ceiling : floor) - o.y) / d.y; if (!(s > 0)) return null;
+  const at = { x: o.x + d.x * s, z: o.z + d.z * s }; at.far = xz(at, o); return at.far < 10 ? at : null;
+}
+
+// ---------- the buttons ----------
+$('corner').onclick = () => {
+  if (!aimed) return;
+  if (aimed.height != null) { ceiling = aimed.height; event('ceiling', { above: r3(ceiling - floor) }); return keep(); }
+  const d = sight();
+  open.push({ x: aimed.x, z: aimed.z, far: r3(aimed.far), by: high ? 'ceiling' : 'floor', t: t(), eye: [cam.p.x, cam.p.y, cam.p.z].map(r3), sight: [d.x, d.y, d.z].map(v => +v.toFixed(4)), floor: r3(floor), map: log.events.filter(e => e.what === 'flip' || e.what === 'lost').length });
+  navigator.vibrate?.(40); keep();
+};
+$('undo').onclick = () => { if (open.length) open.pop(); else if (rooms.length) open = rooms.pop(); event('undo'); keep(); };
+$('close').onclick = () => { rooms.push(open); open = []; high = false; event('room', { n: rooms.length }); navigator.vibrate?.(80); keep(); };
+$('up').onclick = () => { high = !high; };
+$('finish').onclick = () => session.end();
+
+function says() {
+  if (!cam) return 'Move the phone slowly.';
+  if (lost) return 'Point the phone back at where you just were.';
+  if (floor == null) return 'Point at the floor and move slowly.';
+  if (high && ceiling == null) return open.length ? 'Aim at the ceiling straight above your last corner.' : 'Mark the first corner at the floor.';
+  if (!open.length) return rooms.length ? `Room ${rooms.length} is done. Go to the next, or finish.` : 'Aim at a corner of the floor.';
+  if (!aimed) return high ? 'Aim at the corner at the ceiling.' : 'Aim at the floor.';
+  return aimed.far > 4 ? 'Go closer to the corner.' : open.length > 2 ? 'Next corner, or close the room.' : 'Next corner.';
+}
+
+// ---------- drawing ----------
+function fitted(c) { const r = Math.min(devicePixelRatio || 1, 2), w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } const x = c.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, w, h); return { x, w, h, r }; }
+const NEAR = -.05;
+/** A point as the camera has it: right, up, and back. */
+const seen = p => { const a = told(p), c = cam.raw.p; return rotate(back(cam.q), { x: a.x - c.x, y: a.y - c.y, z: a.z - c.z }); };
+/** Where the lens puts that on the screen, from -1 to 1. */
+const lensed = v => [(cam.lens[0] * v.x + cam.lens[8] * v.z) / -v.z, (cam.lens[5] * v.y + cam.lens[9] * v.z) / -v.z];
+function shape(x, w, h, pts, closed) {
+  const on = [], put = v => { const [a, b] = lensed(v); on.push([(1 + a) / 2 * w, (1 - b) / 2 * h]); };
+  const vs = pts.map(seen);
+  vs.forEach((v, i) => { if (v.z < NEAR) put(v); const n = vs[i + 1] ?? (closed ? vs[0] : null); if (n && (v.z < NEAR) !== (n.z < NEAR)) { const k = (NEAR - v.z) / (n.z - v.z); put({ x: v.x + (n.x - v.x) * k, y: v.y + (n.y - v.y) * k, z: NEAR }); } });
+  x.beginPath(); on.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); if (closed) x.closePath();
+}
+function paint() {
+  const { x, w, h, r } = fitted($('view'));
+  $('say').textContent = says(); $('card').className = cam && lost ? 'lost' : '';
+  const top = ceiling ?? (floor ?? 0) + WALL, at = (p, y) => ({ x: p.x, y, z: p.z });
+  if (cam && !lost && floor != null) {
+    x.lineJoin = 'round';
+    for (const v of walls.values()) { x.strokeStyle = '#facc15'; x.lineWidth = 3 * r; shape(x, w, h, [at(v.a, floor), at(v.b, floor)]); x.stroke(); }
+    const side = (a, b, fill, line) => { shape(x, w, h, [at(a, floor), at(b, floor), at(b, top), at(a, top)], true); x.fillStyle = fill; x.fill(); x.strokeStyle = line; x.lineWidth = 2.5 * r; x.stroke(); };
+    for (const room of rooms) room.forEach((a, i) => side(a, room[(i + 1) % room.length], '#10b98133', '#34d399'));
+    open.slice(1).forEach((b, i) => side(open[i], b, '#2563eb40', '#60a5fa'));
+    for (const c of open) { shape(x, w, h, [at(c, floor), at(c, top)]); x.strokeStyle = '#fff'; x.lineWidth = 4 * r; x.stroke(); }
+    if (aimed && aimed.height == null) {
+      shape(x, w, h, [at(aimed, floor), at(aimed, top)]); x.strokeStyle = '#fffb'; x.lineWidth = 2 * r; x.setLineDash([8 * r, 6 * r]); x.stroke();
+      if (open.length) { const y = high ? ceiling : floor; shape(x, w, h, [at(open.at(-1), y), at(aimed, y)]); x.strokeStyle = '#60a5fa'; x.lineWidth = 4 * r; x.stroke(); }
+      x.setLineDash([]);
+    }
+  }
+  $('aim').className = aimed ? '' : 'off';
+  $('far').textContent = aimed && aimed.height == null && open.length && xz(aimed, open.at(-1)) > .1 ? `${xz(aimed, open.at(-1)).toFixed(2)} m` : aimed?.height != null ? `${(aimed.height - floor).toFixed(2)} m` : '';
+  $('corner').disabled = !aimed; $('corner').textContent = high && ceiling == null ? 'Ceiling' : 'Corner';
+  $('undo').disabled = !open.length && !rooms.length; $('close').hidden = open.length < 3; $('finish').hidden = open.length > 0 || !rooms.length;
+  $('up').hidden = !open.length && ceiling == null; $('up').textContent = high ? 'Use the floor' : 'Use the ceiling';
+  plan(fitted($('mini')), { rooms, open, walls: [...walls.values()], you: cam && { ...cam.p, h: cam.h }, thin: true });
+}
+/** Seen from above. */
+function plan({ x, w, h, r }, { rooms, open = [], walls = [], you, thin, paper }) {
+  if (paper) { x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); }
+  const all = [...rooms.flat(), ...open, ...walls.flatMap(v => [v.a, v.b]), ...(you ? [you] : [])]; if (!all.length) return;
+  const xs = all.map(p => p.x), zs = all.map(p => p.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs), pad = (thin ? 12 : 34) * r;
+  const k = Math.min((w - 2 * pad) / Math.max(x1 - x0, 3), (h - 2 * pad) / Math.max(z1 - z0, 3)), X = p => w / 2 + (p.x - (x0 + x1) / 2) * k, Y = p => h / 2 + (p.z - (z0 + z1) / 2) * k;
+  const line = (pts, closed) => { x.beginPath(); pts.forEach((p, i) => i ? x.lineTo(X(p), Y(p)) : x.moveTo(X(p), Y(p))); if (closed) x.closePath(); };
+  x.lineJoin = x.lineCap = 'round';
+  for (const v of walls) { line([v.a, v.b]); x.strokeStyle = '#eab308'; x.lineWidth = (thin ? 2 : 5) * r; x.stroke(); }
+  for (const room of rooms) {
+    line(room, true); x.fillStyle = thin ? '#10b98122' : '#f8fafc'; x.fill(); x.strokeStyle = thin ? '#059669' : '#1e293b'; x.lineWidth = (thin ? 2 : 5) * r; x.stroke();
+    if (thin) continue;
+    const c = { x: room.reduce((s, p) => s + p.x, 0) / room.length, z: room.reduce((s, p) => s + p.z, 0) / room.length };
+    x.fillStyle = '#475569'; x.font = `600 ${13 * r}px system-ui, sans-serif`; x.textAlign = 'center'; x.textBaseline = 'middle';
+    // How long each wall is, just inside it.
+    room.forEach((a, i) => { const b = room[(i + 1) % room.length], l = xz(a, b); if (l < .5) return; const m = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 }, nx = -(b.z - a.z) / l, nz = (b.x - a.x) / l, s = nx * (c.x - m.x) + nz * (c.z - m.z) > 0 ? 1 : -1, steep = Math.abs(b.z - a.z) > Math.abs(b.x - a.x); x.fillText(l.toFixed(2), X(m) + s * nx * (steep ? 22 : 14) * r, Y(m) + s * nz * 14 * r); });
+  }
+  if (open.length) { line(open); x.strokeStyle = '#2563eb'; x.lineWidth = 3 * r; x.stroke(); for (const p of open) { x.fillStyle = '#2563eb'; x.beginPath(); x.arc(X(p), Y(p), 3.5 * r, 0, 7); x.fill(); } }
+  if (you) { x.save(); x.translate(X(you), Y(you)); x.rotate(you.h); x.fillStyle = '#2563eb'; x.beginPath(); x.moveTo(0, -11 * r); x.lineTo(5 * r, 5 * r); x.lineTo(-5 * r, 5 * r); x.fill(); x.restore(); }
+}
+
+// ---------- afterwards ----------
+function keep() {
+  Object.assign(log, { rooms, open, floor: r3(floor), ceiling: r3(ceiling), walls: [...walls.values()], undo });
+  try { localStorage.setItem(KEEP, JSON.stringify(log)); } catch { /* it is still on the page */ }
+}
+function finish() { event('end'); keep(); session = null; $('ar').hidden = true; $('start').disabled = false; results(); scrollTo(0, 0); }
+function results() {
+  const all = [...log.rooms, ...(log.open?.length > 2 ? [log.open] : [])]; if (!all.length && !log.walls.length) return;
+  $('results').hidden = false;
+  const { turn, rooms: straight } = squared(all), flat = p => spin({ x: p.x, y: 0, z: p.z }, -turn);
+  for (const [id, what] of [['mine', { rooms: straight }], ['its', { rooms: [], walls: merged(log.walls).map(v => ({ a: flat(v.a), b: flat(v.b) })) }]]) { $(id).style.height = `${$(id).clientWidth}px`; plan(fitted($(id)), { ...what, paper: true }); }
+}
+$('save').onclick = () => $('mine').toBlob(blob => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'floor-plan.png'; a.click(); });
+$('send').onclick = async () => {
+  $('send').disabled = true;
+  try { const r = await fetch('walks', { method: 'POST', body: JSON.stringify(log) }); if (!r.ok) throw Error(r.status); $('sent').textContent = 'Sent.'; }
+  catch (e) { $('sent').textContent = `Not sent (${e.message}).`; }
+  $('send').disabled = false;
+};
+$('start').onclick = begin;
+try { log = JSON.parse(localStorage.getItem(KEEP)); if (log) results(); } catch { log = null; }
+check();
+</script>
+</body>
+</html>
