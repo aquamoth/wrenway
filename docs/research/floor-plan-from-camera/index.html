@@ -30,6 +30,7 @@
   #head { position:absolute; left:0; right:0; top:0; padding:max(12px, env(safe-area-inset-top)) 16px 12px; display:flex; justify-content:space-between; align-items:center; background:#f1f5f9; }
   #card { position:absolute; left:12px; right:12px; bottom:max(12px, env(safe-area-inset-bottom)); max-width:448px; margin:0 auto; padding:18px 20px 20px; border-radius:24px; background:#fff; box-shadow:0 8px 24px #0003; display:grid; gap:14px; }
   #say { font-size:20px; line-height:1.25; font-weight:600; text-align:center; text-wrap:balance; }
+  #off { position:absolute; right:14px; top:14px; min-height:44px; padding:8px 16px; font-size:15px; background:#fff; box-shadow:0 1px 4px #0003; }
   #undo { flex:0 0 auto; } #card .row .main { flex:2; }
   @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
 </style>
@@ -50,7 +51,7 @@
 <div id="ar" hidden>
   <canvas id="view"></canvas>
   <div id="aim"></div>
-  <div id="sheet" class="map"><canvas id="map"></canvas><div id="head"><h1>Floor plan</h1><button id="finish" class="main">Done</button></div></div>
+  <div id="sheet" class="map"><canvas id="map"></canvas><div id="head"><h1>Floor plan</h1><button id="finish" class="main">Done</button></div><button id="off">Lines are off</button></div>
   <div id="card">
     <div id="say" role="status"></div>
     <div class="row" id="aiming"><button id="undo">Undo</button><button id="corner" class="main">Corner</button></div>
@@ -61,7 +62,7 @@
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const KEEP = 'floor-plan-5';
+const KEEP = 'floor-plan-6';
 /** How high a ceiling is until the phone has found it, and how high the phone is held until it has found the floor, in metres. */
 const WALL = 2.4, HELD = 1.5;
 /** How thick a wall between two rooms is taken to be, and how far a room is moved to meet its neighbour. */
@@ -76,6 +77,8 @@ const BELOW = .3;
 const AIM = .27;
 /** How long it may have lost track until that is said, in milliseconds: while they aim, and with the phone lowered. */
 const SAID = { aim: 700, rest: 2500 };
+/** How far in front of them someone holds the phone, in metres, and how slowly nobody walks, in metres a second. */
+const ARM = .25, WALKS = .2;
 const r3 = v => v == null ? null : +v.toFixed(3);
 const xz = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const short = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -90,6 +93,9 @@ function rotate(q, v) {
   return { x: v.x + q.w * tx + q.y * tz - q.z * ty, y: v.y + q.w * ty + q.z * tx - q.x * tz, z: v.z + q.w * tz + q.x * ty - q.y * tx };
 }
 const back = q => ({ x: -q.x, y: -q.y, z: -q.z, w: q.w });
+const mul = (a, b) => ({ x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z });
+/** A turn about the upright, clockwise from above. */
+const upright = a => ({ x: 0, y: -Math.sin(a / 2), z: 0, w: Math.cos(a / 2) });
 /** Which way the phone points, seen from above, from upright to lying flat. */
 function heading(q) { const f = rotate(q, { x: 0, y: 0, z: -1 }), u = rotate(q, { x: 0, y: 1, z: 0 }), k = f.y < 0 ? 1 : -1; return Math.atan2(f.x + k * u.x, -(f.z + k * u.z)); }
 
@@ -109,13 +115,12 @@ function squared(rooms) {
 }
 /** Whether the phone came back on another map: further than anyone walks meanwhile, or turned otherwise than its motion sensor says. */
 const astray = (after, shift, odd) => after > .15 && (shift > .6 * after + .3 || Math.abs(odd ?? 0) > .2);
-/** Which way the phone points by its motion sensor, which needs no camera. It begins anywhere. */
+/** How the phone is held by its motion sensor, which needs no camera. Which way it began is anyone's guess. */
 function byMotion({ alpha, beta, gamma }) {
   if (alpha == null || beta == null || gamma == null) return null;
   const k = Math.PI / 360, about = (x, y, z, a) => ({ x: x * Math.sin(a), y: y * Math.sin(a), z: z * Math.sin(a), w: Math.cos(a) });
-  const mul = (a, b) => ({ x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z });
   // There z is up, here y is.
-  return heading(mul(about(1, 0, 0, -Math.PI / 4), mul(about(0, 0, 1, alpha * k), mul(about(1, 0, 0, beta * k), about(0, 1, 0, gamma * k)))));
+  return mul(about(1, 0, 0, -Math.PI / 4), mul(about(0, 0, 1, alpha * k), mul(about(1, 0, 0, beta * k), about(0, 1, 0, gamma * k))));
 }
 const put = (p, by) => { const q = spin(p, by.turn); return { ...p, x: q.x + by.x, z: q.z + by.z }; };
 /**
@@ -190,11 +195,11 @@ async function device() {
   return d;
 }
 
-let motion = null, offs = [], refound = 0, most = 0, session, ref, gl, hits, now, cam, lost, undo, floor, ceiling, start, rooms, placed, chain, open, doors, breaks, walls, aimed, last, drawn, kept, began, frames, rest, shaken;
+let motion = null, tilt = null, stand = null, adrift = false, lining = false, offs = [], refound = 0, most = 0, session, ref, gl, hits, now, cam, lost, undo, floor, ceiling, start, rooms, placed, chain, open, doors, breaks, walls, aimed, last, drawn, kept, began, frames, rest, shaken;
 /** The room being looked at on the map, if any. */
 let chosen = null, leaves = false;
 const t = () => r3((performance.now() - began) / 1000);
-addEventListener('deviceorientation', e => { const h = byMotion(e); motion = h == null ? null : { h, at: performance.now() }; });
+addEventListener('deviceorientation', e => { const q = byMotion(e); motion = q && { q, h: heading(q), was: motion?.h, at: performance.now(), since: motion?.at }; });
 const event = (what, more = {}) => log.events.push({ t: t(), what, ...more });
 
 async function begin() {
@@ -211,8 +216,8 @@ async function begin() {
   }
   hits = null;
   try { hits = await session.requestHitTestSource?.({ space: await session.requestReferenceSpace('viewer') }); } catch { /* the planes tell the floor too */ }
-  began = performance.now(); cam = null; lost = began; undo = { turn: 0, x: 0, y: 0, z: 0 }; floor = null; ceiling = null; start = null; most = 0; offs = []; rooms = []; placed = []; chain = []; open = []; doors = []; breaks = []; walls = new Map(); aimed = null; last = 0; drawn = 0; kept = 0; frames = 0; rest = false; shaken = false; chosen = null; eyes.delete($('map'));
-  log = { version: 5, date: new Date().toISOString(), device: await device(), features: session.enabledFeatures ? [...session.enabledFeatures] : null, rooms: [], placed: [], breaks: [], walls: [], events: [], samples: [], floor: null, ceiling: null };
+  began = performance.now(); cam = null; lost = began; tilt = stand = null; adrift = lining = false; undo = { turn: 0, x: 0, y: 0, z: 0 }; floor = null; ceiling = null; start = null; most = 0; offs = []; rooms = []; placed = []; chain = []; open = []; doors = []; breaks = []; walls = new Map(); aimed = null; last = 0; drawn = 0; kept = 0; frames = 0; rest = false; shaken = false; chosen = null; eyes.delete($('map'));
+  log = { version: 6, date: new Date().toISOString(), device: await device(), features: session.enabledFeatures ? [...session.enabledFeatures] : null, rooms: [], placed: [], breaks: [], walls: [], events: [], samples: [], floor: null, ceiling: null };
   session.addEventListener('end', finish, { once: true });
   // A tap on a button is no tap in the room.
   $('ar').addEventListener('beforexrselect', e => e.preventDefault());
@@ -221,7 +226,47 @@ async function begin() {
 
 /** A point as the phone tells it, on the map that holds: what flips did is undone (follow.ts). */
 const undone = p => { const s = spin(p, undo.turn); return { x: s.x + undo.x, y: s.y + undo.y, z: s.z + undo.z }; };
-const told = p => spin({ x: p.x - undo.x, y: p.y - undo.y, z: p.z - undo.z }, -undo.turn);
+/** The map is taken to lie so that the phone is at `p` and points to `h`. */
+function glue(raw, { p, h }) { const turn = short(h - raw.h), at = spin(raw.p, turn); undo = { turn, x: p.x - at.x, y: p.y - at.y, z: p.z - at.z }; }
+
+// ---------- without the camera ----------
+// A phone that lost track says for long after that it moved when it didn't. So for the rest of the room whoever holds it is
+// taken to stand where they stood, with the phone held out in front of them, until it moves as fast as someone walks. Which
+// way it points the motion sensor tells, whether there is track or not.
+const ahead = (h, by = ARM) => ({ x: by * Math.sin(h), z: -by * Math.cos(h) });
+const feels = () => motion && tilt && now - motion.at < 500;
+function hold() {
+  if (stand || rest || !cam || !feels()) return;
+  const a = ahead(cam.h), ys = log.samples.slice(-12).map(s => s[2]).sort((a, b) => a - b), x = cam.p.x - a.x, z = cam.p.z - a.z;
+  stand = { x, z, y: ys[ys.length >> 1] ?? cam.p.y, shown: { x, y: cam.p.y, z }, turn: offs[0] ?? short(cam.h - motion.h), path: [], from: null, at: now }; event('hold');
+}
+/** Where the phone is and how it is held, by where they stand. */
+function standing() {
+  const s = stand, k = 1 - Math.exp(-(now - s.at) / 150), h = motion.h + s.turn, a = ahead(h); s.at = now;
+  for (const c of ['x', 'y', 'z']) s.shown[c] += (s[c] - s.shown[c]) * k;
+  Object.assign(cam, { q: mul(mul(upright(s.turn), motion.q), tilt), h, p: { x: s.shown.x + a.x, y: s.shown.y, z: s.shown.z + a.z } });
+}
+/** They go along with the phone's own map only when it moves as fast as someone walks, by what it did in the last second. */
+function steps(p) {
+  const s = stand, a = ahead(motion.h + s.turn), f = { at: now, x: p.x - a.x, z: p.z - a.z }, was = s.path.findLast(q => q.at <= now - 1000);
+  s.path.push(f); while (s.path[0].at < now - 1500) s.path.shift();
+  if (!was) return;
+  const walks = xz(f, was) / (now - was.at) * 1000 > WALKS, from = s.from ?? (walks ? was : null);
+  if (from) { s.x += f.x - from.x; s.z += f.z - from.z; } s.from = walks ? f : null;
+}
+/** The room is done: on with the phone's own map, from where they stand. */
+function release() {
+  if (!stand) return;
+  offs = [stand.turn]; stand = null; refound = now;
+  if (lost) adrift = true; else { glue(cam.raw, cam); breaks.push({ t: t(), x: r3(cam.p.x), z: r3(cam.p.z) }); }
+}
+/** How the motion sensor sits in the phone, and how the two differ, while there is track and the phone is held calmly. */
+function learn() {
+  if (!motion || now - motion.at > 100 || motion.was == null || Math.abs(short(motion.h - motion.was)) > .0005 * (motion.at - motion.since)) return;
+  const is = mul(back(mul(upright(short(cam.h - motion.h)), motion.q)), cam.q), s = is.w < 0 ? -1 : 1, k = tilt ? .1 : 1, by = {}; let n = 0;
+  for (const c of ['x', 'y', 'z', 'w']) { by[c] = (tilt?.[c] ?? 0) * (1 - k) + is[c] * s * k; n += by[c] ** 2; }
+  for (const c in by) by[c] /= Math.sqrt(n); tilt = by;
+}
 
 function frame(_, f) {
   if (!session) return;
@@ -229,32 +274,34 @@ function frame(_, f) {
   now = performance.now(); frames++;
   gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer?.framebuffer ?? null); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
   const pose = f.getViewerPose(ref);
-  if (!pose || pose.emulatedPosition) { if (!lost) { lost = now; event('lost'); } aimed = null; if (now - drawn > 66) { drawn = now; paint(); } return; }
+  if (!pose || pose.emulatedPosition) { if (!lost) { lost = now; event('lost'); } if (now - lost > 150) hold(); if (stand && motion) { standing(); aimed = aim(); } else aimed = null; if (now - drawn > 66) { drawn = now; paint(); } return; }
   const { position: p, orientation: q } = pose.transform, raw = { p: { x: p.x, y: p.y, z: p.z }, h: heading(q) };
   if (cam && (!lost || now - lost < 1000)) {
-    const shift = xz(raw.p, cam.raw.p), turn = Math.abs(short(raw.h - cam.raw.h)), s = Math.max((now - cam.at) / 1000, 1 / 60);
-    if ((turn > .35 && turn / s > 10) || (shift > 2 && shift / s > 5)) {
-      const by = short(cam.h - raw.h), at = spin(raw.p, by);
-      undo = { turn: by, x: cam.p.x - at.x, y: cam.p.y - at.y, z: cam.p.z - at.z }; event('flip', { shift: r3(shift), turn: Math.round(turn * 180 / Math.PI) });
+    const shift = xz(raw.p, cam.raw.p), up = Math.abs(raw.p.y - cam.raw.p.y), turn = Math.abs(short(raw.h - cam.raw.h)), s = Math.max((now - cam.at) / 1000, 1 / 60);
+    if ((turn > .35 && turn / s > 10) || (shift > 2 && shift / s > 5) || (up > .2 && up / s > 4)) {
+      glue(raw, cam); event('flip', { shift: r3(shift), up: r3(up), turn: Math.round(turn * 180 / Math.PI) }); if (stand) Object.assign(stand, { path: [], from: null }); else hold();
     }
   }
   const sensed = motion && now - motion.at < 500 ? motion.h : null;
   if (lost && cam) {
     const after = (now - lost) / 1000, shift = xz(raw.p, cam.raw.p), turn = short(raw.h - cam.raw.h);
     // Which way it points by the motion sensor, which went on meanwhile; without one, as before.
-    const held = sensed != null && offs.length ? short(sensed + offs[0]) : null, odd = held == null ? null : short(raw.h + undo.turn - held), other = astray(after, shift, odd);
+    const held = sensed != null && offs.length ? short(sensed + offs[0]) : null, odd = held == null ? null : short(raw.h + undo.turn - held), other = adrift || astray(after, shift, odd);
     event('found', { after: r3(after), shift: r3(shift), turn: Math.round(turn * 180 / Math.PI), odd: odd == null ? null : Math.round(odd * 180 / Math.PI), up: r3(raw.p.y - cam.raw.p.y), other });
     // The path goes on where it was lost. Whoever walked on did so at the same speed, for a second at most. How high it is the floor tells.
-    if (other) {
-      const by = short((held ?? cam.h) - raw.h), at = spin(raw.p, by), was = log.samples.at(-3), k = was ? Math.min(after, 1) / Math.max(t() - after - was[0], .25) : 0, on = was ? { x: (cam.p.x - was[1]) * k, z: (cam.p.z - was[3]) * k } : { x: 0, z: 0 };
-      undo = { turn: by, x: cam.p.x + on.x - at.x, y: undo.y, z: cam.p.z + on.z - at.z }; breaks.push({ t: t(), x: r3(cam.p.x + on.x), z: r3(cam.p.z + on.z) }); offs = [];
+    if (stand) { glue(raw, cam); Object.assign(stand, { path: [], from: null }); } else if (other) {
+      const was = log.samples.at(-3), k = was ? Math.min(after, 1) / Math.max(t() - after - was[0], .25) : 0, on = was ? { x: (cam.p.x - was[1]) * k, z: (cam.p.z - was[3]) * k } : { x: 0, z: 0 };
+      // Whoever turned meanwhile swung the phone round with them.
+      const h = held ?? cam.h, a = ahead(cam.h), b = ahead(h), p = { x: cam.p.x + on.x + b.x - a.x, z: cam.p.z + on.z + b.z - a.z }, y = undo.y;
+      glue(raw, { h, p: { ...p, y: 0 } }); undo.y = y; breaks.push({ t: t(), x: r3(p.x), z: r3(p.z) }); offs = []; adrift = false;
     }
     if (after > .15) refound = now;
   }
   lost = null;
-  cam = { at: now, raw, q: { x: q.x, y: q.y, z: q.z, w: q.w }, p: undone(raw.p), h: raw.h + undo.turn, lens: pose.views[0].projectionMatrix };
+  cam = { at: now, raw, q: mul(upright(undo.turn), q), p: undone(raw.p), h: raw.h + undo.turn, lens: pose.views[0].projectionMatrix };
+  const own = cam.p; if (stand && motion) { steps(own); standing(); } else learn();
   start ??= cam.p.y;
-  if (now - last > 250) { last = now; log.samples.push([t(), r3(cam.p.x), r3(cam.p.y), r3(cam.p.z), Math.round(cam.h * 180 / Math.PI), sensed == null ? null : Math.round(sensed * 180 / Math.PI), r3(raw.p.y)]); if (sensed != null) { offs.push(short(cam.h - sensed)); if (offs.length > 4) offs.shift(); } planes(f); ground(f); reaim(); }
+  if (now - last > 250) { last = now; log.samples.push([t(), r3(cam.p.x), r3(cam.p.y), r3(cam.p.z), Math.round(cam.h * 180 / Math.PI), sensed == null ? null : Math.round(sensed * 180 / Math.PI), r3(raw.p.y), r3(own.x), r3(own.z), stand ? 1 : 0]); if (sensed != null) { offs.push(short(cam.h - sensed)); if (offs.length > 4) offs.shift(); } planes(f); ground(f); reaim(); }
   aimed = aim();
   if (now - drawn > 30) { drawn = now; paint(); }
   if (now - kept > 5000) { kept = now; keep(); }
@@ -279,7 +326,7 @@ function planes(f) {
 /** The floor is the lowest thing that lies flat and is as far down as a phone is carried. */
 function level(y, area) {
   const down = cam.p.y - y;
-  if (area < .2 || down < .7 || down > 2.3) return;
+  if (area < .2 || down < .7 || down > 2.3 || (stand && floor != null)) return;
   // Another map may be higher or lower, and then the ceiling is too.
   if (floor != null && now - refound < 8000 && Math.abs(y - floor) > .15 && Math.abs(y - floor) < .5) { if (ceiling != null) ceiling += y - floor; floor = y; event('floor', { y: r3(y), again: true }); }
   else if (floor == null || y < floor - .15) { floor = y; event('floor', { y: r3(y) }); } else if (Math.abs(y - floor) < .15) { const soon = now - refound < 4000, by = (y - floor) * (soon ? .5 : .1); floor += by; if (soon && ceiling != null) ceiling += by; }
@@ -287,7 +334,7 @@ function level(y, area) {
 /** The ceiling is the largest thing that lies flat high up in this room, seen from below. Corners shown before it was found are put right. */
 function over(y, area) {
   const up = y - cam.p.y;
-  if (area < .1 || up < .2 || up > 3.5 || (floor != null && (y < floor + 2 || y > floor + 4.5))) return;
+  if ((stand && ceiling != null) || area < .1 || up < .2 || up > 3.5 || (floor != null && (y < floor + 2 || y > floor + 4.5))) return;
   if (ceiling == null || Math.abs(y - ceiling) > .15) { if (area <= most) return; ceiling = y; event('ceiling', { y: r3(y), above: floor == null ? null : r3(y - floor) }); } else ceiling += (y - ceiling) * (now - refound < 4000 ? .5 : .1);
   most = Math.max(most, area);
 }
@@ -304,18 +351,24 @@ function ground(f) {
 
 /** The line of sight through the ring. */
 function sight() {
-  const l = cam.lens, d = spin(rotate(cam.q, { x: l[8] / l[0], y: (1 - 2 * AIM + l[9]) / l[5], z: -1 }), undo.turn), n = Math.hypot(d.x, d.y, d.z);
+  const l = cam.lens, d = rotate(cam.q, { x: l[8] / l[0], y: (1 - 2 * AIM + l[9]) / l[5], z: -1 }), n = Math.hypot(d.x, d.y, d.z);
   return { x: d.x / n, y: d.y / n, z: d.z / n };
 }
 /** Where that meets the ceiling. */
 function aim() {
   const y = roof(), d = sight(), o = cam.p; if (rest || y == null || d.y < .05 || y < o.y + BELOW) return null;
-  const at = met([o.x, o.y, o.z], [d.x, d.y, d.z], y); at.far = xz(at, o); at.first = open.findIndex((c, i) => i < open.length - 2 && xz(at, c) < CLOSES); return at.far < 10 ? at : null;
+  const at = met([o.x, o.y, o.z], [d.x, d.y, d.z], y); at.far = xz(at, o); at.first = lining ? -1 : open.findIndex((c, i) => i < open.length - 2 && xz(at, c) < CLOSES); return at.far < 10 ? at : null;
 }
 
 // ---------- the buttons ----------
 $('corner').onclick = () => {
   if (!aimed) return;
+  if (lining) {
+    // They aim at the last corner, so that tells where they are.
+    const c = open.at(-1), d = { x: c.x - aimed.x, z: c.z - aimed.z }; event('lined up', { by: [r3(d.x), r3(d.z)], stand: !!stand });
+    for (const o of stand ? [stand, stand.shown, cam.p] : [undo, cam.p]) { o.x += d.x; o.z += d.z; }
+    lining = false; navigator.vibrate?.(30); return;
+  }
   // Round to a corner shown before: the room begins there.
   if (aimed.first >= 0) { open = open.slice(aimed.first); return close(); }
   navigator.vibrate?.(30);
@@ -323,11 +376,12 @@ $('corner').onclick = () => {
   open.push({ x: aimed.x, z: aimed.z, far: r3(aimed.far), t: t(), eye: [cam.p.x, cam.p.y, cam.p.z], sight: [d.x, d.y, d.z], floor: r3(floor), map: breaks.length, guess: ceiling == null });
   keep();
 };
-$('undo').onclick = () => { event('undo'); open.pop(); keep(); };
+$('off').onclick = () => { lining = true; };
+$('undo').onclick = () => { if (lining) { lining = false; return; } if (!open.length) { rest = true; aimed = null; release(); return; } event('undo'); open.pop(); keep(); };
 // The next room's ceiling may be at another height.
 function close() {
   event('room', { n: rooms.length + 1, above: floor == null || ceiling == null ? null : r3(ceiling - floor) });
-  placed.push(place(open, placed, chain, log)); rooms.push(open); open = []; most = 0; chosen = placed.length - 1; leaves = rest = true; aimed = null;
+  placed.push(place(open, placed, chain, log)); rooms.push(open); open = []; most = 0; chosen = placed.length - 1; leaves = rest = true; aimed = null; lining = false; release();
   doors = doorways(placed, walked(log.samples, chain)); navigator.vibrate?.([40, 60, 40]); keep();
 }
 $('next').onclick = () => { event('next'); rest = false; chosen = null; keep(); };
@@ -335,12 +389,13 @@ $('redo').onclick = () => { event('redo', { n: chosen + 1 }); (log.dropped ??= [
 $('finish').onclick = () => session.end();
 
 function says() {
-  const away = cam ? now - (lost ?? now) : 0;
+  const away = cam && !stand ? now - (lost ?? now) : 0;
   if (!cam) return 'Move the phone slowly.';
   if (away > (rest ? SAID.rest : SAID.aim)) return 'Point the phone at the room.';
   if (rest) return chosen == null ? 'Walk to the next room.' : 'Drag what is off, or walk on.';
+  if (lining) return 'Aim at the corner you marked last.';
   if (cam.p.y > roof() - BELOW) return 'Hold the phone lower.';
-  if (!aimed && !lost) return 'Aim up at the ceiling.';
+  if (!aimed && (!lost || stand)) return 'Aim up at the ceiling.';
   if (aimed?.first >= 0) return 'The room is complete.';
   return open.length ? 'Next corner.' : 'Aim at a corner, up at the ceiling.';
 }
@@ -349,7 +404,7 @@ function says() {
 function fitted(c) { const r = Math.min(devicePixelRatio || 1, 2), w = Math.round(c.clientWidth * r), h = Math.round(c.clientHeight * r); if (c.width !== w || c.height !== h) { c.width = w; c.height = h; } const x = c.getContext('2d'); x.setTransform(1, 0, 0, 1, 0, 0); x.clearRect(0, 0, w, h); return { x, w, h, r }; }
 const NEAR = -.05;
 /** A point as the camera has it: right, up, and back. */
-const seen = p => { const a = told(p), c = cam.raw.p; return rotate(back(cam.q), { x: a.x - c.x, y: a.y - c.y, z: a.z - c.z }); };
+const seen = p => rotate(back(cam.q), { x: p.x - cam.p.x, y: p.y - cam.p.y, z: p.z - cam.p.z });
 /** Where the lens puts that on the screen, from -1 to 1. */
 const lensed = v => [(cam.lens[0] * v.x + cam.lens[8] * v.z) / -v.z, (cam.lens[5] * v.y + cam.lens[9] * v.z) / -v.z];
 function shape(x, w, h, pts, closed) {
@@ -359,11 +414,11 @@ function shape(x, w, h, pts, closed) {
   x.beginPath(); on.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); if (closed) x.closePath();
 }
 function paint() {
-  const { x, w, h, r } = fitted($('view')), away = cam && lost && now - lost > (rest ? SAID.rest : SAID.aim);
+  const { x, w, h, r } = fitted($('view')), away = cam && lost && !stand && now - lost > (rest ? SAID.rest : SAID.aim);
   $('say').textContent = says(); $('ar').className = rest ? 'rest' : '';
   if (away && !shaken) navigator.vibrate?.(200); shaken = !!away;
   const top = roof(), at = (p, y) => ({ x: p.x, y, z: p.z });
-  if (cam && !lost && !rest && top != null) {
+  if (cam && (!lost || stand) && !rest && !lining && top != null) {
     x.lineJoin = x.lineCap = 'round';
     const line = (pts, colour, wide) => { shape(x, w, h, pts); x.strokeStyle = '#0006'; x.lineWidth = (wide + 3) * r; x.stroke(); x.strokeStyle = colour; x.lineWidth = wide * r; x.stroke(); };
     // Where the walls meet the ceiling, and a little way down each corner.
@@ -372,20 +427,21 @@ function paint() {
     open.forEach((c, i) => { const v = seen(at(c, top)); if (v.z > NEAR) return; const [a, b] = lensed(v), ends = !i && open.length > 2; x.beginPath(); x.arc((1 + a) / 2 * w, (1 - b) / 2 * h, (ends ? 15 : 9) * r, 0, 7); x.fillStyle = ends ? '#22c55e' : '#2563eb'; x.fill(); x.strokeStyle = '#fff'; x.lineWidth = 3 * r; x.stroke(); });
   }
   $('aim').className = aimed?.first >= 0 ? 'home' : aimed ? '' : 'off';
-  $('corner').disabled = !aimed; $('corner').textContent = aimed?.first >= 0 ? 'Close room' : 'Corner'; $('undo').disabled = !open.length;
+  $('corner').disabled = !aimed; $('corner').textContent = lining ? 'It is here' : aimed?.first >= 0 ? 'Close room' : 'Corner'; $('undo').disabled = !open.length && !placed.length; $('undo').textContent = lining ? 'Cancel' : open.length || !placed.length ? 'Undo' : 'Back';
+  $('off').hidden = rest || lining || !open.length;
   $('aiming').hidden = rest; $('resting').hidden = $('head').hidden = !rest; $('redo').hidden = chosen == null;
   // Until the first room tells how the home lies, its first wall does.
   const by = chain.at(-1)?.by ?? { turn: open.length > 1 ? -Math.atan2(open[1].z - open[0].z, open[1].x - open[0].x) : 0, x: 0, z: 0 };
   // The room that was just done is let go once they walk out of it.
   if (rest && leaves && chosen != null && cam && !away && !inside(put(cam.p, by), placed[chosen])) chosen = null;
-  map($('map'), { rooms: placed, doors, open: open.map(p => put(p, by)), aimed: aimed && open.length ? put(aimed.first >= 0 ? open[aimed.first] : aimed, by) : null, you: cam && { ...put(cam.p, by), h: cam.h + by.turn, sure: !away } });
+  map($('map'), { rooms: placed, doors, open: open.map(p => put(p, by)), marked: lining, aimed: aimed && open.length && !lining ? put(aimed.first >= 0 ? open[aimed.first] : aimed, by) : null, you: cam && { ...put(cam.p, by), h: cam.h + by.turn, sure: !away } });
 }
 /** What each map shows of the home, in metres, which glides to what it should. */
 const eyes = new Map();
 const BLUE = '#2563eb';
 /** The home from above: you in it, going along as you walk, or the room that was chosen, or all of it. */
-function map(c, { rooms, doors = [], open = [], aimed, you, still }) {
-  const { x, w, h, r } = fitted(c), low = still ? 24 : $('card').offsetHeight + 28, high = rest && !still ? $('head').offsetHeight + 12 : 20, room = rooms[chosen], faint = !rest && !still;
+function map(c, { rooms, doors = [], open = [], aimed, marked, you, still }) {
+  const { x, w, h, r } = fitted(c), low = still ? 24 : $('card').offsetHeight + 28, high = rest && !still ? $('head').offsetHeight + 12 : open.length ? 52 : 20, room = rooms[chosen], faint = !rest && !still;
   const about = room ?? (open.length || !rest && you && !still ? [...open, ...(aimed ? [aimed] : []), you] : [...rooms.flat(), ...(you && !still ? [you] : [])]); if (!about.length) return;
   const xs = about.map(p => p.x), zs = about.map(p => p.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
   const wide = w / r - 64, tall = h / r - low - high - 36, want = { x: (x0 + x1) / 2, z: (z0 + z1) / 2, k: Math.min(wide / Math.max(x1 - x0, 3), tall / Math.max(z1 - z0, 3), 90) };
@@ -403,6 +459,7 @@ function map(c, { rooms, doors = [], open = [], aimed, you, still }) {
     x.beginPath(); open.forEach(to); if (aimed) to(aimed, 1); if (open.length + !!aimed > 2) { x.fillStyle = '#2563eb22'; x.fill(); }
     x.beginPath(); open.forEach(to); x.strokeStyle = BLUE; x.lineWidth = 5 * r; x.stroke();
     if (aimed) { x.beginPath(); to(open.at(-1), 0); to(aimed, 1); x.setLineDash([2 * r, 10 * r]); x.stroke(); x.setLineDash([]); }
+    if (marked) { const p = open.at(-1); x.beginPath(); x.arc(X(p), Y(p), (18 + 3 * Math.sin(time / 200)) * r, 0, 7); x.fillStyle = '#2563eb44'; x.fill(); }
     open.forEach((p, i) => { x.beginPath(); x.arc(X(p), Y(p), (i || open.length < 3 ? 6 : 9) * r, 0, 7); x.fillStyle = i || open.length < 3 ? BLUE : '#22c55e'; x.fill(); x.strokeStyle = '#fff'; x.lineWidth = 2.5 * r; x.stroke(); });
   }
   if (room) for (const [i, p] of room.entries()) { x.beginPath(); x.arc(X(p), Y(p), (holding?.corner === i ? 15 : 10) * r, 0, 7); x.fillStyle = '#fff'; x.fill(); x.strokeStyle = BLUE; x.lineWidth = 4 * r; x.stroke(); }

@@ -47,15 +47,18 @@ await page.addInitScript(() => {
   window.XRWebGLLayer = class {};
   // Nobody is anywhere else from one frame to the next.
   const slowly = async step => { for (let i = 1; i <= 30; i++) { step(i / 30); await new Promise(requestAnimationFrame); } };
-  let facing = { a: 0, b: 0 };
+  // They hold the phone in front of them, so it moves as they turn. What the phone says of that may be wrong: `drift`.
+  let facing = { a: 0, b: 0 }; const feet = { x: 0, z: .25 };
+  const held = a => { me.p.x = feet.x - .25 * Math.sin(a); me.p.z = feet.z - .25 * Math.cos(a); };
   Object.assign(window, { me, home: { on, FLOOR, CEILING,
-    stand: (x, z) => { const a = { ...me.p }, b = on(x, z); return slowly(k => Object.assign(me.p, { x: a.x + (b.x - a.x) * k, z: a.z + (b.z - a.z) * k })); },
+    feet, stand: (x, z) => { const a = { ...feet }, b = on(x, z); return slowly(k => { Object.assign(feet, { x: a.x + (b.x - a.x) * k, z: a.z + (b.z - a.z) * k }); held(facing.a); }); },
     /** Turns the phone until the middle of its picture is on this point. */
-    look: (x, y, z) => { const t = on(x, z), d = { x: t.x - me.p.x, y: y - me.p.y, z: t.z - me.p.z }, was = { ...facing };
-      const a = -Math.atan2(d.x, -d.z), b = Math.atan2(d.y, Math.hypot(d.x, d.z)), by = Math.atan2(Math.sin(a - was.a), Math.cos(a - was.a));
+    look: (x, y, z) => { const t = on(x, z), was = { ...facing }; let d, a = was.a;
+      for (let i = 0; i < 40; i++) { d = { x: t.x - feet.x + .25 * Math.sin(a), y: y - me.p.y, z: t.z - feet.z + .25 * Math.cos(a) }; a = -Math.atan2(d.x, -d.z); }
+      const b = Math.atan2(d.y, Math.hypot(d.x, d.z)), by = Math.atan2(Math.sin(a - was.a), Math.cos(a - was.a));
       // And by how far the ring is from the middle, and the lens off.
       const up = (1 - 2 * AIM + lens[9]) / lens[5], e = Math.atan2(lens[8] / lens[0], Math.hypot(1, up)), g = -Math.atan(up), about = (k, r) => ({ x: 0, y: 0, z: 0, [k]: Math.sin(r / 2), w: Math.cos(r / 2) });
-      return slowly(k => { facing = { a: was.a + by * k, b: was.b + (b - was.b) * k }; me.q = mul(mul(about('y', facing.a), about('x', facing.b)), mul(about('y', e), about('x', g))); }); } } });
+      return slowly(k => { facing = { a: was.a + by * k, b: was.b + (b - was.b) * k }; held(facing.a); me.q = mul(mul(about('y', facing.a), about('x', facing.b)), mul(about('y', e), about('x', g))); }); } } });
 });
 await page.goto(address);
 await page.addStyleTag({ content: '#ar { background:linear-gradient(#64748b,#475569 45%,#78716c) }' });
@@ -91,17 +94,17 @@ await page.click('#next'); await page.waitForTimeout(500);
 await look(1, 'CEILING', 0); assert.ok(await page.evaluate(() => { const c = document.getElementById('view'), x = c.getContext('2d'), part = c.width * .4; return [0, c.width - part].every(from => x.getImageData(from, 0, part, c.height).data.every(v => !v)); }), 'only what is aimed at is drawn');
 await mark(-1, 2.23); for (const [x, z] of [[1.5, 2.23], [1.5, 3.4], [3.2, 3.4], [3.2, 5.5]]) await mark(x, z);
 await page.waitForTimeout(500); await page.screenshot({ path: join(out, '4-second.png') });
-await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(300); assert.equal(await say(), 'Next corner.'); await page.waitForTimeout(700); assert.match(await say(), /Point the phone/); await page.evaluate(() => { me.lost = false; });
+await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(300); assert.equal(await say(), 'Next corner.'); await page.waitForTimeout(700); assert.equal(await say(), 'Next corner.'); assert.ok(await page.evaluate(() => !!stand && !!aimed), 'goes on without the camera'); await page.evaluate(() => { me.lost = false; });
 await mark(-1, 5.5); await look(-1, 'CEILING', 2.23); await page.click('#corner'); await page.waitForTimeout(300);
 const home = await page.evaluate(() => ({ rooms: placed, doors, breaks: breaks.length, whole: joined(log).rooms }));
 assert.deepEqual(home.whole, home.rooms);
 const plans = home.rooms.map(r => r.map((a, i) => Math.hypot(a.x - r[(i + 1) % r.length].x, a.z - r[(i + 1) % r.length].z)));
 [[4.2, 3.1, 4.2, 3.1], [2.5, 1.17, 1.7, 2.1, 4.2, 3.27]].forEach((w, r) => w.forEach((l, i) => near(plans[r][i], l, .06, `room ${r + 1}, wall ${i + 1}`)));
 const [a, b] = home.rooms, least = (r, k) => Math.min(...r.map(p => p[k])), most = (r, k) => Math.max(...r.map(p => p[k]));
-assert.equal(home.breaks, 1); near(least(b, 'x') - least(a, 'x'), 0, .1, 'across'); near(least(b, 'z') - most(a, 'z'), .13, .02, 'down');
-// The door is where the path went, in both rooms.
+assert.equal(home.breaks, 2); near(least(b, 'x') - least(a, 'x'), 0, .1, 'across'); near(least(b, 'z') - most(a, 'z'), .13, .02, 'down');
+// The door is where the phone went, in both rooms, which they hold to one side as they go through.
 assert.deepEqual(home.doors.map(d => [d.room, d.side]), [[0, 2], [1, 0]]);
-near((1 - (home.doors[0].from + home.doors[0].to) / 2) * 4.2, 1.9, .1, 'door'); near((home.doors[1].from + home.doors[1].to) / 2 * 2.5, 1.9, .15, 'the same door');
+near((1 - (home.doors[0].from + home.doors[0].to) / 2) * 4.2, 1.9, .25, 'door'); near((home.doors[1].from + home.doors[1].to) / 2 * 2.5, 1.9, .25, 'the same door');
 // By hand: a corner takes its two walls along, and a room goes as a whole, with whoever is in it.
 const on = (id, p) => page.evaluate(([id, p]) => { const c = document.getElementById(id), b = c.getBoundingClientRect(), v = eyes.get(c); return [b.left + v.cx + (p.x - v.x) * v.k, b.top + v.cy + (p.z - v.z) * v.k, v.k]; }, [id, p]);
 const drag = async (id, p, dx, dz) => { await page.waitForTimeout(1200); const [x, y, k] = await on(id, p); await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx * k, y + dz * k, { steps: 6 }); await page.mouse.up(); };
@@ -115,7 +118,24 @@ await page.waitForTimeout(1200); await page.screenshot({ path: join(out, '5-drag
 await page.click('#redo'); assert.equal((await rooms()).length, 1); assert.equal(await say(), 'Aim at a corner, up at the ceiling.');
 for (const [x, z] of [[-1, 2.23], [1.5, 2.23], [1.5, 3.4], [3.2, 3.4], [3.2, 5.5], [-1, 5.5], [-1, 2.23]]) await mark(x, z);
 await page.waitForTimeout(300); now = await rooms(); assert.equal(now.length, 2); near(least(now[1], 'z') - most(now[0], 'z'), .13, .45, 'again'); near(now[1][1].x - now[1][0].x, 2.5, .06, 'again as wide');
-await page.click('#finish'); await page.waitForSelector('#results:visible'); await page.waitForTimeout(600);
+// A dark room: track is lost between two corners, comes back on another map, and then drifts while they only turn.
+await page.click('#next'); await page.waitForTimeout(300);
+await page.evaluate(() => home.stand(5, 1)); for (const [x, z] of [[3.33, -1], [6, -1]]) await mark(x, z);
+await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(500); assert.equal(await say(), 'Next corner.'); await mark(6, 2.1);
+await page.screenshot({ path: join(out, '7-dark.png') });
+await page.evaluate(() => { me.map = { turn: -.9, x: 2, y: -.4, z: 1 }; me.lost = false; me.drifting = setInterval(() => { me.map.x += .003; me.map.y += .002; }, 20); });
+await page.waitForTimeout(3000); await mark(4.5, 2.1);
+let dark = await page.evaluate(() => open.map(c => ({ x: c.x, z: c.z }))); const long = i => Math.hypot(dark[i].x - dark[i + 1].x, dark[i].z - dark[i + 1].z);
+near(long(0), 2.67, .06, 'before'); near(long(1), 3.1, .1, 'in the dark'); near(long(2), 1.5, .1, 'while it drifts');
+await page.evaluate(() => clearInterval(me.drifting));
+// Who walks is followed.
+const went = await page.evaluate(() => ({ x: stand.x, z: stand.z })); await page.evaluate(() => home.stand(5, .2)); await page.evaluate(() => home.stand(5, -.5)); await page.waitForTimeout(1300);
+near(await page.evaluate(w => Math.hypot(stand.x - w.x, stand.z - w.z), went), 1.5, .15, 'walked');
+// And who took a step that wasn't seen puts the lines back by the last corner.
+await page.evaluate(() => { const f = home.on(.5, 0); stand.x += f.x; stand.z += f.z; }); await look(4.5, 'CEILING', 2.1); await page.click('#off'); assert.match(await say(), /marked last/); await page.waitForTimeout(600); await page.screenshot({ path: join(out, '8-off.png') });
+await page.click('#corner'); await mark(4.5, 1); dark = await page.evaluate(() => open.map(c => ({ x: c.x, z: c.z }))); near(long(3), 1.1, .12, 'after the lines are put back');
+await mark(3.33, 1); await look(3.33, 'CEILING', -1); assert.equal(await say(), 'The room is complete.'); await page.click('#corner');
+await page.click('#redo'); await page.click('#undo'); await page.click('#finish'); await page.waitForSelector('#results:visible'); await page.waitForTimeout(600);
 // And afterwards too: a tap chooses a room, and what is dragged is kept.
 const [cx, cy] = await on('mine', { x: a[0].x + 1, z: a[0].z + 1 }); await page.mouse.click(cx, cy); assert.equal(await page.evaluate(() => chosen), 0);
 const last = (await rooms())[0]; await drag('mine', last[0], -.3, 0); near((await rooms())[0][0].x - last[0].x, -.3, .03, 'afterwards');

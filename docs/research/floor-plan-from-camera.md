@@ -51,6 +51,16 @@ Three rooms and a wall that stands by itself, 2027-01-02, four and a half minute
 - **The wall that stands by itself** came out 0.05 to 0.13 m off: going round its four corners at the ceiling is all it takes.
 - **The first room's closing corner** was 0.30 m from the first, as the phone had lost track in between, and became a corner of its own. The page now takes up to 0.35 m for the same corner.
 
+## The fifth try: a dark room
+
+One room of nine corners, 2027-01-02, with the new layout. Its owner called it terrible. The first eight corners took twenty seconds. Then the phone lost track five times in fifty seconds, once for six and a half.
+
+- **The drift came after the loss, not during it.** With track again, the phone said it moved 0.9 m in 26 seconds while whoever held it most likely only turned round. What had been marked slid along, and nothing on the page could put it right. Its height jumped by half a metre, too.
+- **A screenshot tells how far off it was.** The real corner was about 31 degrees up, by the picture. The page drew it at 18. Had it taken them to stand where they stood before the loss, it would have been at 29 to 32.
+- **Speed tells a walk from drift.** In the recordings with good track, following only what moved faster than 0.2 m/s over a second kept the place within typically 0.04 to 0.4 m, at most 0.9. Of the drift it let in nothing. That is one recording of drift, so the limit may need to move.
+
+The page now does this. From the first loss until the room is done, which way the phone points comes from the motion sensor, and where it is from where they stand, with the phone held 0.25 m in front of them. Marking goes on without the camera's track. "Lines are off" puts the lines back by aiming at the last corner once more. Only the made-up phone has tried it.
+
 ## How it is used
 
 The one who walked found it exact enough and horrible to use, and wanted it to learn from measuring the Wi-Fi (#523). In the recordings they undid something in every walk, up to six times, and stood for more than a minute between two corners twice. Undo took back the last corner only, with the phone held up. The page is now laid out anew, and no phone has tried that yet:
@@ -61,7 +71,7 @@ The one who walked found it exact enough and horrible to use, and wanted it to l
 - **What is off is dragged on the map**, a corner with its two walls or a whole room, at once or afterwards. Any room can be done again by itself. A room that lands wrong after a long loss is put right the same way.
 - **Nobody waits for the phone to find the floor.** Until it does, it is taken to be held 1.5 m up; corners shown before are put right when it has.
 - **The ring is above the middle of the screen**, so that the phone is tilted less.
-- **Losing track is said after 0.7 seconds**, and after 2.5 with the phone lowered. Most are over by then.
+- **Losing track is not said while a room is marked**, as marking goes on without it (the fifth try). With the phone lowered it is said after 2.5 seconds.
 
 A recording now tells which phone made it and how many pictures a second it managed, to compare devices.
 
