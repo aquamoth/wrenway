@@ -2,7 +2,7 @@
 
 For someone who has no floor plan to measure their Wi-Fi on (#421). This asks whether a plain web page can make a simple one in Chrome on Android (WebXR), well enough to walk on with "Follow me as I walk" (#523).
 
-**Promising for one room, if someone marks the corners.** They came out within 3 to 8 cm of a drawn plan. The walls Chrome finds by itself are no use. How several rooms lie to each other hasn't been tried.
+**Yes for a room, if someone shows its corners: within 2 to 13 cm of a drawn plan in four rooms. Not yet for a home.** The phone loses its place between rooms, so they come out metres from each other. The page now joins them by their doors, which no phone has tried. The walls Chrome finds by itself are no use.
 
 ## The first try
 
@@ -14,17 +14,37 @@ One Android phone with Chrome 159, one furnished room with four corners, all mar
 - **Chrome found 11 pieces of upright surface and no whole wall.** The longest was 1.4 m, and most stood well inside the room: furniture.
 - **The ceiling** was 2.6 m up by the page's own measure. No corner was marked there in the end.
 
-## What it tries
+## The second try: three rooms in a row
 
-- **Corners someone marks.** They aim the middle of the screen at where two walls meet the floor. The page knows how high the floor is and where the phone looks, and so where the corner is. Where furniture hides the floor they aim at the same corner at the ceiling, whose height they first show once.
-- **Walls Chrome finds by itself** (`plane-detection`), at the same time and drawn apart, to see what they are worth. [Chrome ships it on Android](https://groups.google.com/a/chromium.org/g/blink-dev/c/FaVm-dsox4U).
+The same phone and home, 2027-01-02, under seven minutes for 24, 7 and 13 corners. Jogs, a bay window and cupboards came out too. Corners that are on the drawn plan as well:
 
-Nearly square corners are made square afterwards. When the phone's map turns from one frame to the next, that is undone, as in `follow.ts`.
+| Room | Marked at | Typically off | At most |
+| --- | --- | --- | --- |
+| First | the ceiling, but for one | 4 cm | 6 cm |
+| Second | the floor | 3 cm | 4 cm |
+| Third | the floor | 8 cm | 13 cm |
+
+- **The ceiling is the better place to aim.** It is as exact, nothing stands in the way, and most of the corners in the largest room were marked from three spots. At the floor the phone was carried to within a metre of each. The one who did it asked for it to be the default.
+- **The rooms don't line up.** With the first in place, the second is 1.2 to 1.9 m off and turned by 13 degrees, and the third up to 5.5 m off. The third is turned by 79 degrees against the second.
+- **The phone lost track between them**, for 1.0 and for 0.5 seconds. After the half second its map had turned by nearly a quarter. That is too slow for a jump between two frames and too short for a loss that `follow.ts` mistrusted, so "Follow me as I walk" would have gone on in the wrong direction. It asks again now (#523).
+- **The first attempt of all was undone because the page wasn't understood.**
+
+## What the page does now
+
+- **The ceiling first.** One corner at the floor, the ceiling straight above it, and then every corner at the ceiling.
+- **Doors join the rooms.** Both sides of a door are shown from one room, and again from the next. That tells where the next room lies, whatever happened to the phone's map on the way, and its turn is made a whole number of quarters. Rooms are joined in a row only, each to the one before.
+
+## What was tried
+
+- **Corners someone marks.** They aim the middle of the screen at the corner. The page knows how high the floor and the ceiling are and where the phone looks, and so where the corner is.
+- **Walls Chrome finds by itself** (`plane-detection`). [Chrome ships it on Android](https://groups.google.com/a/chromium.org/g/blink-dev/c/FaVm-dsox4U). They are still recorded, no longer shown.
+
+Nearly square corners are made square afterwards.
 
 ## Still to find out
 
-- How several rooms lie to each other
-- Whether corners behind furniture can be marked at the ceiling
+- How well doors join the rooms on a real phone
+- What to do about a hall with many doors, a sloping ceiling, and a loss in the middle of a room
 - Whether anybody would do it for a whole home
 
 ## The test page
@@ -36,6 +56,6 @@ node serve.mjs <folder outside the repository> 8443
 node try.mjs https://localhost:8443/ <node_modules/@playwright/test> <folder for pictures>
 ```
 
-The made-up home passes: every wall within 0.05 m, by the floor and by the ceiling, and across a jump of the phone's map. It proves the page's sums, nothing about ARCore.
+The made-up home passes: every wall within 0.06 m, by the floor and by the ceiling, and the second room in its place although the phone's map turned on the way. It proves the page's sums, nothing about ARCore.
 
 A recording shows the inside of a home: it stays out of the repository.
