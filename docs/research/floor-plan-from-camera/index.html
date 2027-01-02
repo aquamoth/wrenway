@@ -61,15 +61,17 @@
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const KEEP = 'floor-plan-3';
+const KEEP = 'floor-plan-4';
 /** How high a ceiling is until the phone has found it, in metres. */
 const WALL = 2.4;
 /** How thick a wall between two rooms is taken to be, and how far a room is moved to meet its neighbour. */
-const THICK = .13, MEETS = .6;
+const THICK = .13, MEETS = 1;
 /** How wide a door is, and how far into a room and out of it someone has to go to have gone through one. */
 const DOOR = .8, THROUGH = .35;
 /** How near the first corner closes the room. */
 const CLOSES = .2;
+/** How far below the ceiling the phone must be to aim at it, in metres. */
+const BELOW = .3;
 const r3 = v => v == null ? null : +v.toFixed(3);
 const xz = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const short = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -101,8 +103,16 @@ function squared(rooms) {
     return pts.map((_, i) => ({ x: mean('x', i), z: mean('z', i) }));
   }) };
 }
-/** Whether the phone came back on another map: further than anyone walks meanwhile, or turned more than anyone turns. */
-const astray = (after, shift, turn) => after > .15 && (shift > .6 * after + .3 || (after < 3 && Math.abs(turn) > .8));
+/** Whether the phone came back on another map: further than anyone walks meanwhile, or turned otherwise than its motion sensor says. */
+const astray = (after, shift, odd) => after > .15 && (shift > .6 * after + .3 || Math.abs(odd ?? 0) > .2);
+/** Which way the phone points by its motion sensor, which needs no camera. It begins anywhere. */
+function byMotion({ alpha, beta, gamma }) {
+  if (alpha == null || beta == null || gamma == null) return null;
+  const k = Math.PI / 360, about = (x, y, z, a) => ({ x: x * Math.sin(a), y: y * Math.sin(a), z: z * Math.sin(a), w: Math.cos(a) });
+  const mul = (a, b) => ({ x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z });
+  // There z is up, here y is.
+  return heading(mul(about(1, 0, 0, -Math.PI / 4), mul(about(0, 0, 1, alpha * k), mul(about(1, 0, 0, beta * k), about(0, 1, 0, gamma * k)))));
+}
 /**
  * Where each room belongs. The path goes on where it was lost, so it says about where the next room is. Homes are square, so
  * each room is turned to lie like the first, about the place where the path was lost. Then it is moved to meet its neighbours.
@@ -162,8 +172,9 @@ async function check() {
   $('verdict').hidden = true; $('start').disabled = false;
 }
 
-let refound = 0, most = 0, session, ref, gl, hits, now, cam, lost, undo, floor, ceiling, rooms, open, breaks, walls, aimed, last, drawn, kept, began;
+let motion = null, offs = [], refound = 0, most = 0, session, ref, gl, hits, now, cam, lost, undo, floor, ceiling, rooms, open, breaks, walls, aimed, last, drawn, kept, began;
 const t = () => r3((performance.now() - began) / 1000);
+addEventListener('deviceorientation', e => { const h = byMotion(e); motion = h == null ? null : { h, at: performance.now() }; });
 const event = (what, more = {}) => log.events.push({ t: t(), what, ...more });
 
 async function begin() {
@@ -180,7 +191,7 @@ async function begin() {
   }
   hits = null;
   try { hits = await session.requestHitTestSource?.({ space: await session.requestReferenceSpace('viewer') }); } catch { /* the planes tell the floor too */ }
-  began = performance.now(); cam = null; lost = began; undo = { turn: 0, x: 0, y: 0, z: 0 }; floor = null; ceiling = null; most = 0; rooms = []; open = []; breaks = []; walls = new Map(); aimed = null; last = 0; drawn = 0; kept = 0;
+  began = performance.now(); cam = null; lost = began; undo = { turn: 0, x: 0, y: 0, z: 0 }; floor = null; ceiling = null; most = 0; offs = []; rooms = []; open = []; breaks = []; walls = new Map(); aimed = null; last = 0; drawn = 0; kept = 0;
   log = { date: new Date().toISOString(), agent: navigator.userAgent, features: session.enabledFeatures ? [...session.enabledFeatures] : null, rooms: [], breaks: [], walls: [], events: [], samples: [], floor: null, ceiling: null };
   session.addEventListener('end', finish, { once: true });
   // A tap on a button is no tap in the room.
@@ -207,19 +218,22 @@ function frame(_, f) {
       undo = { turn: by, x: cam.p.x - at.x, y: cam.p.y - at.y, z: cam.p.z - at.z }; event('flip', { shift: r3(shift), turn: Math.round(turn * 180 / Math.PI) });
     }
   }
+  const sensed = motion && now - motion.at < 500 ? motion.h : null;
   if (lost && cam) {
-    const after = (now - lost) / 1000, shift = xz(raw.p, cam.raw.p), turn = short(raw.h - cam.raw.h), other = astray(after, shift, turn);
-    event('found', { after: r3(after), shift: r3(shift), turn: Math.round(turn * 180 / Math.PI), other });
-    // Whoever walked on did so at the same speed, for a second at most.
+    const after = (now - lost) / 1000, shift = xz(raw.p, cam.raw.p), turn = short(raw.h - cam.raw.h);
+    // Which way it points by the motion sensor, which went on meanwhile; without one, as before.
+    const held = sensed != null && offs.length ? short(sensed + offs[0]) : null, odd = held == null ? null : short(raw.h + undo.turn - held), other = astray(after, shift, odd);
+    event('found', { after: r3(after), shift: r3(shift), turn: Math.round(turn * 180 / Math.PI), odd: odd == null ? null : Math.round(odd * 180 / Math.PI), up: r3(raw.p.y - cam.raw.p.y), other });
+    // The path goes on where it was lost. Whoever walked on did so at the same speed, for a second at most. How high it is the floor tells.
     if (other) {
-      const by = short(cam.h - raw.h), at = spin(raw.p, by), was = log.samples.at(-3), k = was ? Math.min(after, 1) / Math.max(t() - after - was[0], .25) : 0, on = was ? { x: (cam.p.x - was[1]) * k, z: (cam.p.z - was[3]) * k } : { x: 0, z: 0 };
-      undo = { turn: by, x: cam.p.x + on.x - at.x, y: cam.p.y - at.y, z: cam.p.z + on.z - at.z }; breaks.push({ t: t(), x: r3(cam.p.x + on.x), z: r3(cam.p.z + on.z) });
+      const by = short((held ?? cam.h) - raw.h), at = spin(raw.p, by), was = log.samples.at(-3), k = was ? Math.min(after, 1) / Math.max(t() - after - was[0], .25) : 0, on = was ? { x: (cam.p.x - was[1]) * k, z: (cam.p.z - was[3]) * k } : { x: 0, z: 0 };
+      undo = { turn: by, x: cam.p.x + on.x - at.x, y: undo.y, z: cam.p.z + on.z - at.z }; breaks.push({ t: t(), x: r3(cam.p.x + on.x), z: r3(cam.p.z + on.z) }); offs = [];
     }
     if (after > .15) refound = now;
   }
   lost = null;
   cam = { at: now, raw, q: { x: q.x, y: q.y, z: q.z, w: q.w }, p: undone(raw.p), h: raw.h + undo.turn, lens: pose.views[0].projectionMatrix };
-  if (now - last > 250) { last = now; log.samples.push([t(), r3(cam.p.x), r3(cam.p.y), r3(cam.p.z), Math.round(cam.h * 180 / Math.PI)]); planes(f); ground(f); }
+  if (now - last > 250) { last = now; log.samples.push([t(), r3(cam.p.x), r3(cam.p.y), r3(cam.p.z), Math.round(cam.h * 180 / Math.PI), sensed == null ? null : Math.round(sensed * 180 / Math.PI), r3(raw.p.y)]); if (sensed != null) { offs.push(short(cam.h - sensed)); if (offs.length > 4) offs.shift(); } planes(f); ground(f); }
   aimed = aim();
   if (now - drawn > 30) { drawn = now; paint(); }
   if (now - kept > 5000) { kept = now; keep(); }
@@ -245,13 +259,15 @@ function planes(f) {
 function level(y, area) {
   const down = cam.p.y - y;
   if (area < .2 || down < .7 || down > 2.3) return;
-  if (floor == null || y < floor - .15) { floor = y; event('floor', { y: r3(y) }); } else if (Math.abs(y - floor) < .15) floor += (y - floor) * (now - refound < 4000 ? .5 : .1);
+  // Another map may be higher or lower, and then the ceiling is too.
+  if (floor != null && now - refound < 8000 && Math.abs(y - floor) > .15 && Math.abs(y - floor) < .5) { if (ceiling != null) ceiling += y - floor; floor = y; event('floor', { y: r3(y), again: true }); }
+  else if (floor == null || y < floor - .15) { floor = y; event('floor', { y: r3(y) }); } else if (Math.abs(y - floor) < .15) { const soon = now - refound < 4000, by = (y - floor) * (soon ? .5 : .1); floor += by; if (soon && ceiling != null) ceiling += by; }
 }
 /** The ceiling is the largest thing that lies flat high up in this room, seen from below. Corners shown before it was found are put right. */
 function over(y, area) {
   const up = y - cam.p.y;
   if (area < .1 || up < .2 || up > 3.5 || (floor != null && (y < floor + 2 || y > floor + 4.5))) return;
-  if (ceiling == null || Math.abs(y - ceiling) > .15) { if (area <= most) return; ceiling = y; event('ceiling', { y: r3(y), above: floor == null ? null : r3(y - floor) }); } else ceiling += (y - ceiling) * .1;
+  if (ceiling == null || Math.abs(y - ceiling) > .15) { if (area <= most) return; ceiling = y; event('ceiling', { y: r3(y), above: floor == null ? null : r3(y - floor) }); } else ceiling += (y - ceiling) * (now - refound < 4000 ? .5 : .1);
   most = Math.max(most, area);
   for (const c of open) Object.assign(c, met(c.eye, c.sight, ceiling), { guess: false });
 }
@@ -270,14 +286,15 @@ function sight() {
 }
 /** Where that meets the ceiling. */
 function aim() {
-  const y = roof(), d = sight(), o = cam.p; if (y == null || d.y < .05 || y <= o.y) return null;
-  const at = met([o.x, o.y, o.z], [d.x, d.y, d.z], y); at.far = xz(at, o); at.first = open.length > 2 && xz(at, open[0]) < CLOSES; return at.far < 10 ? at : null;
+  const y = roof(), d = sight(), o = cam.p; if (y == null || d.y < .05 || y < o.y + BELOW) return null;
+  const at = met([o.x, o.y, o.z], [d.x, d.y, d.z], y); at.far = xz(at, o); at.first = open.findIndex((c, i) => i < open.length - 2 && xz(at, c) < CLOSES); return at.far < 10 ? at : null;
 }
 
 // ---------- the buttons ----------
 $('corner').onclick = () => {
   if (!aimed) return;
-  if (aimed.first) return close();
+  // Round to a corner shown before: the room begins there.
+  if (aimed.first >= 0) { open = open.slice(aimed.first); return close(); }
   navigator.vibrate?.(40);
   const d = sight();
   open.push({ x: aimed.x, z: aimed.z, far: r3(aimed.far), t: t(), eye: [cam.p.x, cam.p.y, cam.p.z], sight: [d.x, d.y, d.z], floor: r3(floor), guess: ceiling == null });
@@ -293,7 +310,8 @@ function says() {
   if (!cam) return 'Move the phone slowly.';
   if (lost) return 'Point the phone back at where you just were.';
   if (roof() == null) return 'Point at the floor and move slowly.';
-  if (aimed?.first) return 'Back at the first corner.';
+  if (cam.p.y > roof() - BELOW) return 'Hold the phone lower.';
+  if (aimed?.first >= 0) return 'Back at a corner you have shown.';
   if (!open.length) return rooms.length ? 'Walk to the next room. Aim at a corner, at the ceiling.' : 'Aim at a corner, at the ceiling.';
   return aimed?.far > 5 ? 'Go closer to the corner.' : 'Next corner.';
 }
@@ -329,8 +347,8 @@ function paint() {
   }
   $('aim').className = aimed ? '' : 'off';
   $('far').textContent = aimed && open.length && xz(aimed, open.at(-1)) > .1 ? `${xz(aimed, open.at(-1)).toFixed(2)} m` : '';
-  $('corner').disabled = !aimed; $('corner').textContent = aimed?.first ? 'Close room' : 'Corner';
-  $('undo').disabled = !open.length && !rooms.length; $('close').hidden = open.length < 3 || !!aimed?.first; $('finish').hidden = open.length > 0 || !rooms.length;
+  $('corner').disabled = !aimed; $('corner').textContent = aimed?.first >= 0 ? 'Close room' : 'Corner';
+  $('undo').disabled = !open.length && !rooms.length; $('close').hidden = open.length < 3 || aimed?.first >= 0; $('finish').hidden = open.length > 0 || !rooms.length;
   plan(fitted($('mini')), { rooms, open, you: cam && { ...cam.p, h: cam.h }, thin: true });
 }
 /** Seen from above. */

@@ -38,6 +38,11 @@ await page.addInitScript(() => {
     requestAnimationFrame: then => requestAnimationFrame(time => then(time, { getViewerPose: () => me.lost ? null : { ...as(me), views: [{ projectionMatrix: lens }] }, getPose: s => as(s), detectedPlanes: new Set(me.seen ? [...found, ceiling] : found) })),
     end: async () => session.dispatchEvent(new Event('end')),
   });
+  // The motion sensor goes on whatever the camera does. Its z is up, and it began elsewhere.
+  setInterval(() => {
+    const { x, y, z, w } = mul({ x: 0, y: 0, z: Math.sin(.4), w: Math.cos(.4) }, mul({ x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 }, me.q)), deg = 180 / Math.PI;
+    dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: Math.atan2(-2 * (x * y - w * z), 1 - 2 * (x * x + z * z)) * deg, beta: Math.asin(2 * (y * z + w * x)) * deg, gamma: Math.atan2(-2 * (x * z - w * y), 1 - 2 * (x * x + y * y)) * deg }));
+  }, 16);
   Object.defineProperty(navigator, 'xr', { value: { isSessionSupported: async () => true, requestSession: async () => session } });
   window.XRWebGLLayer = class {};
   // Nobody is anywhere else from one frame to the next.
@@ -72,10 +77,12 @@ const drawn = await page.evaluate(() => { home.look(2, home.FLOOR, 0.5); return 
   done([p.x / p.w - v[0], p.y / p.w - v[1]]);
 }, 900)); });
 near(drawn[0], 0, .002, 'drawn across'); near(drawn[1], 0, .002, 'drawn down');
-await mark(-1, 2.1); await look(-1, 'CEILING', -1); assert.equal(await say(), 'Back at the first corner.'); await page.screenshot({ path: join(out, '2-close.png') });
+await mark(-1, 2.1); await look(-1, 'CEILING', -1); assert.equal(await say(), 'Back at a corner you have shown.'); await page.screenshot({ path: join(out, '2-close.png') });
 await page.click('#corner'); assert.match(await say(), /Walk to the next room/);
 // Through the door, and on the way the phone loses track for half a second, and comes back a metre off and turned by a quarter or so.
 await page.evaluate(() => home.stand(.9, 1)); await page.evaluate(() => home.stand(.9, 2.1)); await page.evaluate(() => home.stand(.9, 3.2)); await page.waitForTimeout(900); await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(400); assert.match(await say(), /back at where/);
+// Meanwhile whoever holds it turns round.
+await look(3.2, 'CEILING', 5.5);
 await page.evaluate(() => { const { x, z } = me.p, c = Math.cos(1.4), s = Math.sin(1.4); me.map = { turn: 1.4, x: x + 1 - (x * c - z * s), y: .1, z: z - (x * s + z * c) }; me.lost = false; }); await page.waitForTimeout(1800);
 await mark(-1, 2.23); for (const [x, z] of [[1.5, 2.23], [1.5, 3.4], [3.2, 3.4], [3.2, 5.5]]) await mark(x, z);
 await page.screenshot({ path: join(out, '3-second.png') }); await mark(-1, 5.5);
