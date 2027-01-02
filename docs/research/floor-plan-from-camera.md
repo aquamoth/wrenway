@@ -24,7 +24,7 @@ The same phone and home, 2027-01-02, under seven minutes for 24, 7 and 13 corner
 | Second | the floor | 3 cm | 4 cm |
 | Third | the floor | 8 cm | 13 cm |
 
-- **The ceiling is the better place to aim.** It is as exact, nothing stands in the way, and most of the corners in the largest room were marked from three spots. At the floor the phone was carried to within a metre of each. The one who did it asked for it to be the default.
+- **The ceiling is the better place to aim.** It is as exact, nothing stands in the way, and most of the corners in the largest room were marked from a handful of spots. At the floor the phone was carried to within a metre of each. The one who did it asked for it to be the default.
 - **The rooms don't line up.** With the first in place, the second is 1.2 to 1.9 m off and turned by 13 degrees, and the third up to 5.5 m off. The third is turned by 79 degrees against the second.
 - **The phone lost track between them**, for 1.0 and for 0.5 seconds. After the half second its map had turned by nearly a quarter. That is too slow for a jump between two frames and too short for a loss that `follow.ts` mistrusted, so "Follow me as I walk" would have gone on in the wrong direction. It asks again now (#523).
 - **The first attempt of all was undone because the page wasn't understood.**
