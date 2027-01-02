@@ -2,7 +2,7 @@
 
 For someone who has no floor plan to measure their Wi-Fi on (#421). This asks whether a plain web page can make a simple one in Chrome on Android (WebXR), well enough to walk on with "Follow me as I walk" (#523).
 
-**Yes for a room, if someone shows its corners: within 2 to 13 cm of a drawn plan in four rooms. Not yet for a home.** The phone loses its place between rooms, so they come out metres from each other. The page now joins them by their doors, which no phone has tried. The walls Chrome finds by itself are no use.
+**Yes, good enough for a heat map, going by one recorded walk.** Someone shows each room's corners at the ceiling; the phone finds the ceiling's height and the path between the rooms puts them in place. Rooms came out within 2 to 13 cm of a drawn plan, and three of them together typically within 0.1 to 0.3 m, at most 0.5 m. The page that does this by itself hasn't been tried on a phone: the numbers are the second try's recording, worked through afterwards with the page's own sums. The walls Chrome finds by itself are no use.
 
 ## The first try
 
@@ -31,8 +31,12 @@ The same phone and home, 2027-01-02, under seven minutes for 24, 7 and 13 corner
 
 ## What the page does now
 
-- **The ceiling first.** One corner at the floor, the ceiling straight above it, and then every corner at the ceiling.
-- **Doors join the rooms.** Both sides of a door are shown from one room, and again from the next. That tells where the next room lies, whatever happened to the phone's map on the way, and its turn is made a whole number of quarters. Rooms are joined in a row only, each to the one before.
+The one who walked found showing a corner at the floor, and both sides of every door, a nuisance: it is for a heat map, not a building permit. The recordings show that neither is needed.
+
+- **The ceiling's height** comes from the level surface Chrome sees overhead (`plane-detection`). It gave 2.40 m in both recordings; shown by hand it came to 2.57 and 2.43 m. Until it is found 2.40 m is taken, and corners shown before are put right when it is.
+- **The path joins the rooms.** When the phone comes back on another map, the path goes on where it was lost, at the speed it had. In the recording the phone had moved 0.47 m and 0.34 m while it was lost. Each room is then turned by the little it takes to lie square to the first, and moved by at most 0.6 m to meet a wall it faces.
+- **Doors are where the path goes through a wall**, 0.8 m wide, or wider where it does so in places further apart than that. All four openings of the recording were found, and no others.
+- **The first corner again closes the room**, as all three rooms had been closed that way without being asked to.
 
 ## What was tried
 
@@ -43,9 +47,9 @@ Nearly square corners are made square afterwards.
 
 ## Still to find out
 
-- How well doors join the rooms on a real phone
-- What to do about a hall with many doors, a sloping ceiling, and a loss in the middle of a room
-- Whether anybody would do it for a whole home
+- Whether it does as well live, and over a whole level: what is off adds up from room to room
+- A loss in the middle of a room, or a long one
+- A sloping ceiling, and one that Chrome doesn't find
 
 ## The test page
 
@@ -56,6 +60,6 @@ node serve.mjs <folder outside the repository> 8443
 node try.mjs https://localhost:8443/ <node_modules/@playwright/test> <folder for pictures>
 ```
 
-The made-up home passes: every wall within 0.06 m, by the floor and by the ceiling, and the second room in its place although the phone's map turned on the way. It proves the page's sums, nothing about ARCore.
+The made-up home passes: every wall within 0.06 m, by the floor and by the ceiling, corners put right once the ceiling is found, and the second room and its door in place although the phone's map turned on the way. It proves the page's sums, nothing about ARCore.
 
 A recording shows the inside of a home: it stays out of the repository.

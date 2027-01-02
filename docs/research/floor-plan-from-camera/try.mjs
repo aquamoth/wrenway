@@ -18,7 +18,7 @@ await page.addInitScript(() => {
   // The home lies 20 degrees askew of how the phone began, its floor 1.4 m below and its ceiling 2.5 m above that.
   const A = 20 * Math.PI / 180, on = (x, z) => ({ x: x * Math.cos(A) - z * Math.sin(A), z: x * Math.sin(A) + z * Math.cos(A) });
   const FLOOR = -1.4, CEILING = 1.1;
-  const me = { p: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 }, map: null, lost: false, blind: false };
+  const me = { p: { x: 0, y: 0, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 }, map: null, lost: false, seen: false };
   const mul = (a, b) => ({ x: a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y, y: a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x, z: a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w, w: a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z });
   // On another map everything is turned about the upright and moved.
   const as = ({ p, q }) => { const m = me.map; if (!m) return { transform: { position: { ...p }, orientation: { ...q } } };
@@ -28,12 +28,14 @@ await page.addInitScript(() => {
     const q = mul({ x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) }, { x: Math.SQRT1_2, y: 0, z: 0, w: Math.SQRT1_2 });
     return { planeSpace: { p: { x: a.x, y: FLOOR + .5, z: a.z }, q }, polygon: [[0, 0], [l, 0], [l, -1], [0, -1]].map(([x, z]) => ({ x, y: 0, z, w: 1 })), orientation: 'vertical' }; };
   const floor = { planeSpace: { p: { x: 0, y: FLOOR, z: 0 }, q: { x: 0, y: 0, z: 0, w: 1 } }, polygon: [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([x, z]) => ({ x, y: 0, z, w: 1 })), orientation: 'horizontal' };
+  // The ceiling is a little lower than most, and isn't found until later.
+  const ceiling = { planeSpace: { p: { x: 0, y: CEILING, z: 0 }, q: { x: 1, y: 0, z: 0, w: 0 } }, polygon: floor.polygon, orientation: 'horizontal' };
   const found = [floor, wall(-1, -1, 3.2, -1), wall(-1, -1, -1, 2.1)];
   // A lens whose middle isn't the picture's.
   const lens = new Float32Array([2.9, 0, 0, 0, 0, 1.45, 0, 0, .03, -.02, -1, -1, 0, 0, -.02, 0]);
   const session = Object.assign(new EventTarget(), {
     enabledFeatures: ['local', 'dom-overlay', 'plane-detection'], renderState: {}, updateRenderState: async () => {}, requestReferenceSpace: async () => ({}),
-    requestAnimationFrame: then => requestAnimationFrame(time => then(time, { getViewerPose: () => me.lost ? null : { ...as(me), views: [{ projectionMatrix: lens }] }, getPose: s => as(s), detectedPlanes: me.blind ? new Set() : new Set(found) })),
+    requestAnimationFrame: then => requestAnimationFrame(time => then(time, { getViewerPose: () => me.lost ? null : { ...as(me), views: [{ projectionMatrix: lens }] }, getPose: s => as(s), detectedPlanes: new Set(me.seen ? [...found, ceiling] : found) })),
     end: async () => session.dispatchEvent(new Event('end')),
   });
   Object.defineProperty(navigator, 'xr', { value: { isSessionSupported: async () => true, requestSession: async () => session } });
@@ -55,11 +57,12 @@ await page.addStyleTag({ content: '#ar { background:linear-gradient(#64748b,#475
 await page.click('#start'); await page.waitForTimeout(600);
 const say = async () => { await page.waitForTimeout(100); return page.textContent('#say'); };
 const look = async (x, y, z) => { await page.evaluate(([x, y, z]) => home.look(x, home[y], z), [x, y, z]); await page.waitForTimeout(150); };
-const mark = async (x, z, y = 'CEILING') => { await look(x, y, z); await page.click('#corner'); };
-const first = async (x, z) => { assert.match(await say(), /corner of the floor/); await mark(x, z, 'FLOOR'); assert.match(await say(), /straight above/); await mark(x, z); near(await page.evaluate(() => ceiling - floor), 2.5, .03, 'ceiling'); };
-assert.equal(await say(), 'Aim at a corner of the floor.');
-await first(-1, -1); await mark(3.2, -1);
-near(await page.evaluate(() => xz(open[0], open[1])), 4.2, .03, 'first wall');
+const mark = async (x, z) => { await look(x, 'CEILING', z); await page.click('#corner'); };
+assert.equal(await say(), 'Aim at a corner, at the ceiling.');
+await mark(-1, -1); assert.equal(await say(), 'Next corner.'); await mark(3.2, -1);
+assert.ok(Math.abs(await page.evaluate(() => xz(open[0], open[1])) - 4.2) > .2, 'wrong until the ceiling is found');
+await page.evaluate(() => { me.seen = true; }); await page.waitForTimeout(400);
+near(await page.evaluate(() => ceiling - floor), 2.5, .01, 'ceiling'); near(await page.evaluate(() => xz(open[0], open[1])), 4.2, .03, 'first wall, put right');
 await page.screenshot({ path: join(out, '1-aim.png') });
 await mark(3.2, 2.1); await page.click('#undo'); await mark(3.2, 2.1);
 // A corner is drawn where the camera has it, by the browser's own sums.
@@ -69,27 +72,25 @@ const drawn = await page.evaluate(() => { home.look(2, home.FLOOR, 0.5); return 
   done([p.x / p.w - v[0], p.y / p.w - v[1]]);
 }, 900)); });
 near(drawn[0], 0, .002, 'drawn across'); near(drawn[1], 0, .002, 'drawn down');
-await page.click('#up'); await mark(-1, 2.1, 'FLOOR');                   // one at the floor, for whoever wants to
-await page.click('#close'); assert.match(await say(), /Room 1 is done/); await page.screenshot({ path: join(out, '2-room.png') });
-// The door is in the wall between, and from the other side its left is its right.
-await page.click('#door'); assert.match(await say(), /left side of the door/); await mark(1.3, 2.1, 'FLOOR'); await page.screenshot({ path: join(out, '3-door.png') }); await mark(.4, 2.1, 'FLOOR');
-// On the way the phone loses track for half a second, and comes back a metre off and turned by a quarter or so.
-await page.evaluate(() => home.stand(.9, 3.2)); await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(400); assert.match(await say(), /back at where/);
-await page.screenshot({ path: join(out, '4-lost.png') });
+await mark(-1, 2.1); await look(-1, 'CEILING', -1); assert.equal(await say(), 'Back at the first corner.'); await page.screenshot({ path: join(out, '2-close.png') });
+await page.click('#corner'); assert.match(await say(), /Walk to the next room/);
+// Through the door, and on the way the phone loses track for half a second, and comes back a metre off and turned by a quarter or so.
+await page.evaluate(() => home.stand(.9, 1)); await page.evaluate(() => home.stand(.9, 2.1)); await page.evaluate(() => home.stand(.9, 3.2)); await page.waitForTimeout(900); await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(400); assert.match(await say(), /back at where/);
 await page.evaluate(() => { const { x, z } = me.p, c = Math.cos(1.4), s = Math.sin(1.4); me.map = { turn: 1.4, x: x + 1 - (x * c - z * s), y: .1, z: z - (x * s + z * c) }; me.lost = false; }); await page.waitForTimeout(1800);
-assert.match(await say(), /Go through the door/); await mark(.4, 2.23, 'FLOOR'); await mark(1.3, 2.23, 'FLOOR');
-await first(-1, 2.23); for (const [x, z] of [[1.5, 2.23], [1.5, 3.4], [3.2, 3.4], [3.2, 5.5]]) await mark(x, z);
-await mark(-1, 5.5); await page.screenshot({ path: join(out, '5-second.png') });
+await mark(-1, 2.23); for (const [x, z] of [[1.5, 2.23], [1.5, 3.4], [3.2, 3.4], [3.2, 5.5]]) await mark(x, z);
+await page.screenshot({ path: join(out, '3-second.png') }); await mark(-1, 5.5);
 await page.click('#close'); await page.waitForTimeout(100); await page.click('#finish'); await page.waitForSelector('#results:visible');
-const plans = await page.evaluate(() => log.rooms.map(r => squared([r]).rooms[0]).map(r => r.map((a, i) => xz(a, r[(i + 1) % r.length]))));
+const home = await page.evaluate(() => { const h = joined(log); return { rooms: h.rooms, doors: doorways(h.rooms, h.path), breaks: log.breaks.length }; });
+const plans = home.rooms.map(r => r.map((a, i) => Math.hypot(a.x - r[(i + 1) % r.length].x, a.z - r[(i + 1) % r.length].z)));
 [[4.2, 3.1, 4.2, 3.1], [2.5, 1.17, 1.7, 2.1, 4.2, 3.27]].forEach((w, r) => w.forEach((l, i) => near(plans[r][i], l, .06, `room ${r + 1}, wall ${i + 1}`)));
-const lie = rooms => { const { rooms: [a, b], turn } = squared(rooms), w = (r, k) => r.map(p => p[k]); return { across: Math.min(...w(b, 'x')) - Math.min(...w(a, 'x')), down: Math.min(...w(b, 'z')) - Math.max(...w(a, 'z')), turn: turn * 180 / Math.PI }; };
-const ours = await page.evaluate(`(${lie})(joined(log.rooms, log.doors))`), phones = await page.evaluate(`(${lie})(log.rooms)`);
-near(ours.turn, 20, .5, 'turn'); near(ours.across, 0, .06, 'across'); near(ours.down, .13, .06, 'down');
-assert.ok(Math.abs(phones.across) > .5 || Math.abs(phones.down) > .5, 'the phone alone had them wrong');
-await page.screenshot({ path: join(out, '6-results.png'), fullPage: true });
+const [a, b] = home.rooms, least = (r, k) => Math.min(...r.map(p => p[k])), most = (r, k) => Math.max(...r.map(p => p[k]));
+assert.equal(home.breaks, 1); near(least(b, 'x') - least(a, 'x'), 0, .1, 'across'); near(least(b, 'z') - most(a, 'z'), .13, .02, 'down');
+// The door is where the path went, in both rooms.
+assert.deepEqual(home.doors.map(d => [d.room, d.side]), [[0, 2], [1, 0]]);
+near((1 - (home.doors[0].from + home.doors[0].to) / 2) * 4.2, 1.9, .1, 'door'); near((home.doors[1].from + home.doors[1].to) / 2 * 2.5, 1.9, .15, 'the same door');
+await page.screenshot({ path: join(out, '4-results.png'), fullPage: true });
 await page.click('#send'); await page.waitForFunction(() => document.querySelector('#sent').textContent === 'Sent.');
 await page.reload(); await page.waitForSelector('#results:visible');
 for (const [, url, body] of asked) { assert.ok(url.startsWith(address), url); assert.ok(!body.includes('data:image')); }
 assert.deepEqual(faults.filter(f => !/favicon/.test(f)), []);
-console.log(JSON.stringify({ plans: plans.map(p => p.map(l => +l.toFixed(3))) , ours, phones })); await browser.close(); console.log('All passed.');
+console.log(JSON.stringify({ plans: plans.map(p => p.map(l => +l.toFixed(3))), doors: home.doors })); await browser.close(); console.log('All passed.');
