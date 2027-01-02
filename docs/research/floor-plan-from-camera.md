@@ -2,7 +2,7 @@
 
 For someone who has no floor plan to measure their Wi-Fi on (#421). This asks whether a plain web page can make a simple one in Chrome on Android (WebXR), well enough to walk on with "Follow me as I walk" (#523).
 
-**Yes, good enough for a heat map, if the turns the phone misses can be caught.** Someone shows each room's corners at the ceiling; the phone finds the ceiling's height and the path between the rooms puts them in place. A whole ground floor of six rooms, walked in under seven minutes, comes out typically 0.3 m and at most 0.6 m off a drawn plan, **once two missed turns are put right by hand**. Live it came out wrong from the fifth room on. The page now asks the phone's motion sensor how far it turned, which no phone has tried. The walls Chrome finds by itself are no use.
+**Yes, good enough for a heat map.** Someone shows each room's corners at the ceiling and walks on. The phone finds the ceiling's height, its path puts the rooms in place, and its motion sensor catches the turns the camera misses. The last try, three rooms with the phone losing track on the way, came out typically 0.12 m and at most 0.25 m off a drawn plan, with nothing put right by hand. A whole ground floor of six rooms, walked before the motion sensor was used, came within 0.6 m once two missed turns were put right. The walls Chrome finds by itself are no use.
 
 ## The first try
 
@@ -39,13 +39,24 @@ Six rooms, all at the ceiling, 2027-01-02. Four rooms came out right live. Then:
 
 Worked through again with the page's own sums, but with these put right by hand: the two turns, the fifth room's height (its fourth corner is taken from the other three), and the sixth room's repeated corners. The home's rooms are then 0.06 to 0.6 m off, half of the corners within 0.31 m. Each room by itself is within 0.16 m, but about 5 % small: Chrome sees the ceiling a few centimetres low, which counts for more the higher the phone is held.
 
+## The fourth try: the motion sensor
+
+Three rooms and a wall that stands by itself, 2027-01-02, four and a half minutes, live.
+
+- **Chrome goes on telling `deviceorientation` during augmented reality**: all 992 samples had it. Its heading and the phone's own differed by 1 to 7 degrees for nine samples in ten, and never drifted apart.
+- **It caught the turn.** After 4.7 seconds without track the phone came back 0.13 m away and 28 degrees turned, which looks like nothing. By the motion sensor its map had turned by 67 degrees.
+- **Four flips from one frame to the next**, by 3 to 4 m and 68 degrees, were undone as before.
+- **The corners are 0.03 to 0.25 m off, half of them within 0.12 m**, all four shapes together and with one size for all. The size is 3 % small.
+- **The wall that stands by itself** came out 0.05 to 0.13 m off: going round its four corners at the ceiling is all it takes.
+- **The first room's closing corner** was 0.30 m from the first, as the phone had lost track in between, and became a corner of its own. The page now takes up to 0.35 m for the same corner.
+
 ## What the page does now
 
 The one who walked found showing a corner at the floor, and both sides of every door, a nuisance: it is for a heat map, not a building permit. The recordings show that neither is needed.
 
 - **The ceiling's height** comes from the level surface Chrome sees overhead (`plane-detection`). It gave 2.40 m in both recordings; shown by hand it came to 2.57 and 2.43 m. Until it is found 2.40 m is taken, and corners shown before are put right when it is.
 - **The path joins the rooms.** When the phone comes back on another map, the path goes on where it was lost, at the speed it had. In the recording the phone had moved 0.47 m and 0.34 m while it was lost. Each room is then turned by the little it takes to lie square to the first, and moved by at most 1 m to meet a wall it faces.
-- **The motion sensor tells how far the phone turned while it was lost** (`deviceorientation`; it needs no camera). Where that and the phone's own heading differ by more than 11 degrees it is on another map. Whether Chrome goes on giving it during augmented reality isn't documented that we found; the recording tells. Without it the page goes by the distance alone.
+- **The motion sensor tells how far the phone turned while it was lost** (`deviceorientation`; it needs no camera). Where that and the phone's own heading differ by more than 11 degrees it is on another map. Without it the page goes by the distance alone.
 - **How high the phone is** is never guessed after a loss: the floor tells.
 - **Doors are where the path goes through a wall**, 0.8 m wide, or wider where it does so in places further apart than that. All four openings of the recording were found, and no others.
 - **A corner shown before closes the room**, the first or a later one: in the second try all three rooms were closed by showing the first again, without being asked to.
@@ -60,7 +71,7 @@ Nearly square corners are made square afterwards.
 
 ## Still to find out
 
-- Whether the motion sensor goes on during augmented reality, and how well it agrees with the phone's heading. "Follow me as I walk" (#523) asks where someone is after such a loss, and could do without
+- A whole level with the motion sensor, and a second phone
 - A sloping ceiling, and one that Chrome doesn't find
 - How the size is put right: one known length would do
 
