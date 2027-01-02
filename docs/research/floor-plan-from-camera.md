@@ -50,6 +50,19 @@ Three rooms and a wall that stands by itself, 2027-01-02, four and a half minute
 - **The wall that stands by itself** came out 0.05 to 0.13 m off: going round its four corners at the ceiling is all it takes.
 - **The first room's closing corner** was 0.30 m from the first, as the phone had lost track in between, and became a corner of its own. The page now takes up to 0.35 m for the same corner.
 
+## How it is used
+
+The one who walked found it exact enough and horrible to use, and wanted it to learn from measuring the Wi-Fi (#523). In the recordings they undid something in every walk, up to six times, and stood for more than a minute between two corners twice. Undo took back the last corner only, with the phone held up. The page is now laid out anew, and no phone has tried that yet:
+
+- **The map is large and goes along**, with the same blue dot as where the Wi-Fi is measured. The camera has the upper half while corners are shown, and is gone in between.
+- **A room at a time.** Once it is closed the phone is lowered and the map fills the screen. The next room begins when they say so.
+- **What is off is dragged on the map**, a corner with its two walls or a whole room, at once or afterwards. Any room can be done again by itself. A room that lands wrong after a long loss is put right the same way.
+- **Nobody waits for the phone to find the floor.** Until it does, it is taken to be held 1.5 m up; corners shown before are put right when it has.
+- **The ring is above the middle of the screen**, so that the phone is tilted less.
+- **Losing track is said after 0.7 seconds**, and after 2.5 with the phone lowered. Most are over by then.
+
+A recording now tells which phone made it and how many pictures a second it managed, to compare devices.
+
 ## What the page does now
 
 The one who walked found showing a corner at the floor, and both sides of every door, a nuisance: it is for a heat map, not a building permit. The recordings show that neither is needed.
@@ -71,7 +84,9 @@ Nearly square corners are made square afterwards.
 
 ## Still to find out
 
-- A whole level with the motion sensor, and a second phone
+- Whether the new layout is good to use
+- A whole level with the motion sensor
+- Other phones and tablets: whether they find the ceiling, tell the motion sensor's readings, and lose track as often
 - A sloping ceiling, and one that Chrome doesn't find
 - How the size is put right: one known length would do
 

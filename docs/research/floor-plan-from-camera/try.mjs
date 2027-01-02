@@ -53,8 +53,8 @@ await page.addInitScript(() => {
     /** Turns the phone until the middle of its picture is on this point. */
     look: (x, y, z) => { const t = on(x, z), d = { x: t.x - me.p.x, y: y - me.p.y, z: t.z - me.p.z }, was = { ...facing };
       const a = -Math.atan2(d.x, -d.z), b = Math.atan2(d.y, Math.hypot(d.x, d.z)), by = Math.atan2(Math.sin(a - was.a), Math.cos(a - was.a));
-      // And the little that the lens is off.
-      const e = Math.atan2(lens[8], lens[0]), g = -Math.atan2(lens[9], lens[5]), about = (k, r) => ({ x: 0, y: 0, z: 0, [k]: Math.sin(r / 2), w: Math.cos(r / 2) });
+      // And by how far the ring is from the middle, and the lens off.
+      const up = (1 - 2 * AIM + lens[9]) / lens[5], e = Math.atan2(lens[8] / lens[0], Math.hypot(1, up)), g = -Math.atan(up), about = (k, r) => ({ x: 0, y: 0, z: 0, [k]: Math.sin(r / 2), w: Math.cos(r / 2) });
       return slowly(k => { facing = { a: was.a + by * k, b: was.b + (b - was.b) * k }; me.q = mul(mul(about('y', facing.a), about('x', facing.b)), mul(about('y', e), about('x', g))); }); } } });
 });
 await page.goto(address);
@@ -63,31 +63,36 @@ await page.click('#start'); await page.waitForTimeout(600);
 const say = async () => { await page.waitForTimeout(100); return page.textContent('#say'); };
 const look = async (x, y, z) => { await page.evaluate(([x, y, z]) => home.look(x, home[y], z), [x, y, z]); await page.waitForTimeout(150); };
 const mark = async (x, z) => { await look(x, 'CEILING', z); await page.click('#corner'); };
-assert.equal(await say(), 'Aim at a corner, at the ceiling.');
+assert.equal(await say(), 'Aim at a corner, up at the ceiling.');
 await mark(-1, -1); assert.equal(await say(), 'Next corner.'); await mark(3.2, -1);
 assert.ok(Math.abs(await page.evaluate(() => xz(open[0], open[1])) - 4.2) > .2, 'wrong until the ceiling is found');
-await page.evaluate(() => { me.seen = true; }); await page.waitForTimeout(400);
+await page.evaluate(() => { me.seen = true; }); await page.waitForTimeout(600);
 near(await page.evaluate(() => ceiling - floor), 2.5, .01, 'ceiling'); near(await page.evaluate(() => xz(open[0], open[1])), 4.2, .03, 'first wall, put right');
-await page.screenshot({ path: join(out, '1-aim.png') });
 await mark(3.2, 2.1); await page.click('#undo'); await mark(3.2, 2.1);
 // A corner is drawn where the camera has it, by the browser's own sums.
-const drawn = await page.evaluate(() => { home.look(2, home.FLOOR, 0.5); return new Promise(done => setTimeout(() => {
+const drawn = await page.evaluate(() => { home.look(2, home.CEILING, 2); return new Promise(done => setTimeout(() => {
   const { x, y, z, w } = me.q, turn = 2 * Math.acos(w) * 180 / Math.PI, view = new DOMMatrix().translate(me.p.x, me.p.y, me.p.z).rotateAxisAngle(x, y, z, turn).inverse();
-  const c = open[2], p = new DOMMatrix([...cam.lens]).multiply(view).transformPoint(new DOMPoint(c.x, floor, c.z)), v = lensed(seen({ x: c.x, y: floor, z: c.z }));
+  const c = open[2], p = new DOMMatrix([...cam.lens]).multiply(view).transformPoint(new DOMPoint(c.x, ceiling, c.z)), v = lensed(seen({ x: c.x, y: ceiling, z: c.z }));
   done([p.x / p.w - v[0], p.y / p.w - v[1]]);
 }, 900)); });
 near(drawn[0], 0, .002, 'drawn across'); near(drawn[1], 0, .002, 'drawn down');
-await mark(-1, 2.1); await look(-1, 'CEILING', -1); assert.equal(await say(), 'Back at a corner you have shown.'); await page.screenshot({ path: join(out, '2-close.png') });
-await page.click('#corner'); assert.match(await say(), /Walk to the next room/);
-// Through the door, and on the way the phone loses track for half a second, and comes back a metre off and turned by a quarter or so.
-await page.evaluate(() => home.stand(.9, 1)); await page.evaluate(() => home.stand(.9, 2.1)); await page.evaluate(() => home.stand(.9, 3.2)); await page.waitForTimeout(900); await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(400); assert.match(await say(), /back at where/);
+await look(-.6, 'CEILING', 2); await page.waitForTimeout(500); await page.screenshot({ path: join(out, '1-aim.png') });
+await mark(-1, 2.1); await look(-1, 'CEILING', -1); assert.equal(await say(), 'The room is complete.'); await page.waitForTimeout(500); await page.screenshot({ path: join(out, '2-close.png') });
+await page.click('#corner'); assert.match(await say(), /Drag what is off/); await page.waitForTimeout(1200); await page.screenshot({ path: join(out, '3-room.png') });
+// Through the door, and on the way the phone loses track, and comes back a metre off and turned by a quarter or so.
+await page.evaluate(() => home.stand(.9, 1)); await page.evaluate(() => home.stand(.9, 2.1)); await page.evaluate(() => home.stand(.9, 3.2)); await page.waitForTimeout(900); await page.evaluate(() => { me.lost = true; });
+// The room is let go, and nothing is said of the loss while the phone is lowered, unless it lasts.
+await page.waitForTimeout(400); assert.equal(await say(), 'Walk to the next room.'); await page.screenshot({ path: join(out, '3-walk.png') });
 // Meanwhile whoever holds it turns round.
 await look(3.2, 'CEILING', 5.5);
 await page.evaluate(() => { const { x, z } = me.p, c = Math.cos(1.4), s = Math.sin(1.4); me.map = { turn: 1.4, x: x + 1 - (x * c - z * s), y: .1, z: z - (x * s + z * c) }; me.lost = false; }); await page.waitForTimeout(1800);
+await page.click('#next'); await page.waitForTimeout(500);
 await mark(-1, 2.23); for (const [x, z] of [[1.5, 2.23], [1.5, 3.4], [3.2, 3.4], [3.2, 5.5]]) await mark(x, z);
-await page.screenshot({ path: join(out, '3-second.png') }); await mark(-1, 5.5);
-await page.click('#close'); await page.waitForTimeout(100); await page.click('#finish'); await page.waitForSelector('#results:visible');
-const home = await page.evaluate(() => { const h = joined(log); return { rooms: h.rooms, doors: doorways(h.rooms, h.path), breaks: log.breaks.length }; });
+await page.waitForTimeout(500); await page.screenshot({ path: join(out, '4-second.png') });
+await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(300); assert.equal(await say(), 'Next corner.'); await page.waitForTimeout(700); assert.match(await say(), /Point the phone/); await page.evaluate(() => { me.lost = false; });
+await mark(-1, 5.5); await look(-1, 'CEILING', 2.23); await page.click('#corner'); await page.waitForTimeout(300);
+const home = await page.evaluate(() => ({ rooms: placed, doors, breaks: breaks.length, whole: joined(log).rooms }));
+assert.deepEqual(home.whole, home.rooms);
 const plans = home.rooms.map(r => r.map((a, i) => Math.hypot(a.x - r[(i + 1) % r.length].x, a.z - r[(i + 1) % r.length].z)));
 [[4.2, 3.1, 4.2, 3.1], [2.5, 1.17, 1.7, 2.1, 4.2, 3.27]].forEach((w, r) => w.forEach((l, i) => near(plans[r][i], l, .06, `room ${r + 1}, wall ${i + 1}`)));
 const [a, b] = home.rooms, least = (r, k) => Math.min(...r.map(p => p[k])), most = (r, k) => Math.max(...r.map(p => p[k]));
@@ -95,7 +100,25 @@ assert.equal(home.breaks, 1); near(least(b, 'x') - least(a, 'x'), 0, .1, 'across
 // The door is where the path went, in both rooms.
 assert.deepEqual(home.doors.map(d => [d.room, d.side]), [[0, 2], [1, 0]]);
 near((1 - (home.doors[0].from + home.doors[0].to) / 2) * 4.2, 1.9, .1, 'door'); near((home.doors[1].from + home.doors[1].to) / 2 * 2.5, 1.9, .15, 'the same door');
-await page.screenshot({ path: join(out, '4-results.png'), fullPage: true });
+// By hand: a corner takes its two walls along, and a room goes as a whole, with whoever is in it.
+const on = (id, p) => page.evaluate(([id, p]) => { const c = document.getElementById(id), b = c.getBoundingClientRect(), v = eyes.get(c); return [b.left + v.cx + (p.x - v.x) * v.k, b.top + v.cy + (p.z - v.z) * v.k, v.k]; }, [id, p]);
+const drag = async (id, p, dx, dz) => { await page.waitForTimeout(1200); const [x, y, k] = await on(id, p); await page.mouse.move(x, y); await page.mouse.down(); await page.mouse.move(x + dx * k, y + dz * k, { steps: 6 }); await page.mouse.up(); };
+const rooms = () => page.evaluate(() => structuredClone(log.placed));
+await drag('map', b[4], .5, .3); let now = await rooms();
+near(now[1][4].x - b[4].x, .5, .03, 'corner across'); near(now[1][4].z - b[4].z, .3, .03, 'corner down'); near(now[1][3].x - b[3].x, .5, .03, 'its wall'); near(now[1][3].z, b[3].z, 1e-6, 'its wall stays'); near(now[1][5].z - b[5].z, .3, .03, 'the other wall'); assert.deepEqual(now[0], a);
+const you = () => page.evaluate(() => put(cam.p, chain.at(-1).by)), before = await you(), middle = { x: b[0].x + .6, z: b[4].z - .6 }, was = now;
+await drag('map', middle, -.4, .2); now = await rooms(); near(now[1][0].x - was[1][0].x, -.4, .03, 'room across'); near((await you()).x - before.x, -.4, .03, 'and who is in it');
+await page.waitForTimeout(1200); await page.screenshot({ path: join(out, '5-dragged.png') });
+// A room is done again by itself.
+await page.click('#redo'); assert.equal((await rooms()).length, 1); assert.equal(await say(), 'Aim at a corner, up at the ceiling.');
+for (const [x, z] of [[-1, 2.23], [1.5, 2.23], [1.5, 3.4], [3.2, 3.4], [3.2, 5.5], [-1, 5.5], [-1, 2.23]]) await mark(x, z);
+await page.waitForTimeout(300); now = await rooms(); assert.equal(now.length, 2); near(least(now[1], 'z') - most(now[0], 'z'), .13, .45, 'again'); near(now[1][1].x - now[1][0].x, 2.5, .06, 'again as wide');
+await page.click('#finish'); await page.waitForSelector('#results:visible'); await page.waitForTimeout(600);
+// And afterwards too: a tap chooses a room, and what is dragged is kept.
+const [cx, cy] = await on('mine', { x: a[0].x + 1, z: a[0].z + 1 }); await page.mouse.click(cx, cy); assert.equal(await page.evaluate(() => chosen), 0);
+const last = (await rooms())[0]; await drag('mine', last[0], -.3, 0); near((await rooms())[0][0].x - last[0].x, -.3, .03, 'afterwards');
+await page.mouse.click(30, (await page.locator('#mine').boundingBox()).y + 12); await page.waitForTimeout(1200);
+await page.screenshot({ path: join(out, '6-results.png'), fullPage: true });
 await page.click('#send'); await page.waitForFunction(() => document.querySelector('#sent').textContent === 'Sent.');
 await page.reload(); await page.waitForSelector('#results:visible');
 for (const [, url, body] of asked) { assert.ok(url.startsWith(address), url); assert.ok(!body.includes('data:image')); }

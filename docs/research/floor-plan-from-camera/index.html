@@ -8,70 +8,74 @@
 <style>
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
   html, body { margin:0; height:100%; }
-  body { background:#f1f5f9; color:#0f172a; font:17px/1.4 system-ui, sans-serif; }
+  body { background:#f1f5f9; color:#0f172a; font:17px/1.4 system-ui, sans-serif; user-select:none; -webkit-user-select:none; }
   [hidden] { display:none !important; }
-  button { font:600 17px/1.2 system-ui, sans-serif; min-height:52px; padding:10px 16px; border:0; border-radius:26px; background:#e2e8f0; color:#0f172a; }
-  button.main { background:#2563eb; color:#fff; } button:disabled { opacity:.4; }
+  button { font:600 17px/1.2 system-ui, sans-serif; min-height:52px; padding:10px 18px; border:0; border-radius:26px; background:#f1f5f9; color:#1e293b; white-space:nowrap; }
+  button:active { background:#e2e8f0; } button.main { background:#2563eb; color:#fff; } button.main:active { background:#1d4ed8; } button:disabled { opacity:.35; }
   :focus-visible { outline:3px solid #93c5fd; outline-offset:2px; }
-  #setup { max-width:560px; margin:0 auto; padding:24px 16px 40px; display:grid; gap:16px; }
-  h1 { font-size:26px; margin:0; } h2 { font-size:18px; margin:8px 0 0; } p, ol { margin:0; } ol { padding-left:22px; display:grid; gap:6px; }
-  .bad { color:#b91c1c; } .dim { color:#475569; font-size:15px; }
-  #results { display:grid; gap:12px; } #results canvas { width:100%; border-radius:16px; background:#fff; }
-  .row { display:flex; gap:10px; } .row > * { flex:1; }
-  #ar { position:fixed; inset:0; color:#fff; }
+  h1 { font-size:24px; margin:0; } p { margin:0; } .dim { color:#475569; font-size:15px; } .bad { color:#b91c1c; }
+  .row { display:flex; gap:12px; } .row > * { flex:1; }
+  #setup { max-width:560px; margin:0 auto; padding:24px 16px 32px; display:grid; gap:16px; }
+  #setup > button:not(.main), #setup .row button:not(.main) { background:#fff; } #start:not(.main) { order:1; }
+  #setup .map { height:62vh; border-radius:24px; overflow:hidden; box-shadow:0 1px 3px #0002; }
+  .map { position:relative; background:#e2e8f0; touch-action:none; } .map canvas { position:absolute; inset:0; width:100%; height:100%; touch-action:none; }
+  #ar { position:fixed; inset:0; }
   #view { position:absolute; inset:0; width:100%; height:100%; }
-  #aim { position:absolute; left:50%; top:50%; width:44px; height:44px; margin:-22px; border:3px solid #fff; border-radius:50%; box-shadow:0 0 0 1.5px #0008, inset 0 0 0 1.5px #0008; }
-  #aim::after { content:''; position:absolute; left:50%; top:50%; width:6px; height:6px; margin:-3px; border-radius:50%; background:#fff; box-shadow:0 0 0 1.5px #0008; }
-  #aim.off { border-color:#f87171; }
-  #far { position:absolute; left:50%; top:calc(50% + 30px); transform:translateX(-50%); font-weight:700; text-shadow:0 0 4px #000, 0 0 4px #000; white-space:nowrap; }
-  #mini { position:absolute; right:12px; top:max(12px, env(safe-area-inset-top)); width:132px; height:132px; border-radius:16px; background:#fffe; }
-  #card { position:absolute; left:12px; right:12px; bottom:max(12px, env(safe-area-inset-bottom)); max-width:460px; margin:0 auto; padding:18px; border-radius:24px; background:#fff; color:#0f172a; display:grid; gap:14px; }
-  #say { font-size:20px; font-weight:600; text-align:center; text-wrap:balance; }
-  #card.lost { background:#0f172a; color:#fff; } #card.lost .row { display:none; }
+  #aim { position:absolute; left:50%; top:27%; width:56px; height:56px; margin:-28px; border:4px solid #fff; border-radius:50%; box-shadow:0 0 0 1.5px #0007, inset 0 0 0 1.5px #0007; transition:border-color .15s, transform .15s; }
+  #aim::after { content:''; position:absolute; left:50%; top:50%; width:6px; height:6px; margin:-3px; border-radius:50%; background:#fff; box-shadow:0 0 0 1.5px #0007; }
+  #aim.off { opacity:.45; } #aim.home { border-color:#22c55e; transform:scale(1.25); }
+  /* The map takes the lower part while they aim, and all of it once a room is done. */
+  #sheet { position:absolute; left:0; right:0; bottom:0; top:54%; border-radius:28px 28px 0 0; overflow:hidden; box-shadow:0 -4px 24px #0004; transition:top .35s cubic-bezier(.2,.8,.2,1), border-radius .35s; }
+  #ar.rest #sheet { top:0; border-radius:0; } #ar.rest #aim { display:none; }
+  #head { position:absolute; left:0; right:0; top:0; padding:max(12px, env(safe-area-inset-top)) 16px 12px; display:flex; justify-content:space-between; align-items:center; background:#f1f5f9; }
+  #card { position:absolute; left:12px; right:12px; bottom:max(12px, env(safe-area-inset-bottom)); max-width:448px; margin:0 auto; padding:18px 20px 20px; border-radius:24px; background:#fff; box-shadow:0 8px 24px #0003; display:grid; gap:14px; }
+  #say { font-size:20px; line-height:1.25; font-weight:600; text-align:center; text-wrap:balance; }
+  #undo { flex:0 0 auto; } #card .row .main { flex:2; }
+  @media (prefers-reduced-motion: reduce) { * { transition:none !important; } }
 </style>
 </head>
 <body>
 <main id="setup">
-  <h1>Floor plan from the camera</h1>
+  <h1>Floor plan</h1>
   <p id="verdict">Checking…</p>
-  <ol>
-    <li>Aim at each corner of the room, up at the ceiling, and tap Corner.</li>
-    <li>Tap the first one again to close the room.</li>
-    <li>Walk on to the next room.</li>
-  </ol>
+  <p id="how">Aim at each corner of a room, up where the walls meet the ceiling.</p>
   <button id="start" class="main" disabled>Start</button>
-  <section id="results" hidden>
-    <canvas id="mine"></canvas>
-    <div class="row"><button id="save">Save as image</button><button id="send" class="main">Send to the computer</button></div>
-    <p class="dim" id="sent">The corners and your path, never the camera's picture.</p>
+  <section id="results" hidden style="display:grid;gap:16px">
+    <div class="map"><canvas id="mine"></canvas></div>
+    <div class="row"><button id="save">Save as image</button><button id="send" class="main">Send</button></div>
+    <p class="dim" id="sent">Sends the corners and your path to the computer, never the camera's picture.</p>
   </section>
 </main>
 
 <div id="ar" hidden>
   <canvas id="view"></canvas>
-  <div id="aim"></div><div id="far"></div>
-  <canvas id="mini"></canvas>
+  <div id="aim"></div>
+  <div id="sheet" class="map"><canvas id="map"></canvas><div id="head"><h1>Floor plan</h1><button id="finish" class="main">Done</button></div></div>
   <div id="card">
     <div id="say" role="status"></div>
-    <div class="row"><button id="undo">Undo</button><button id="corner" class="main">Corner</button></div>
-    <div class="row"><button id="close">Close room</button><button id="finish">Finish</button></div>
+    <div class="row" id="aiming"><button id="undo">Undo</button><button id="corner" class="main">Corner</button></div>
+    <div class="row" id="resting"><button id="redo">Redo room</button><button id="next" class="main">Next room</button></div>
   </div>
 </div>
 
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const KEEP = 'floor-plan-4';
-/** How high a ceiling is until the phone has found it, in metres. */
-const WALL = 2.4;
+const KEEP = 'floor-plan-5';
+/** How high a ceiling is until the phone has found it, and how high the phone is held until it has found the floor, in metres. */
+const WALL = 2.4, HELD = 1.5;
 /** How thick a wall between two rooms is taken to be, and how far a room is moved to meet its neighbour. */
 const THICK = .13, MEETS = 1;
 /** How wide a door is, and how far into a room and out of it someone has to go to have gone through one. */
 const DOOR = .8, THROUGH = .35;
-/** How near the first corner closes the room. */
+/** How near a corner shown before closes the room. */
 const CLOSES = .35;
 /** How far below the ceiling the phone must be to aim at it, in metres. */
 const BELOW = .3;
+/** How far down the screen they aim, as a part of it. Above the middle, so that the phone is tilted less. */
+const AIM = .27;
+/** How long it may have lost track until that is said, in milliseconds: while they aim, and with the phone lowered. */
+const SAID = { aim: 700, rest: 2500 };
 const r3 = v => v == null ? null : +v.toFixed(3);
 const xz = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
 const short = a => Math.atan2(Math.sin(a), Math.cos(a));
@@ -113,24 +117,32 @@ function byMotion({ alpha, beta, gamma }) {
   // There z is up, here y is.
   return heading(mul(about(1, 0, 0, -Math.PI / 4), mul(about(0, 0, 1, alpha * k), mul(about(1, 0, 0, beta * k), about(0, 1, 0, gamma * k)))));
 }
+const put = (p, by) => { const q = spin(p, by.turn); return { ...p, x: q.x + by.x, z: q.z + by.z }; };
 /**
- * Where each room belongs. The path goes on where it was lost, so it says about where the next room is. Homes are square, so
- * each room is turned to lie like the first, about the place where the path was lost. Then it is moved to meet its neighbours.
- * Gives the rooms and the path, lying straight.
+ * Puts a room where it belongs on the plan, which lies straight. `chain` tells how the phone's map lies on the plan, from when
+ * on. The path goes on where it was lost, so it says about where the next room is. Homes are square, so each room is turned to
+ * lie like the first, about the place where the path was lost. Then it is moved to meet its neighbours.
  */
-function joined(log) {
-  const path = log.samples.map(([t, x, , z]) => ({ t, x, z })), out = [], from = [], first = squared([log.rooms[0]]).turn;
-  let by = { turn: -first, x: 0, z: 0 };
-  const put = (p, by) => { const q = spin(p, by.turn); return { ...p, x: q.x + by.x, z: q.z + by.z }; };
-  log.rooms.forEach((room, i) => {
-    const t0 = i ? Math.max(...log.rooms[i - 1].map(c => c.t)) : 0, t1 = Math.min(...room.map(c => c.t));
-    const lost = (log.breaks ?? []).filter(b => b.t > t0 && b.t < t1).at(-1), at = lost ?? path.find(p => p.t >= t1) ?? room[0];
-    if (i) { const a = put(at, by), turn = by.turn - short(4 * (squared([room]).turn + by.turn)) / 4, b = spin(at, turn); by = { turn, x: a.x - b.x, z: a.z - b.z }; }
-    const pts = squared([room.map(p => put(p, by))]).rooms[0], move = meets(pts, out);
-    by = { ...by, x: by.x + move.x, z: by.z + move.z };
-    out.push(pts.map(p => ({ x: p.x + move.x, z: p.z + move.z }))); from.push({ t: i ? at.t : 0, by });
-  });
-  return { rooms: out, path: path.map(p => put(p, from.findLast(f => f.t <= p.t).by)) };
+function place(room, others, chain, { samples, breaks = [] }) {
+  const last = chain.at(-1), t1 = Math.min(...room.map(c => c.t)), end = Math.max(...room.map(c => c.t));
+  let by = { turn: -squared([room]).turn, x: 0, z: 0 }, from = 0;
+  if (last) {
+    const s = samples.find(([t]) => t >= t1), at = breaks.filter(b => b.t > last.end && b.t < t1).at(-1) ?? (s ? { t: s[0], x: s[1], z: s[3] } : room[0]);
+    const a = put(at, last.by), turn = last.by.turn - short(4 * (squared([room]).turn + last.by.turn)) / 4, b = spin(at, turn);
+    by = { turn, x: a.x - b.x, z: a.z - b.z }; from = at.t;
+  }
+  const pts = squared([room.map(p => put(p, by))]).rooms[0], move = meets(pts, others);
+  by = { ...by, x: by.x + move.x, z: by.z + move.z }; chain.push({ t: from, end, by });
+  return pts.map(p => ({ x: p.x + move.x, z: p.z + move.z }));
+}
+const walked = (samples, chain) => samples.map(([t, x, , z]) => put({ t, x, z }, (chain.findLast(c => c.t <= t) ?? chain[0]).by));
+/** A whole recording at once: the rooms and the path. */
+function joined(log) { const rooms = [], chain = []; for (const room of log.rooms) rooms.push(place(room, rooms, chain, log)); return { rooms, path: walked(log.samples, chain) }; }
+/** A corner moved to `p`, and with it the walls that are straight to its neighbours. */
+function pulled(room, i, p) {
+  const was = room[i], n = room.length, out = room.map(c => ({ ...c }));
+  for (const k of ['x', 'z']) for (const step of [1, -1]) for (let j = (i + step + n) % n; j !== i && Math.abs(room[j][k] - was[k]) < .02; j = (j + step + n) % n) out[j][k] = p[k];
+  out[i] = { x: p.x, z: p.z }; return out;
 }
 const sides = room => room.map((a, i) => [a, room[(i + 1) % room.length]]);
 const inside = (p, room) => sides(room).reduce((s, [a, b]) => (a.z > p.z) !== (b.z > p.z) && p.x < a.x + (b.x - a.x) * (p.z - a.z) / (b.z - a.z) ? !s : s, false);
@@ -166,13 +178,21 @@ function doorways(rooms, path) {
 
 // ---------- the phone ----------
 async function check() {
-  const no = why => { $('verdict').textContent = why; $('verdict').className = 'bad'; };
-  if (!navigator.xr) return no('This browser has no AR. It takes Chrome on an Android phone.');
-  if (!await navigator.xr.isSessionSupported('immersive-ar').catch(() => false)) return no('This phone or browser has no AR.');
+  const no = why => { $('verdict').textContent = why; $('verdict').className = 'bad'; $('how').hidden = $('start').hidden = true; };
+  if (!navigator.xr) return no('This takes Chrome on an Android phone.');
+  if (!await navigator.xr.isSessionSupported('immersive-ar').catch(() => false)) return no('This phone can’t do it: it has no AR in this browser.');
   $('verdict').hidden = true; $('start').disabled = false;
 }
+/** Which phone this is, to tell recordings apart. */
+async function device() {
+  const d = { agent: navigator.userAgent, screen: [screen.width, screen.height, devicePixelRatio], cores: navigator.hardwareConcurrency };
+  try { Object.assign(d, await navigator.userAgentData.getHighEntropyValues(['model', 'platformVersion', 'fullVersionList'])); } catch { /* not every browser tells */ }
+  return d;
+}
 
-let motion = null, offs = [], refound = 0, most = 0, session, ref, gl, hits, now, cam, lost, undo, floor, ceiling, rooms, open, breaks, walls, aimed, last, drawn, kept, began;
+let motion = null, offs = [], refound = 0, most = 0, session, ref, gl, hits, now, cam, lost, undo, floor, ceiling, start, rooms, placed, chain, open, doors, breaks, walls, aimed, last, drawn, kept, began, frames, rest, shaken;
+/** The room being looked at on the map, if any. */
+let chosen = null, leaves = false;
 const t = () => r3((performance.now() - began) / 1000);
 addEventListener('deviceorientation', e => { const h = byMotion(e); motion = h == null ? null : { h, at: performance.now() }; });
 const event = (what, more = {}) => log.events.push({ t: t(), what, ...more });
@@ -187,12 +207,12 @@ async function begin() {
   } catch (e) {
     session?.end().catch(() => {}); session = null;
     $('ar').hidden = true; $('start').disabled = false; $('verdict').hidden = false; $('verdict').className = 'bad';
-    $('verdict').textContent = e.name === 'NotAllowedError' ? 'The camera was not allowed.' : `AR did not start: ${e.name}: ${e.message}`; return;
+    $('verdict').textContent = e.name === 'NotAllowedError' ? 'The camera was not allowed.' : `It did not start: ${e.name}: ${e.message}`; return;
   }
   hits = null;
   try { hits = await session.requestHitTestSource?.({ space: await session.requestReferenceSpace('viewer') }); } catch { /* the planes tell the floor too */ }
-  began = performance.now(); cam = null; lost = began; undo = { turn: 0, x: 0, y: 0, z: 0 }; floor = null; ceiling = null; most = 0; offs = []; rooms = []; open = []; breaks = []; walls = new Map(); aimed = null; last = 0; drawn = 0; kept = 0;
-  log = { date: new Date().toISOString(), agent: navigator.userAgent, features: session.enabledFeatures ? [...session.enabledFeatures] : null, rooms: [], breaks: [], walls: [], events: [], samples: [], floor: null, ceiling: null };
+  began = performance.now(); cam = null; lost = began; undo = { turn: 0, x: 0, y: 0, z: 0 }; floor = null; ceiling = null; start = null; most = 0; offs = []; rooms = []; placed = []; chain = []; open = []; doors = []; breaks = []; walls = new Map(); aimed = null; last = 0; drawn = 0; kept = 0; frames = 0; rest = false; shaken = false; chosen = null; eyes.delete($('map'));
+  log = { version: 5, date: new Date().toISOString(), device: await device(), features: session.enabledFeatures ? [...session.enabledFeatures] : null, rooms: [], placed: [], breaks: [], walls: [], events: [], samples: [], floor: null, ceiling: null };
   session.addEventListener('end', finish, { once: true });
   // A tap on a button is no tap in the room.
   $('ar').addEventListener('beforexrselect', e => e.preventDefault());
@@ -206,7 +226,7 @@ const told = p => spin({ x: p.x - undo.x, y: p.y - undo.y, z: p.z - undo.z }, -u
 function frame(_, f) {
   if (!session) return;
   session.requestAnimationFrame(frame);
-  now = performance.now();
+  now = performance.now(); frames++;
   gl.bindFramebuffer(gl.FRAMEBUFFER, session.renderState.baseLayer?.framebuffer ?? null); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
   const pose = f.getViewerPose(ref);
   if (!pose || pose.emulatedPosition) { if (!lost) { lost = now; event('lost'); } aimed = null; if (now - drawn > 66) { drawn = now; paint(); } return; }
@@ -233,7 +253,8 @@ function frame(_, f) {
   }
   lost = null;
   cam = { at: now, raw, q: { x: q.x, y: q.y, z: q.z, w: q.w }, p: undone(raw.p), h: raw.h + undo.turn, lens: pose.views[0].projectionMatrix };
-  if (now - last > 250) { last = now; log.samples.push([t(), r3(cam.p.x), r3(cam.p.y), r3(cam.p.z), Math.round(cam.h * 180 / Math.PI), sensed == null ? null : Math.round(sensed * 180 / Math.PI), r3(raw.p.y)]); if (sensed != null) { offs.push(short(cam.h - sensed)); if (offs.length > 4) offs.shift(); } planes(f); ground(f); }
+  start ??= cam.p.y;
+  if (now - last > 250) { last = now; log.samples.push([t(), r3(cam.p.x), r3(cam.p.y), r3(cam.p.z), Math.round(cam.h * 180 / Math.PI), sensed == null ? null : Math.round(sensed * 180 / Math.PI), r3(raw.p.y)]); if (sensed != null) { offs.push(short(cam.h - sensed)); if (offs.length > 4) offs.shift(); } planes(f); ground(f); reaim(); }
   aimed = aim();
   if (now - drawn > 30) { drawn = now; paint(); }
   if (now - kept > 5000) { kept = now; keep(); }
@@ -269,9 +290,11 @@ function over(y, area) {
   if (area < .1 || up < .2 || up > 3.5 || (floor != null && (y < floor + 2 || y > floor + 4.5))) return;
   if (ceiling == null || Math.abs(y - ceiling) > .15) { if (area <= most) return; ceiling = y; event('ceiling', { y: r3(y), above: floor == null ? null : r3(y - floor) }); } else ceiling += (y - ceiling) * (now - refound < 4000 ? .5 : .1);
   most = Math.max(most, area);
-  for (const c of open) Object.assign(c, met(c.eye, c.sight, ceiling), { guess: false });
 }
-const roof = () => ceiling ?? (floor == null ? null : floor + WALL);
+/** How high the ceiling is taken to be by now: seen, or as most are above the floor, or above how a phone is held. */
+const roof = () => ceiling ?? (floor != null ? floor + WALL : start == null ? null : start - HELD + WALL);
+/** Corners shown before the ceiling was found are put right once it is. */
+function reaim() { for (const c of open) if (c.map === breaks.length) Object.assign(c, met(c.eye, c.sight, roof()), { guess: ceiling == null }); }
 /** Where the line of sight from `o` along `d` meets a height. */
 const met = ([x, y, z], [dx, dy, dz], height) => { const s = (height - y) / dy; return { x: x + dx * s, z: z + dz * s }; };
 function ground(f) {
@@ -279,14 +302,14 @@ function ground(f) {
   for (const hit of f.getHitTestResults(hits)) { const at = hit.getPose(ref); if (!at) continue; const n = rotate(at.transform.orientation, { x: 0, y: 1, z: 0 }).y, y = undone(at.transform.position).y; if (n > .95 && floor == null) level(y, 1); else if (n < -.95 && ceiling == null) over(y, 1); }
 }
 
-/** The line of sight through the middle of the screen. */
+/** The line of sight through the ring. */
 function sight() {
-  const l = cam.lens, d = spin(rotate(cam.q, { x: l[8] / l[0], y: l[9] / l[5], z: -1 }), undo.turn), n = Math.hypot(d.x, d.y, d.z);
+  const l = cam.lens, d = spin(rotate(cam.q, { x: l[8] / l[0], y: (1 - 2 * AIM + l[9]) / l[5], z: -1 }), undo.turn), n = Math.hypot(d.x, d.y, d.z);
   return { x: d.x / n, y: d.y / n, z: d.z / n };
 }
 /** Where that meets the ceiling. */
 function aim() {
-  const y = roof(), d = sight(), o = cam.p; if (y == null || d.y < .05 || y < o.y + BELOW) return null;
+  const y = roof(), d = sight(), o = cam.p; if (rest || y == null || d.y < .05 || y < o.y + BELOW) return null;
   const at = met([o.x, o.y, o.z], [d.x, d.y, d.z], y); at.far = xz(at, o); at.first = open.findIndex((c, i) => i < open.length - 2 && xz(at, c) < CLOSES); return at.far < 10 ? at : null;
 }
 
@@ -295,25 +318,31 @@ $('corner').onclick = () => {
   if (!aimed) return;
   // Round to a corner shown before: the room begins there.
   if (aimed.first >= 0) { open = open.slice(aimed.first); return close(); }
-  navigator.vibrate?.(40);
+  navigator.vibrate?.(30);
   const d = sight();
-  open.push({ x: aimed.x, z: aimed.z, far: r3(aimed.far), t: t(), eye: [cam.p.x, cam.p.y, cam.p.z], sight: [d.x, d.y, d.z], floor: r3(floor), guess: ceiling == null });
+  open.push({ x: aimed.x, z: aimed.z, far: r3(aimed.far), t: t(), eye: [cam.p.x, cam.p.y, cam.p.z], sight: [d.x, d.y, d.z], floor: r3(floor), map: breaks.length, guess: ceiling == null });
   keep();
 };
-$('undo').onclick = () => { event('undo'); if (open.length) open.pop(); else open = rooms.pop() ?? []; keep(); };
+$('undo').onclick = () => { event('undo'); open.pop(); keep(); };
 // The next room's ceiling may be at another height.
-function close() { rooms.push(open); event('room', { n: rooms.length, above: floor == null || ceiling == null ? null : r3(ceiling - floor) }); open = []; most = 0; navigator.vibrate?.(80); keep(); }
-$('close').onclick = close;
+function close() {
+  event('room', { n: rooms.length + 1, above: floor == null || ceiling == null ? null : r3(ceiling - floor) });
+  placed.push(place(open, placed, chain, log)); rooms.push(open); open = []; most = 0; chosen = placed.length - 1; leaves = rest = true; aimed = null;
+  doors = doorways(placed, walked(log.samples, chain)); navigator.vibrate?.([40, 60, 40]); keep();
+}
+$('next').onclick = () => { event('next'); rest = false; chosen = null; keep(); };
+$('redo').onclick = () => { event('redo', { n: chosen + 1 }); (log.dropped ??= []).push(rooms[chosen]); rooms.splice(chosen, 1); placed.splice(chosen, 1); doors = doorways(placed, walked(log.samples, chain)); rest = false; chosen = null; keep(); };
 $('finish').onclick = () => session.end();
 
 function says() {
+  const away = cam ? now - (lost ?? now) : 0;
   if (!cam) return 'Move the phone slowly.';
-  if (lost) return 'Point the phone back at where you just were.';
-  if (roof() == null) return 'Point at the floor and move slowly.';
+  if (away > (rest ? SAID.rest : SAID.aim)) return 'Point the phone at the room.';
+  if (rest) return chosen == null ? 'Walk to the next room.' : 'Drag what is off, or walk on.';
   if (cam.p.y > roof() - BELOW) return 'Hold the phone lower.';
-  if (aimed?.first >= 0) return 'Back at a corner you have shown.';
-  if (!open.length) return rooms.length ? 'Walk to the next room. Aim at a corner, at the ceiling.' : 'Aim at a corner, at the ceiling.';
-  return aimed?.far > 5 ? 'Go closer to the corner.' : 'Next corner.';
+  if (!aimed && !lost) return 'Aim up at the ceiling.';
+  if (aimed?.first >= 0) return 'The room is complete.';
+  return open.length ? 'Next corner.' : 'Aim at a corner, up at the ceiling.';
 }
 
 // ---------- drawing ----------
@@ -330,64 +359,113 @@ function shape(x, w, h, pts, closed) {
   x.beginPath(); on.forEach(([a, b], i) => i ? x.lineTo(a, b) : x.moveTo(a, b)); if (closed) x.closePath();
 }
 function paint() {
-  const { x, w, h, r } = fitted($('view'));
-  $('say').textContent = says(); $('card').className = cam && lost ? 'lost' : '';
-  const top = roof(), base = floor ?? top - WALL, at = (p, y) => ({ x: p.x, y, z: p.z });
-  if (cam && !lost && top != null) {
-    x.lineJoin = 'round';
-    const side = (a, b, fill, line) => { shape(x, w, h, [at(a, base), at(b, base), at(b, top), at(a, top)], true); x.fillStyle = fill; x.fill(); x.strokeStyle = line; x.lineWidth = 2.5 * r; x.stroke(); };
-    for (const room of rooms) room.forEach((a, i) => side(a, room[(i + 1) % room.length], '#10b98133', '#34d399'));
-    open.slice(1).forEach((b, i) => side(open[i], b, '#2563eb40', '#60a5fa'));
-    for (const c of open) { shape(x, w, h, [at(c, base), at(c, top)]); x.strokeStyle = '#fff'; x.lineWidth = 4 * r; x.stroke(); }
-    if (aimed) {
-      shape(x, w, h, [at(aimed, base), at(aimed, top)]); x.strokeStyle = '#fffb'; x.lineWidth = 2 * r; x.setLineDash([8 * r, 6 * r]); x.stroke();
-      if (open.length) { shape(x, w, h, [at(open.at(-1), top), at(aimed, top)]); x.strokeStyle = '#60a5fa'; x.lineWidth = 4 * r; x.stroke(); }
-      x.setLineDash([]);
+  const { x, w, h, r } = fitted($('view')), away = cam && lost && now - lost > (rest ? SAID.rest : SAID.aim);
+  $('say').textContent = says(); $('ar').className = rest ? 'rest' : '';
+  if (away && !shaken) navigator.vibrate?.(200); shaken = !!away;
+  const top = roof(), at = (p, y) => ({ x: p.x, y, z: p.z });
+  if (cam && !lost && !rest && top != null) {
+    x.lineJoin = x.lineCap = 'round';
+    const line = (pts, colour, wide) => { shape(x, w, h, pts); x.strokeStyle = '#0006'; x.lineWidth = (wide + 3) * r; x.stroke(); x.strokeStyle = colour; x.lineWidth = wide * r; x.stroke(); };
+    // Where the walls meet the ceiling, and a little way down each corner.
+    if (open.length) line([...open, ...(aimed ? [aimed.first >= 0 ? open[aimed.first] : aimed] : [])].map(c => at(c, top)), '#60a5fa', 5);
+    for (const c of [...open, ...(aimed && aimed.first < 0 ? [aimed] : [])]) line([at(c, top), at(c, top - .5)], c === aimed ? '#fffc' : '#fff', 4);
+    open.forEach((c, i) => { const v = seen(at(c, top)); if (v.z > NEAR) return; const [a, b] = lensed(v), ends = !i && open.length > 2; x.beginPath(); x.arc((1 + a) / 2 * w, (1 - b) / 2 * h, (ends ? 15 : 9) * r, 0, 7); x.fillStyle = ends ? '#22c55e' : '#2563eb'; x.fill(); x.strokeStyle = '#fff'; x.lineWidth = 3 * r; x.stroke(); });
+  }
+  $('aim').className = aimed?.first >= 0 ? 'home' : aimed ? '' : 'off';
+  $('corner').disabled = !aimed; $('corner').textContent = aimed?.first >= 0 ? 'Close room' : 'Corner'; $('undo').disabled = !open.length;
+  $('aiming').hidden = rest; $('resting').hidden = $('head').hidden = !rest; $('redo').hidden = chosen == null;
+  // Until the first room tells how the home lies, its first wall does.
+  const by = chain.at(-1)?.by ?? { turn: open.length > 1 ? -Math.atan2(open[1].z - open[0].z, open[1].x - open[0].x) : 0, x: 0, z: 0 };
+  // The room that was just done is let go once they walk out of it.
+  if (rest && leaves && chosen != null && cam && !away && !inside(put(cam.p, by), placed[chosen])) chosen = null;
+  map($('map'), { rooms: placed, doors, open: open.map(p => put(p, by)), aimed: aimed && open.length ? put(aimed.first >= 0 ? open[aimed.first] : aimed, by) : null, you: cam && { ...put(cam.p, by), h: cam.h + by.turn, sure: !away } });
+}
+/** What each map shows of the home, in metres, which glides to what it should. */
+const eyes = new Map();
+const BLUE = '#2563eb';
+/** The home from above: you in it, going along as you walk, or the room that was chosen, or all of it. */
+function map(c, { rooms, doors = [], open = [], aimed, you, still }) {
+  const { x, w, h, r } = fitted(c), low = still ? 24 : $('card').offsetHeight + 28, high = rest && !still ? $('head').offsetHeight + 12 : 20, room = rooms[chosen];
+  const about = room ?? (open.length || !rest && you && !still ? [...open, ...(aimed ? [aimed] : []), you] : [...rooms.flat(), ...(you && !still ? [you] : [])]); if (!about.length) return;
+  const xs = about.map(p => p.x), zs = about.map(p => p.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
+  const wide = w / r - 64, tall = h / r - low - high - 36, want = { x: (x0 + x1) / 2, z: (z0 + z1) / 2, k: Math.min(wide / Math.max(x1 - x0, 3), tall / Math.max(z1 - z0, 3), 90) };
+  const e = eyes.get(c) ?? { ...want }, time = performance.now(), part = e.at == null || holding ? (e.at == null ? 1 : 0) : 1 - Math.exp(-(time - e.at) / 180);
+  for (const k of ['x', 'z', 'k']) e[k] += (want[k] - e[k]) * part; e.at = time; e.cx = w / r / 2; e.cy = high + 18 + tall / 2; eyes.set(c, e);
+  const X = p => (e.cx + (p.x - e.x) * e.k) * r, Y = p => (e.cy + (p.z - e.z) * e.k) * r, to = (p, i) => i ? x.lineTo(X(p), Y(p)) : x.moveTo(X(p), Y(p));
+  x.fillStyle = '#e2e8f0'; x.fillRect(0, 0, w, h); x.lineJoin = x.lineCap = 'round';
+  rooms.forEach((pts, n) => {
+    x.beginPath(); pts.forEach(to); x.closePath(); x.fillStyle = n === chosen ? '#dbeafe' : '#fff'; x.fill();
+    x.beginPath(); sides(pts).forEach(([a, b], side) => { const at = k => ({ x: a.x + (b.x - a.x) * k, z: a.z + (b.z - a.z) * k }), gap = doors.find(d => d.room === n && d.side === side); for (const [k, m] of gap ? [[0, gap.from], [gap.to, 1]] : [[0, 1]]) if (m - k > .001) { to(at(k), 0); to(at(m), 1); } });
+    x.strokeStyle = '#334155'; x.lineWidth = Math.max(3, THICK * e.k * .6) * r; x.stroke();
+  });
+  if (open.length) {
+    x.beginPath(); open.forEach(to); if (aimed) to(aimed, 1); if (open.length + !!aimed > 2) { x.fillStyle = '#2563eb22'; x.fill(); }
+    x.beginPath(); open.forEach(to); x.strokeStyle = BLUE; x.lineWidth = 5 * r; x.stroke();
+    if (aimed) { x.beginPath(); to(open.at(-1), 0); to(aimed, 1); x.setLineDash([2 * r, 10 * r]); x.stroke(); x.setLineDash([]); }
+    open.forEach((p, i) => { x.beginPath(); x.arc(X(p), Y(p), (i || open.length < 3 ? 6 : 9) * r, 0, 7); x.fillStyle = i || open.length < 3 ? BLUE : '#22c55e'; x.fill(); x.strokeStyle = '#fff'; x.lineWidth = 2.5 * r; x.stroke(); });
+  }
+  if (room) for (const [i, p] of room.entries()) { x.beginPath(); x.arc(X(p), Y(p), (holding?.corner === i ? 15 : 10) * r, 0, 7); x.fillStyle = '#fff'; x.fill(); x.strokeStyle = BLUE; x.lineWidth = 4 * r; x.stroke(); }
+  // The same dot as where the Wi-Fi is measured.
+  if (you && !still) {
+    x.save(); x.translate(X(you), Y(you));
+    if (you.sure) { x.save(); x.rotate(you.h); const g = x.createRadialGradient(0, 0, 9 * r, 0, 0, 46 * r); g.addColorStop(0, '#2563eb99'); g.addColorStop(1, '#2563eb00'); x.fillStyle = g; x.beginPath(); x.moveTo(0, 0); x.arc(0, 0, 46 * r, -Math.PI / 2 - .52, -Math.PI / 2 + .52); x.fill(); x.restore(); }
+    x.beginPath(); x.arc(0, 0, 11 * r, 0, 7); x.fillStyle = you.sure ? BLUE : '#94a3b8'; x.fill(); x.strokeStyle = '#fff'; x.lineWidth = 3 * r; x.stroke(); x.restore();
+  }
+}
+
+// ---------- putting right by hand ----------
+/** What a finger holds: a corner of the chosen room, or a room. */
+let holding = null;
+function handle(c, state, changed) {
+  const at = e => { const b = c.getBoundingClientRect(), v = eyes.get(c); return { x: v.x + (e.clientX - b.left - v.cx) / v.k, z: v.z + (e.clientY - b.top - v.cy) / v.k }; };
+  c.onpointerdown = e => {
+    const { placed, can } = state(); if (!can || !eyes.has(c) || holding) return;
+    const p = at(e), k = eyes.get(c).k; let corner = -1;
+    if (placed[chosen]) { const off = placed[chosen].map(q => xz(p, q) * k), m = Math.min(...off); if (m < 30) corner = off.indexOf(m); }
+    const room = corner >= 0 ? chosen : placed.findIndex(r => inside(p, r));
+    holding = { room, corner, from: p, was: placed[room]?.map(q => ({ ...q })), moved: false, id: e.pointerId }; c.setPointerCapture(e.pointerId);
+  };
+  c.onpointermove = e => {
+    if (holding?.id !== e.pointerId) return; const { placed } = state(), p = at(e), d = { x: p.x - holding.from.x, z: p.z - holding.from.z }, { room, corner, was } = holding;
+    // Only a room that was chosen can be dragged, and a tap drags nothing.
+    if (!holding.moved && Math.hypot(d.x, d.z) * eyes.get(c).k < 8 || room < 0 || room !== chosen) return;
+    holding.moved = true; placed[room] = corner >= 0 ? pulled(was, corner, { x: was[corner].x + d.x, z: was[corner].z + d.z }) : was.map(q => ({ x: q.x + d.x, z: q.z + d.z })); changed();
+  };
+  c.onpointerup = c.onpointercancel = e => {
+    if (holding?.id !== e.pointerId) return; const h = holding; holding = null;
+    leaves = false;
+    if (!h.moved) chosen = h.room < 0 || h.room === chosen && h.corner < 0 ? null : h.room; else {
+      const now = state().placed[h.room], d = { x: now[0].x - h.was[0].x, z: now[0].z - h.was[0].z };
+      log.events.push({ t: session ? t() : null, what: h.corner < 0 ? 'moved room' : 'moved corner', n: h.room + 1, corner: h.corner, by: h.corner < 0 ? [r3(d.x), r3(d.z)] : [r3(now[h.corner].x - h.was[h.corner].x), r3(now[h.corner].z - h.was[h.corner].z)] });
+      state().done?.(h, d);
     }
-  }
-  $('aim').className = aimed ? '' : 'off';
-  $('far').textContent = aimed && open.length && xz(aimed, open.at(-1)) > .1 ? `${xz(aimed, open.at(-1)).toFixed(2)} m` : '';
-  $('corner').disabled = !aimed; $('corner').textContent = aimed?.first >= 0 ? 'Close room' : 'Corner';
-  $('undo').disabled = !open.length && !rooms.length; $('close').hidden = open.length < 3 || aimed?.first >= 0; $('finish').hidden = open.length > 0 || !rooms.length;
-  plan(fitted($('mini')), { rooms, open, you: cam && { ...cam.p, h: cam.h }, thin: true });
+    changed();
+  };
 }
-/** Seen from above. */
-function plan({ x, w, h, r }, { rooms, open = [], doors = [], you, thin, paper }) {
-  if (paper) { x.fillStyle = '#fff'; x.fillRect(0, 0, w, h); }
-  const all = [...rooms.flat(), ...open, ...(you ? [you] : [])]; if (!all.length) return;
-  const xs = all.map(p => p.x), zs = all.map(p => p.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs), pad = (thin ? 12 : 34) * r;
-  const k = Math.min((w - 2 * pad) / Math.max(x1 - x0, 3), (h - 2 * pad) / Math.max(z1 - z0, 3)), X = p => w / 2 + (p.x - (x0 + x1) / 2) * k, Y = p => h / 2 + (p.z - (z0 + z1) / 2) * k;
-  const line = (pts, closed) => { x.beginPath(); pts.forEach((p, i) => i ? x.lineTo(X(p), Y(p)) : x.moveTo(X(p), Y(p))); if (closed) x.closePath(); };
-  x.lineJoin = x.lineCap = 'round';
-  for (const [n, room] of rooms.entries()) {
-    line(room, true); x.fillStyle = thin ? '#10b98122' : '#f8fafc'; x.fill(); x.beginPath();
-    sides(room).forEach(([a, b], side) => { const at = k => ({ x: a.x + (b.x - a.x) * k, z: a.z + (b.z - a.z) * k }), gap = doors.find(d => d.room === n && d.side === side); for (const [k, m] of gap ? [[0, gap.from], [gap.to, 1]] : [[0, 1]]) if (m - k > .001) { x.moveTo(X(at(k)), Y(at(k))); x.lineTo(X(at(m)), Y(at(m))); } });
-    x.strokeStyle = thin ? '#059669' : '#1e293b'; x.lineWidth = (thin ? 2 : 5) * r; x.stroke();
-    if (thin) continue;
-    const c = { x: room.reduce((s, p) => s + p.x, 0) / room.length, z: room.reduce((s, p) => s + p.z, 0) / room.length };
-    x.fillStyle = '#475569'; x.font = `600 ${13 * r}px system-ui, sans-serif`; x.textAlign = 'center'; x.textBaseline = 'middle';
-    // How long each wall is, just inside it.
-    room.forEach((a, i) => { const b = room[(i + 1) % room.length], l = xz(a, b); if (l < .5) return; const m = { x: (a.x + b.x) / 2, z: (a.z + b.z) / 2 }, nx = -(b.z - a.z) / l, nz = (b.x - a.x) / l, s = nx * (c.x - m.x) + nz * (c.z - m.z) > 0 ? 1 : -1, steep = Math.abs(b.z - a.z) > Math.abs(b.x - a.x); x.fillText(l.toFixed(2), X(m) + s * nx * (steep ? 22 : 14) * r, Y(m) + s * nz * 14 * r); });
-  }
-  if (open.length) { line(open); x.strokeStyle = '#2563eb'; x.lineWidth = 3 * r; x.stroke(); for (const p of open) { x.fillStyle = '#2563eb'; x.beginPath(); x.arc(X(p), Y(p), 3.5 * r, 0, 7); x.fill(); } }
-  if (you) { x.save(); x.translate(X(you), Y(you)); x.rotate(you.h); x.fillStyle = '#2563eb'; x.beginPath(); x.moveTo(0, -11 * r); x.lineTo(5 * r, 5 * r); x.lineTo(-5 * r, 5 * r); x.fill(); x.restore(); }
-}
+handle($('map'), () => ({ placed, can: !!session && rest, done: (h, d) => {
+  // Whoever moves the room they are in moves themselves, and where they go next.
+  if (h.corner < 0 && h.room === placed.length - 1) { const by = chain.at(-1).by; by.x += d.x; by.z += d.z; }
+  doors = doorways(placed, walked(log.samples, chain)); keep();
+} }), () => {});
 
 // ---------- afterwards ----------
 function keep() {
-  Object.assign(log, { rooms, open, breaks, floor: r3(floor), ceiling: r3(ceiling), walls: [...walls.values()], undo });
-  try { localStorage.setItem(KEEP, JSON.stringify(log)); } catch { /* it is still on the page */ }
+  Object.assign(log, { rooms, placed, chain, doors, open, breaks, floor: r3(floor), ceiling: r3(ceiling), walls: [...walls.values()], undo, fps: r3(frames / (performance.now() - began) * 1000) });
+  store();
 }
-function finish() { event('end'); keep(); session = null; $('ar').hidden = true; $('start').disabled = false; results(); scrollTo(0, 0); }
+function store() { try { localStorage.setItem(KEEP, JSON.stringify(log)); } catch { /* it is still on the page */ } }
+function finish() {
+  event('end'); if (open.length > 2) close(); keep(); session = null; rest = false; chosen = null; $('ar').hidden = true; $('start').disabled = false; results(); scrollTo(0, 0);
+}
+let showing = false;
 function results() {
-  // A ceiling that was never found is as high as another that was.
-  const all = log.rooms.concat(log.open?.length > 2 ? [log.open] : []); if (!all.length) return;
-  const known = log.events.filter(e => e.what === 'room' && e.above).map(e => e.above)[0];
-  const right = all.map(room => known ? room.map(c => c.guess && c.floor != null ? { ...c, ...met(c.eye, c.sight, c.floor + known) } : c) : room);
-  $('results').hidden = false; $('mine').style.height = `${$('mine').clientWidth}px`;
-  const home = joined({ ...log, rooms: right }); plan(fitted($('mine')), { rooms: home.rooms, doors: doorways(home.rooms, home.path), paper: true });
+  if (!log.placed?.length) return;
+  $('results').hidden = false; $('how').hidden = true; $('start').textContent = 'Start over'; $('start').className = ''; $('sent').textContent ||= '';
+  if (showing) return; showing = true;
+  const show = () => { if (!session && log) map($('mine'), { rooms: log.placed, doors: log.doors, still: true }); requestAnimationFrame(show); }; show();
 }
-$('save').onclick = () => $('mine').toBlob(blob => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'floor-plan.png'; a.click(); });
+handle($('mine'), () => ({ placed: log.placed, can: !session, done: () => { log.doors = doorways(log.placed, walked(log.samples, log.chain)); store(); } }), () => {});
+$('save').onclick = () => { chosen = null; eyes.delete($('mine')); map($('mine'), { rooms: log.placed, doors: log.doors, still: true }); $('mine').toBlob(blob => { const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'floor-plan.png'; a.click(); }); };
 $('send').onclick = async () => {
   $('send').disabled = true;
   try { const r = await fetch('walks', { method: 'POST', body: JSON.stringify(log) }); if (!r.ok) throw Error(r.status); $('sent').textContent = 'Sent.'; }
