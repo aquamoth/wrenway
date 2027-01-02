@@ -385,7 +385,7 @@ const eyes = new Map();
 const BLUE = '#2563eb';
 /** The home from above: you in it, going along as you walk, or the room that was chosen, or all of it. */
 function map(c, { rooms, doors = [], open = [], aimed, you, still }) {
-  const { x, w, h, r } = fitted(c), low = still ? 24 : $('card').offsetHeight + 28, high = rest && !still ? $('head').offsetHeight + 12 : 20, room = rooms[chosen];
+  const { x, w, h, r } = fitted(c), low = still ? 24 : $('card').offsetHeight + 28, high = rest && !still ? $('head').offsetHeight + 12 : 20, room = rooms[chosen], faint = !rest && !still;
   const about = room ?? (open.length || !rest && you && !still ? [...open, ...(aimed ? [aimed] : []), you] : [...rooms.flat(), ...(you && !still ? [you] : [])]); if (!about.length) return;
   const xs = about.map(p => p.x), zs = about.map(p => p.z), x0 = Math.min(...xs), x1 = Math.max(...xs), z0 = Math.min(...zs), z1 = Math.max(...zs);
   const wide = w / r - 64, tall = h / r - low - high - 36, want = { x: (x0 + x1) / 2, z: (z0 + z1) / 2, k: Math.min(wide / Math.max(x1 - x0, 3), tall / Math.max(z1 - z0, 3), 90) };
@@ -393,10 +393,11 @@ function map(c, { rooms, doors = [], open = [], aimed, you, still }) {
   for (const k of ['x', 'z', 'k']) e[k] += (want[k] - e[k]) * part; e.at = time; e.cx = w / r / 2; e.cy = high + 18 + tall / 2; eyes.set(c, e);
   const X = p => (e.cx + (p.x - e.x) * e.k) * r, Y = p => (e.cy + (p.z - e.z) * e.k) * r, to = (p, i) => i ? x.lineTo(X(p), Y(p)) : x.moveTo(X(p), Y(p));
   x.fillStyle = '#e2e8f0'; x.fillRect(0, 0, w, h); x.lineJoin = x.lineCap = 'round';
+  // Rooms that are done step back while the next is marked.
   rooms.forEach((pts, n) => {
-    x.beginPath(); pts.forEach(to); x.closePath(); x.fillStyle = n === chosen ? '#dbeafe' : '#fff'; x.fill();
+    x.beginPath(); pts.forEach(to); x.closePath(); x.fillStyle = n === chosen ? '#dbeafe' : faint ? '#edf1f6' : '#fff'; x.fill();
     x.beginPath(); sides(pts).forEach(([a, b], side) => { const at = k => ({ x: a.x + (b.x - a.x) * k, z: a.z + (b.z - a.z) * k }), gap = doors.find(d => d.room === n && d.side === side); for (const [k, m] of gap ? [[0, gap.from], [gap.to, 1]] : [[0, 1]]) if (m - k > .001) { to(at(k), 0); to(at(m), 1); } });
-    x.strokeStyle = '#334155'; x.lineWidth = Math.max(3, THICK * e.k * .6) * r; x.stroke();
+    x.strokeStyle = faint ? '#b8c4d3' : '#334155'; x.lineWidth = (faint ? 2 : Math.max(3, THICK * e.k * .6)) * r; x.stroke();
   });
   if (open.length) {
     x.beginPath(); open.forEach(to); if (aimed) to(aimed, 1); if (open.length + !!aimed > 2) { x.fillStyle = '#2563eb22'; x.fill(); }

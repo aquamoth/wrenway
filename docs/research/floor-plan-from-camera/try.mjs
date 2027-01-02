@@ -87,6 +87,8 @@ await page.waitForTimeout(400); assert.equal(await say(), 'Walk to the next room
 await look(3.2, 'CEILING', 5.5);
 await page.evaluate(() => { const { x, z } = me.p, c = Math.cos(1.4), s = Math.sin(1.4); me.map = { turn: 1.4, x: x + 1 - (x * c - z * s), y: .1, z: z - (x * s + z * c) }; me.lost = false; }); await page.waitForTimeout(1800);
 await page.click('#next'); await page.waitForTimeout(500);
+// Nothing of the room that is done is seen through the walls.
+await look(1, 'CEILING', 0); assert.ok(await page.evaluate(() => { const c = document.getElementById('view'), x = c.getContext('2d'), part = c.width * .4; return [0, c.width - part].every(from => x.getImageData(from, 0, part, c.height).data.every(v => !v)); }), 'only what is aimed at is drawn');
 await mark(-1, 2.23); for (const [x, z] of [[1.5, 2.23], [1.5, 3.4], [3.2, 3.4], [3.2, 5.5]]) await mark(x, z);
 await page.waitForTimeout(500); await page.screenshot({ path: join(out, '4-second.png') });
 await page.evaluate(() => { me.lost = true; }); await page.waitForTimeout(300); assert.equal(await say(), 'Next corner.'); await page.waitForTimeout(700); assert.match(await say(), /Point the phone/); await page.evaluate(() => { me.lost = false; });

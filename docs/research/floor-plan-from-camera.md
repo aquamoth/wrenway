@@ -37,7 +37,7 @@ Six rooms, all at the ceiling, 2027-01-02. Four rooms came out right live. Then:
 - **The page took the first for a phone that hadn't turned**, and got the height wrong too, by about 0.75 m, as the phone had been lowered. In the fifth room the phone was then "at the ceiling", and three corners fell on one spot.
 - **In the sixth room the first corner was shown three times**, and the room closed at the second one.
 
-Worked through again with the page's own sums, but with these put right by hand: the two turns, the fifth room's height (its fourth corner is taken from the other three), and the sixth room's repeated corners. The home's rooms are then 0.06 to 0.6 m off, half of the corners within 0.31 m. Each room by itself is within 0.16 m, but about 5 % small: Chrome sees the ceiling a few centimetres low, which counts for more the higher the phone is held.
+Worked through again with the page's own sums, but with these put right by hand: the two turns, the fifth room's height (its fourth corner is taken from the other three), and the sixth room's repeated corners. The home's rooms are then 0.06 to 0.6 m off, half of the corners within 0.31 m. Each room by itself is within 0.16 m, but about 5 % small (why: see the fourth try).
 
 ## The fourth try: the motion sensor
 
@@ -47,6 +47,7 @@ Three rooms and a wall that stands by itself, 2027-01-02, four and a half minute
 - **It caught the turn.** After 4.7 seconds without track the phone came back 0.13 m away and 28 degrees turned, which looks like nothing. By the motion sensor its map had turned by 67 degrees.
 - **Four flips from one frame to the next**, by 3 to 4 m and 68 degrees, were undone as before.
 - **The corners are 0.03 to 0.25 m off, half of them within 0.12 m**, all four shapes together and with one size for all. The size is 3 % small.
+- **A moulding along the ceiling explains part of that.** It hides the real corner, so its edge against the ceiling was aimed at instead. That makes rooms too small and a wall one walks round too large, and so it was: the walls between two inner corners were 2 to 5 cm short in two of the rooms, and the wall that stands by itself was 5 to 6 cm too long. A height that is wrong would shrink both. About 3 cm a side fits best. The first room is 13 to 26 cm short, which this doesn't explain. The edge against the ceiling is still the one to aim at: with the phone 0.75 m below the ceiling and the corner 2.5 m away, each centimetre down the wall puts the corner about 3 cm too far out.
 - **The wall that stands by itself** came out 0.05 to 0.13 m off: going round its four corners at the ceiling is all it takes.
 - **The first room's closing corner** was 0.30 m from the first, as the phone had lost track in between, and became a corner of its own. The page now takes up to 0.35 m for the same corner.
 
@@ -56,6 +57,7 @@ The one who walked found it exact enough and horrible to use, and wanted it to l
 
 - **The map is large and goes along**, with the same blue dot as where the Wi-Fi is measured. The camera has the upper half while corners are shown, and is gone in between.
 - **A room at a time.** Once it is closed the phone is lowered and the map fills the screen. The next room begins when they say so.
+- **Rooms that are done are out of the way.** Their lines used to be seen through the walls in the camera's picture, which was overwhelming, the more so after track was lost and they stood in the wrong place. Now the camera shows only the room being marked, and the map shows the others faintly.
 - **What is off is dragged on the map**, a corner with its two walls or a whole room, at once or afterwards. Any room can be done again by itself. A room that lands wrong after a long loss is put right the same way.
 - **Nobody waits for the phone to find the floor.** Until it does, it is taken to be held 1.5 m up; corners shown before are put right when it has.
 - **The ring is above the middle of the screen**, so that the phone is tilted less.
