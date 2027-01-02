@@ -57,12 +57,13 @@ struct Ready {
 }
 
 impl Engine {
-    /// The device at `address` stands at `spot`, or at no place to measure: how it goes. The first call
-    /// begins asking it.
+    /// The device at `address` stands at `spot`, or at no place to measure: how it goes. While it is `walking`,
+    /// that is where it is just now. The first call begins asking it.
     pub async fn measure_wifi(
         self: &Arc<Self>,
         address: Option<IpAddr>,
         spot: Option<Spot>,
+        walking: bool,
         by: Option<Author>,
     ) -> Result<Measuring, Error> {
         the_root(by, "measure the Wi-Fi")?;
@@ -80,7 +81,10 @@ impl Engine {
             Asked { walk: Walk::new(now), last: now, address, access_points: Vec::new(), on: None, trouble: None }
         });
         (asked.last, asked.address) = (now, address);
-        asked.walk.stand(spot, now);
+        match walking {
+            true => asked.walk.carry(spot, now),
+            false => asked.walk.stand(spot, now),
+        }
         Ok(Measuring {
             trouble: asked.trouble,
             access_points: asked.access_points.clone(),
@@ -92,6 +96,9 @@ impl Engine {
     /// Removes what was measured at one place, or everywhere.
     pub fn forget_measured(&self, id: Option<&str>, by: Option<Author>) -> Result<(), Error> {
         the_root(by, "remove measurements")?;
+        if id.is_none() {
+            lock(&self.measuring).values_mut().for_each(|asked| asked.walk.start_over());
+        }
         let mut kept = lock(&self.floor_plans);
         match (kept.forget_measured(id)?, id) {
             (Some(now), _) => self.announce(Changed::FloorPlans(now)),

@@ -531,7 +531,8 @@ export interface paths {
          *     second for as long as someone measures: that keeps the phone awake to answer, and the router stops
          *     asking some seconds after the last one. Start before the first place is known, with none. A place
          *     left before it is done is not kept. One that is done is, in place of what was measured there before, and is then among the floor plans'
-         *     `measurements`. Only the root account may.
+         *     `measurements`. With `walking`, send where the phone is about twice a second: places are then measured on
+         *     the way, each in the middle of where the phone was when it heard what it tells of. Only the root account may.
          */
         put: operations["measure_wifi"];
         post?: never;
@@ -4328,6 +4329,8 @@ export interface components {
         /** @description Where the phone that asks stands. */
         MeasuringUpdate: {
             place?: components["schemas"]["Spot"] | null;
+            /** @description Whether whoever carries it walks on (#523): `place` is then where it is just now, null while nobody can tell. */
+            walking?: boolean;
         };
         /** @description A phone plugged into the box's USB, which may share its mobile internet. */
         MobileInternet: {

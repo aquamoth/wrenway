@@ -10,6 +10,7 @@
 // among a place's signals wasn't measured there, which is no weak signal, so that place says nothing of it.
 import type { Schemas } from '../../api/client'
 import type { Pt } from './layout'
+import type { Followed } from './follow'
 import { toMap, type FloorPlans, type Laid } from './plans'
 
 export type Measurement = Schemas['Measurement']
@@ -224,6 +225,21 @@ export function says(measuring: Measuring | undefined, spot: boolean, wifi: stri
   if (spot && measuring?.place?.done) return 'Done. Tap the next place.'
   if (spot) return 'Hold still.'
   return measuring?.on ? 'Tap where you stand.' : 'Finding this phone…'
+}
+
+/** What to do now, in a line, for whoever walks while the page follows the phone (#523): `pin` while there is one to put where they stand, `on` while the phone is on a plan of the level it is on, `found` once the appliance found it on the Wi-Fi. */
+export function saysWalking({ asks }: Followed, pin: boolean, on: boolean, found: boolean): string {
+  switch (asks?.to) {
+    case 'look':
+      return 'Point the phone at a lit part of the room.'
+    case 'walk':
+      return `Walk ${asks.metres} m.`
+    case 'place':
+      if (!pin) return 'Tap where you stand.'
+  }
+  if (pin) return 'Drag the map so the pin is where you stand.'
+  if (!found) return 'Finding this phone…'
+  return on ? 'Walk slowly through every room.' : 'Walk back onto the floor plan.'
 }
 
 /** Those that are placed on a plan and can be measured, but were nowhere: after one was moved, say. */

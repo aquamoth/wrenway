@@ -27,11 +27,12 @@
 //
 // Under the Wi-Fi's coverage (`cover`, #421, Coverage.tsx) the map is flat too, with a heatmap over the plans
 // and the places that were measured over the items; while someone measures, a tap is of a point of the map.
+// While it follows their phone (#523) the map goes along (`eye`), unless they just moved it themselves.
 //
 // Each item is a control of its own (a button in the list "Network"): a hub's name says what it is,
 // with its group while it is apart; a device's its name and its group. The selected hub is
 // `aria-current`. On a laptop the router's biggest spoke runs sideways, on a phone down.
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type ReactNode, type Ref } from 'react'
 import type { Reach } from './art'
 import type { Heat } from './coverage'
 import { fit, layout, lens, spacing, type Placed, type Pt } from './layout'
@@ -45,14 +46,27 @@ import type { Node } from './tree'
 import { useSize } from './useSize'
 import { cx } from '../../ui/cx'
 
+/** Moves the view, and tells where it is. Its middle is that of what the card at the bottom leaves free. */
+export type Eye = {
+  /** The point of the map in the middle. */
+  middle: () => Pt
+  /** Slides this point to the middle, from near by. */
+  look: (at: Pt) => void
+  /** Keeps this point somewhere in the middle, but not while they move the map, or just did. */
+  keep: (at: Pt) => void
+  /** Slides back to the whole map. */
+  whole: () => void
+}
+
 /** The Wi-Fi's coverage over the map (Coverage.tsx). */
 export type Cover = {
   /** The heatmap over each plan that has one, by the plan's id. */
   heat: Map<string, Heat>
   /** The key of the hub whose heatmap it is, ringed. */
   chosen?: string
-  /** What is drawn over it all; `screen` tells where a point of the map is. */
-  over: (screen: (at: Pt) => Pt) => ReactNode
+  /** What is drawn over it all; `screen` tells where a point of the map is, `middle` is the eye's. */
+  over: (screen: (at: Pt) => Pt, middle: Pt) => ReactNode
+  eye?: Ref<Eye>
   /** What is kept free at the bottom as it opens. */
   foot: number
   onHub: (node: Node) => void
@@ -89,6 +103,16 @@ const ease = (k: number) => 1 - (1 - k) ** 3
 const OUT = { plain: 0.5, plans: 0.2 }
 
 const clampZoom = (z: number, out: number) => Math.min(2.4, Math.max(out, z))
+
+/** How many times as large as the whole map it is from near by. */
+const NEAR = 3
+/** How long the map stays where they moved it, in milliseconds. */
+const LEFT_ALONE = 5_000
+/** How far from the middle what is kept there gets, as a part of the width. */
+const ASTRAY = 0.22
+
+/** How long the map takes to slide, in milliseconds. */
+const SLIDES = 450
 
 /** Where the view is: how far off the selected hub, on the map, and the zoom. */
 type Camera = { offset: Pt; zoom: number }
@@ -134,9 +158,10 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   const view = { w: size.w, h: size.h, centre, zoom: zoom * base, flat, spacing: apart }
 
   // The latest of everything, for the handlers that live across renders.
-  const live = useRef({ centre, camera, base, pos, target, selected, out, flat })
+  const near = clampZoom((NEAR * whole.zoom) / base, out)
+  const live = useRef({ centre, camera, base, pos, target, selected, out, flat, whole, near, foot, width: size.w })
   useEffect(() => {
-    live.current = { centre, camera, base, pos, target, selected, out, flat }
+    live.current = { centre, camera, base, pos, target, selected, out, flat, whole, near, foot, width: size.w }
   })
 
   const glide = useRef(0)
@@ -185,6 +210,45 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     if (focus) goRef.current(focus.key)
   }, [focus])
 
+  const pointers = useRef(new Map<number, Pt>())
+  /** When they last moved the map, and until when it slides by itself. */
+  const touched = useRef(-Infinity)
+  const sliding = useRef(0)
+  useImperativeHandle(cover?.eye, () => {
+    /** How far the eye's middle is above the box's, on the map. */
+    const lift = (zoom: number) => live.current.foot / 2 / (zoom * live.current.base)
+    const middle = () => ({ x: live.current.centre.x, y: live.current.centre.y - lift(live.current.camera.zoom) })
+    /** Slides until `centre` is in the box's middle. */
+    const slide = (centre: Pt, zoom: number) => {
+      cancelAnimationFrame(glide.current)
+      const { pos, selected, camera } = live.current
+      const anchor = pos.get(selected) ?? { x: 0, y: 0 }
+      const offset = { x: centre.x - anchor.x, y: centre.y - anchor.y }
+      const start = performance.now()
+      sliding.current = start + SLIDES
+      const tick = (t: number) => {
+        const k = ease(Math.min(1, Math.max(0, t - start) / SLIDES))
+        const part = (a: number, b: number) => a + (b - a) * k
+        setCamera({ zoom: part(camera.zoom, zoom), offset: { x: part(camera.offset.x, offset.x), y: part(camera.offset.y, offset.y) } })
+        if (k < 1) glide.current = requestAnimationFrame(tick)
+      }
+      glide.current = requestAnimationFrame(tick)
+    }
+    const to = (at: Pt, zoom: number) => slide({ x: at.x, y: at.y + lift(zoom) }, zoom)
+    return {
+      middle,
+      look: (at) => to(at, Math.max(live.current.camera.zoom, live.current.near)),
+      whole: () => slide(live.current.whole.centre, live.current.whole.zoom / live.current.base),
+      keep: (at) => {
+        const now = performance.now()
+        if (pointers.current.size > 0 || now < sliding.current || now - touched.current < LEFT_ALONE) return
+        const { camera, base, width } = live.current
+        const from = middle()
+        if (Math.hypot(at.x - from.x, at.y - from.y) * camera.zoom * base > width * ASTRAY) to(at, camera.zoom)
+      },
+    }
+  }, [])
+
   /** A point of the page, from the middle of the map's box. */
   const off = (p: Pt): Pt => {
     const { left, top, width, height } = box.current!.getBoundingClientRect()
@@ -192,7 +256,6 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
   }
 
   // Dragging and pinching. The pointer is captured only once it drags, so a tap stays a tap on what it is on.
-  const pointers = useRef(new Map<number, Pt>())
   const gesture = useRef<{ x: number; y: number; c: Pt; d?: number; z: number } | null>(null)
   const dragged = useRef(false)
   const begin = () => {
@@ -227,6 +290,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
       dragged.current = true
     }
     if (!dragged.current) return
+    touched.current = performance.now()
     const { base, flat } = live.current
     const c = flat ? about(g.c, off(g), g.z * base, z * base) : g.c
     setCamera({ zoom: z, offset: { x: c.x - dx / (z * base), y: c.y - dy / (z * base) } })
@@ -248,6 +312,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
     const onWheel = (e: WheelEvent) => {
       e.preventDefault()
       cancelAnimationFrame(glide.current)
+      touched.current = performance.now()
       // Lines or pages, as some browsers count a notch, to pixels.
       const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientHeight : 1
       const dx = e.deltaX * unit
@@ -305,7 +370,7 @@ export function NetworkMap({ root, reach, internet: internetReach, mark, onOpen,
           <MapDrawing scene={s} size={size} mark={mark} reach={reach} internet={internetReach} ticks={ticks} onHub={tap(onHub)} onDevice={tap((p) => onOpen(p.node))} />
         </div>
       )}
-      {s && cover?.over((at) => lens(view, at))}
+      {s && cover?.over((at) => lens(view, at), { x: size.w / 2, y: (size.h - foot) / 2 })}
     </div>
   )
 }

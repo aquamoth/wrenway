@@ -1617,7 +1617,7 @@
         "tags": [
           "floor-plans"
         ],
-        "summary": "Measure the Wi-Fi with the phone this request comes from (#421), at the place it stands. The router\nasks the phone, through the access point it is on, which access points it hears. Send it about once a\nsecond for as long as someone measures: that keeps the phone awake to answer, and the router stops\nasking some seconds after the last one. Start before the first place is known, with none. A place\nleft before it is done is not kept. One that is done is, in place of what was measured there before, and is then among the floor plans'\n`measurements`. Only the root account may.",
+        "summary": "Measure the Wi-Fi with the phone this request comes from (#421), at the place it stands. The router\nasks the phone, through the access point it is on, which access points it hears. Send it about once a\nsecond for as long as someone measures: that keeps the phone awake to answer, and the router stops\nasking some seconds after the last one. Start before the first place is known, with none. A place\nleft before it is done is not kept. One that is done is, in place of what was measured there before, and is then among the floor plans'\n`measurements`. With `walking`, send where the phone is about twice a second: places are then measured on\nthe way, each in the middle of where the phone was when it heard what it tells of. Only the root account may.",
         "operationId": "measure_wifi",
         "requestBody": {
           "content": {
@@ -10652,6 +10652,10 @@
                 "type": "null"
               }
             ]
+          },
+          "walking": {
+            "type": "boolean",
+            "description": "Whether whoever carries it walks on (#523): `place` is then where it is just now, null while nobody can tell."
           }
         },
         "additionalProperties": false
